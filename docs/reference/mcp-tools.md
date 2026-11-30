@@ -100,7 +100,7 @@ The `reason` of `image_campaigns` and `app_campaigns` is one of these.
 | `headline_exclamation_allowed` | `false` |
 | `brand_kit` | Headlines 8 to 12, descriptions 2 to 3, differentiators 2 to 5 |
 | `rsa_specific` | Headlines 3 to 10, descriptions 1 to 2 |
-| `merged_ad` | 15 headlines and 4 descriptions, 3 or more headlines under 20 characters, the main keyword first, 3 or more keyword headlines |
+| `merged_ad` | 15 headlines and 4 descriptions, 3 or more headlines under 20 characters, the main keyword first, 3 or more headlines that contain a keyword. The last two are not checked in `competitor` campaigns. |
 | `keywords_per_ad_group` | 1 to 50 |
 | `keyword_spec` | `variants` 1 to 6, `modifiers` 0 to 10, `extra` 0 to 20 |
 | `negatives_per_scope` | 0 to 100 |
@@ -238,6 +238,7 @@ No arguments.
 | `budget` | `currency`, `max_cpc`. |
 | `entities` | Full catalog rows of the entities in this campaign's planned groups. |
 | `built_ad_groups` | `name`, `keywords`, `negatives`, `default_cpc` of each group already saved. |
+| `rsa_needed` | `specific_headlines` and `specific_descriptions`, the fewest specific texts each ad group writes so that the brand kit completes its ad to 15 and 4. A kit of 10 headlines and 3 descriptions gives 5 and 1. Never under 3 and 1. |
 | `campaign_negatives` | The campaign level negatives. |
 | `assets_set` | `true` once `set_assets` succeeded. |
 | `rules` | As in `get_business`. |
@@ -290,7 +291,7 @@ Creates or replaces one planned ad group.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `variants` | string array | yes | 1 to 6 ways people write one search, the most searched first. The first is the main keyword and must be the first headline (`E36`). Variants of different searches fail `E26`. |
+| `variants` | string array | yes | 1 to 6 ways people write one search, the most searched first. The first is the main keyword and must be the first headline (`E36`), except in a `competitor` campaign. Variants of different searches fail `E26`. |
 | `modifiers` | string array | no | 0 to 10 intent words. |
 | `exact_heads` | boolean | no, default `true` | Adds every variant as exact match. |
 | `extra` | array | no | 0 to 20 explicit `{"text", "match"}` keywords. |
@@ -309,10 +310,10 @@ Creates or replaces one planned ad group.
 mads expands the keywords, merges the RSA with the brand kit, validates the ad group and replaces any ad group with the same name. Result.
 
 ```json
-{"ad_group": "marca-vinellu", "keywords": 8, "negatives": 0, "merged_headlines": 13, "merged_descriptions": 4}
+{"ad_group": "marca-vinellu", "keywords": 8, "negatives": 0, "merged_headlines": 15, "merged_descriptions": 4}
 ```
 
-Codes: `E01`, `E02`, `E03`, `E04`, `E05`, `E07`, `E08`, `E09`, `E11`, `E12`, `E13`, `E14`, `E22`, `E23`, `E26`. `E34`, `E35`, `E36`, `E37`. Warnings `W01`, `W02`, `W03`, `W04`, `W09`, `W15`. In `mads optimize` also `LIVE_DETAIL`, `E28` and `W10`. Only issues on this ad group are reported.
+Codes: `E01`, `E02`, `E03`, `E04`, `E05`, `E07`, `E08`, `E09`, `E11`, `E12`, `E13`, `E14`, `E22`, `E23`, `E26`, `E34`, `E35`, `E36`, `E37`. Warnings `W01`, `W02`, `W03`, `W04`, `W09`, `W15`. In `mads optimize` also `LIVE_DETAIL`, `E28` and `W10`. Only issues on this ad group are reported.
 
 ### set_campaign_negatives
 

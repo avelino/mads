@@ -51,11 +51,12 @@ Brand terms and competitor names are added as negatives to the other campaigns a
 
 ## Ads
 
-Each ad has 15 headlines and 4 descriptions: the ad group's own texts first, then the brand kit in its order. `upsert_ad_group` refuses an ad with fewer with `E34`: write more specific texts that differ from the kit.
+Each ad has 15 headlines and 4 descriptions: the ad group's own texts first, then the brand kit in its order. `rsa_needed` in `get_brief` says how many specific headlines and descriptions each ad group needs to get there. `upsert_ad_group` refuses an ad with fewer with `E34` and says how many are missing: write more specific texts that differ from the kit.
 
 - 3 to 10 specific headlines, at most 30 characters. No `!` in headlines.
 - The first headline is the main keyword, `variants[0]`, written as people read it, with accents and capitals (`E36`).
-- At least 3 headlines are keywords of the group word for word, such as the main keyword, another variant, a variant with a modifier (`E37`). A group with fewer keywords that fit 30 characters needs all of them.
+- At least 3 headlines contain a keyword of the group, its words in order: the main keyword, another variant, or a keyword inside a longer headline such as "Buy <keyword>" in the business language (`E37`). A group with fewer keywords that fit 30 characters needs as many headlines as it has keywords.
+- In a `competitor` campaign the keywords are a competitor's name: `E36` and `E37` do not apply, and the name stays out of the ad text.
 - At least 3 headlines of the whole ad have under 20 characters (`E35`). Count the short ones the brand kit brings. Vary the length of the others.
 - The other headlines apply `brand_kit.differentiators` to this entity: a benefit, proof, a question. Do not repeat a brand kit headline or its words: the tool warns with `W15`.
 - Write each headline to make sense alone and next to any other, in any order: Google picks and orders them.

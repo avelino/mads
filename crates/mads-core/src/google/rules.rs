@@ -22,6 +22,10 @@ const KEYWORD: usize = 80;
 const KEYWORD_WORDS: usize = 10;
 const KEYWORD_FORBIDDEN: &str = "!@%^*(){};~`<>?\\|,[]\"";
 const MIN_CAMPAIGN_BUDGET: Cents = Cents(100);
+/// Fewest specific headlines an ad group writes before the brand kit completes its ad.
+pub const MIN_SPECIFIC_HEADLINES: usize = 3;
+/// Fewest specific descriptions an ad group writes before the brand kit completes its ad.
+pub const MIN_SPECIFIC_DESCRIPTIONS: usize = 1;
 
 /// Validation rules (spec section 6.4). Pure: no IO, no mutation.
 pub struct Rules<'a> {
@@ -349,7 +353,8 @@ impl<'a> Rules<'a> {
             self.assets(&mut out, assets, &format!("{path}.assets"));
         }
         for (i, ag) in c.ad_groups.iter().enumerate() {
-            out.extend(self.ad_group(ag, &c.negatives, kit, &format!("{path}.ad_groups[{i}]")));
+            let at = format!("{path}.ad_groups[{i}]");
+            out.extend(self.ad_group(ag, c.intent, &c.negatives, kit, &at));
         }
         same_keyword_in_two_groups(&mut out, c, path);
         if c.intent != Intent::Brand {
@@ -444,6 +449,7 @@ impl<'a> Rules<'a> {
     pub fn ad_group(
         &self,
         ag: &AdGroup,
+        intent: Intent,
         campaign_negatives: &[Keyword],
         kit: Option<&BrandKit>,
         path: &str,
@@ -456,7 +462,7 @@ impl<'a> Rules<'a> {
         self.ad_group_keywords(&mut out, ag, campaign_negatives, path);
         self.rsa(&mut out, &ag.rsa, &format!("{path}.rsa"));
         if let Some(kit) = kit {
-            out.extend(ad_copy::merged_ad(ag, kit, path));
+            out.extend(ad_copy::merged_ad(ag, kit, intent, path));
         }
         out
     }
@@ -518,7 +524,7 @@ impl<'a> Rules<'a> {
             out,
             &format!("{path}.headlines"),
             rsa.headlines.len(),
-            3,
+            MIN_SPECIFIC_HEADLINES,
             10,
             "specific headlines",
         );
@@ -526,7 +532,7 @@ impl<'a> Rules<'a> {
             out,
             &format!("{path}.descriptions"),
             rsa.descriptions.len(),
-            1,
+            MIN_SPECIFIC_DESCRIPTIONS,
             2,
             "specific descriptions",
         );
@@ -1508,6 +1514,25 @@ mod tests {
         let mut a = account();
         a.brand_kit.as_mut().unwrap().headlines.truncate(8);
         assert_has(&a, "W04");
+    }
+
+    #[test]
+    fn e36_and_e37_skip_competitor_campaigns() {
+        let mut a = account();
+        let g = &mut a.campaigns[0].ad_groups[0];
+        g.main_keyword = s("vivino");
+        g.keywords = vec![kw("vivino", Exact), kw("vivino review", Phrase)];
+        let catalog = codes(&run(&a));
+        assert!(
+            catalog.contains(&s("E36")) && catalog.contains(&s("E37")),
+            "{catalog:?}"
+        );
+        a.campaigns[0].intent = Intent::Competitor;
+        let competitor = codes(&run(&a));
+        assert!(
+            !competitor.contains(&s("E36")) && !competitor.contains(&s("E37")),
+            "{competitor:?}"
+        );
     }
 
     #[test]

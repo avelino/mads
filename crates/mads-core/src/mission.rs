@@ -189,6 +189,9 @@ mod tests {
             "W15",
             "differentiators",
             "in any order",
+            "rsa_needed",
+            "In a `competitor` campaign",
+            "its words in order",
         ] {
             assert!(
                 m.system.contains(rule),

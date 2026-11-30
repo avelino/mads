@@ -231,8 +231,8 @@ fn rules_summary(settings: &ToolSettings) -> Value {
             "headlines": 15,
             "descriptions": 4,
             "short_headlines": "3 or more under 20 characters",
-            "first_headline": "the main keyword: keywords.variants[0]",
-            "keyword_headlines": "3 or more equal to a keyword of the group, or all of them when it has fewer"
+            "first_headline": "the main keyword: keywords.variants[0], not in competitor campaigns",
+            "keyword_headlines": "3 or more contain a keyword of the group, its words in order, or as many as the keywords it has; not in competitor campaigns"
         },
         "keywords_per_ad_group": "1 to 50",
         "keyword_spec": {"variants": "1 to 6", "modifiers": "0 to 10", "extra": "0 to 20"},

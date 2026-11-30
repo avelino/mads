@@ -6,7 +6,8 @@ use std::collections::BTreeSet;
 use super::HEADLINE;
 use crate::{
     google::{
-        AdGroup, BrandKit, Issue, MAX_DESCRIPTIONS, MAX_HEADLINES, MergedRsa, char_len, merge_rsa,
+        AdGroup, BrandKit, Intent, Issue, MAX_DESCRIPTIONS, MAX_HEADLINES, MergedRsa, char_len,
+        contains_word_sequence, merge_rsa, normalize,
     },
     input::fold,
 };
@@ -16,7 +17,7 @@ use crate::{
 pub(super) const SHORT_HEADLINE: usize = 20;
 /// Short headlines every ad needs.
 const MIN_SHORT: usize = 3;
-/// Headlines that are keywords of the group, when the group has that many keywords that fit.
+/// Headlines that contain a keyword of the group, when the group has that many keywords that fit.
 const MIN_KEYWORD_HEADLINES: usize = 3;
 /// Two texts that share this share of their words say the same thing.
 const SAME_IDEA: f64 = 0.6;
@@ -24,8 +25,9 @@ const SAME_IDEA: f64 = 0.6;
 /// Issues of the merged ad of `ag`. `path` is the ad group path.
 ///
 /// Groups without `main_keyword` were built before these rules and only get `W04`, so the
-/// export of an older run is not blocked.
-pub(super) fn merged_ad(ag: &AdGroup, kit: &BrandKit, path: &str) -> Vec<Issue> {
+/// export of an older run is not blocked. In a `competitor` group the keywords are the
+/// competitor's name, which stays out of ad text (`W01`), so `E36` and `E37` do not apply.
+pub(super) fn merged_ad(ag: &AdGroup, kit: &BrandKit, intent: Intent, path: &str) -> Vec<Issue> {
     let mut out = Vec::new();
     let ad = merge_rsa(&ag.rsa, kit);
     let at = format!("{path}.rsa");
@@ -42,26 +44,39 @@ pub(super) fn merged_ad(ag: &AdGroup, kit: &BrandKit, path: &str) -> Vec<Issue> 
     }
     complete(&mut out, &ad, &at);
     short_headlines(&mut out, &ad, &at);
-    first_is_main_keyword(&mut out, ag, &at);
-    keyword_headlines(&mut out, ag, &ad, &at);
+    if intent != Intent::Competitor {
+        first_is_main_keyword(&mut out, ag, &at);
+        keyword_headlines(&mut out, ag, &ad, &at);
+    }
     let keys = keyword_keys(ag);
-    same_ideas(
-        &mut out,
-        &ag.rsa.headlines,
-        &kit.headlines,
-        &keys,
-        &format!("{at}.headlines"),
-    );
-    let none = BTreeSet::new();
+    let headlines = &ag.rsa.headlines;
+    let kit_headlines = shown_kit(headlines, &ad.headlines);
+    let at_headlines = format!("{at}.headlines");
+    same_ideas(&mut out, headlines, &kit_headlines, &keys, &at_headlines);
     let descriptions = &ag.rsa.descriptions;
+    let kit_descriptions = shown_kit(descriptions, &ad.descriptions);
+    let at_descriptions = format!("{at}.descriptions");
+    let none = BTreeSet::new();
     same_ideas(
         &mut out,
         descriptions,
-        &kit.descriptions,
+        &kit_descriptions,
         &none,
-        &format!("{at}.descriptions"),
+        &at_descriptions,
     );
     out
+}
+
+/// Brand kit texts that made it into the ad: the merged texts that are not specific ones. The
+/// cap at 15 headlines and 4 descriptions leaves the last kit lines out, and those never show
+/// next to the specific texts.
+fn shown_kit(specific: &[String], merged: &[String]) -> Vec<String> {
+    let own: BTreeSet<String> = specific.iter().map(|t| normalize(t)).collect();
+    merged
+        .iter()
+        .filter(|t| !own.contains(&normalize(t)))
+        .cloned()
+        .collect()
 }
 
 /// `W15` for every pair of texts of `items` that say the same thing. `path` is the list path.
@@ -71,12 +86,29 @@ pub(super) fn same_ideas_within(out: &mut Vec<Issue>, items: &[String], path: &s
 
 fn complete(out: &mut Vec<Issue>, ad: &MergedRsa, at: &str) {
     let (h, d) = (ad.headlines.len(), ad.descriptions.len());
-    if h < MAX_HEADLINES || d < MAX_DESCRIPTIONS {
+    let missing: Vec<String> = [
+        more(MAX_HEADLINES.saturating_sub(h), "headline"),
+        more(MAX_DESCRIPTIONS.saturating_sub(d), "description"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if !missing.is_empty() {
         let msg = format!(
             "merged ad has {h} headlines and {d} descriptions, it needs {MAX_HEADLINES} and \
-             {MAX_DESCRIPTIONS}: add specific texts that differ from the brand kit"
+             {MAX_DESCRIPTIONS}: add {} that differ from the brand kit",
+            missing.join(" and ")
         );
         out.push(Issue::error("E34", at, msg));
+    }
+}
+
+/// `2 more specific headlines`, `1 more specific description`, nothing for 0.
+fn more(n: usize, what: &str) -> Option<String> {
+    match n {
+        0 => None,
+        1 => Some(format!("1 more specific {what}")),
+        _ => Some(format!("{n} more specific {what}s")),
     }
 }
 
@@ -107,14 +139,16 @@ fn first_is_main_keyword(out: &mut Vec<Issue>, ag: &AdGroup, at: &str) {
         .unwrap_or_default();
     if first != fold(&ag.main_keyword) {
         let msg = format!(
-            "headlines[0] must be the main keyword '{}' (the first variant), only accents and \
-             capitals may differ",
+            "headlines[0] must be the main keyword '{}' (the first variant), only accents, \
+             capitals and punctuation may differ",
             ag.main_keyword
         );
         out.push(Issue::error("E36", format!("{at}.headlines[0]"), msg));
     }
 }
 
+/// A headline counts when a keyword of the group is inside it, its words in order, as Google's
+/// "Buy Digital Cameras" example. A group with fewer keywords that fit needs as many headlines.
 fn keyword_headlines(out: &mut Vec<Issue>, ag: &AdGroup, ad: &MergedRsa, at: &str) {
     let keys = keyword_keys(ag);
     let need = keys.len().min(MIN_KEYWORD_HEADLINES);
@@ -122,12 +156,12 @@ fn keyword_headlines(out: &mut Vec<Issue>, ag: &AdGroup, ad: &MergedRsa, at: &st
         .headlines
         .iter()
         .map(|h| fold(h))
-        .filter(|k| keys.contains(k))
+        .filter(|h| keys.iter().any(|k| contains_word_sequence(h, k)))
         .collect();
     if have.len() < need {
         let sample: Vec<&str> = keys.iter().map(String::as_str).take(5).collect();
         let msg = format!(
-            "{} headlines are keywords of the group, it needs {need}: write keywords as \
+            "{} headlines contain a keyword of the group, it needs {need}: put keywords in \
              headlines, such as {}",
             have.len(),
             sample.join(", ")
@@ -252,11 +286,15 @@ mod tests {
         }
     }
 
-    fn codes(ag: &AdGroup, kit: &BrandKit) -> Vec<String> {
-        merged_ad(ag, kit, "ad_groups[0]")
+    fn codes_for(ag: &AdGroup, kit: &BrandKit, intent: Intent) -> Vec<String> {
+        merged_ad(ag, kit, intent, "ad_groups[0]")
             .into_iter()
             .map(|i| i.code)
             .collect()
+    }
+
+    fn codes(ag: &AdGroup, kit: &BrandKit) -> Vec<String> {
+        codes_for(ag, kit, Intent::Catalog)
     }
 
     type Case = (
@@ -303,10 +341,26 @@ mod tests {
                 &[],
             ),
             (
-                "E37 fewer than 3 headlines are keywords",
+                "E37 fewer than 3 headlines contain a keyword",
                 |g, _| {
                     g.rsa.headlines[1] = "Saída da Barra Funda".into();
                     g.rsa.headlines[2] = "Chegada na Rodoviária Novo Rio".into();
+                },
+                &["E37"],
+            ),
+            (
+                "E37 counts a headline that contains a keyword",
+                |g, _| {
+                    g.rsa.headlines[1] = "Ônibus SP RJ: vale a pena?".into();
+                    g.rsa.headlines[2] = "Passagem ônibus SP RJ hoje".into();
+                },
+                &[],
+            ),
+            (
+                "E37 needs the keyword words in order",
+                |g, _| {
+                    g.rsa.headlines[1] = "RJ SP de ônibus".into();
+                    g.rsa.headlines[2] = "Ônibus do Rio a SP".into();
                 },
                 &["E37"],
             ),
@@ -328,6 +382,25 @@ mod tests {
             (
                 "W15 ignores keyword headlines",
                 |g, _| g.keywords.push(kw("onibus sp rj hoje", MatchType::Phrase)),
+                &[],
+            ),
+            (
+                "W15 ignores kit headlines the cap at 15 leaves out of the ad",
+                |_, k| {
+                    k.headlines.push("Viagens todos os dias".into());
+                    k.headlines.push("Embarque perto de casa hoje".into());
+                },
+                &[],
+            ),
+            (
+                "W15 ignores kit descriptions the cap at 4 leaves out of the ad",
+                |g, _| {
+                    g.rsa
+                        .descriptions
+                        .push("Compre online com segurança e embarque perto de casa.".into());
+                    g.rsa.descriptions[0] =
+                        "Escolha onde embarcar e desembarcar. Compre sua passagem já.".into();
+                },
                 &[],
             ),
             (
@@ -354,11 +427,57 @@ mod tests {
         let (mut ag, mut k) = (group(), kit());
         k.headlines.truncate(8);
         ag.rsa.headlines.swap(0, 3);
-        let issues = merged_ad(&ag, &k, "ad_groups[0]");
+        let issues = merged_ad(&ag, &k, Intent::Catalog, "ad_groups[0]");
         let e34 = issues.iter().find(|i| i.code == "E34").unwrap();
         assert!(e34.message.contains("13 headlines") && e34.message.contains("15"));
+        assert!(
+            e34.message.contains("add 2 more specific headlines")
+                && !e34.message.contains("description that")
+                && !e34.message.contains("descriptions that"),
+            "{}",
+            e34.message
+        );
         let e36 = issues.iter().find(|i| i.code == "E36").unwrap();
         assert_eq!(e36.path, "ad_groups[0].rsa.headlines[0]");
         assert!(e36.message.contains("onibus sp rj"));
+        assert!(e36.message.contains("punctuation"), "{}", e36.message);
+    }
+
+    #[test]
+    fn e34_counts_each_missing_text_in_the_singular_and_the_plural() {
+        let (ag, mut k) = (group(), kit());
+        k.headlines.truncate(9);
+        k.descriptions.truncate(2);
+        let issues = merged_ad(&ag, &k, Intent::Catalog, "ad_groups[0]");
+        let e34 = issues.iter().find(|i| i.code == "E34").unwrap();
+        assert!(
+            e34.message
+                .contains("add 1 more specific headline and 1 more specific description"),
+            "{}",
+            e34.message
+        );
+    }
+
+    #[test]
+    fn competitor_groups_skip_the_keyword_headline_rules() {
+        // In a competitor group the keywords are the competitor's name, which stays out of ad text.
+        let mut ag = group();
+        ag.main_keyword = "clickbus".into();
+        ag.keywords = vec![
+            kw("clickbus", MatchType::Exact),
+            kw("clickbus passagens", MatchType::Phrase),
+            kw("clickbus onibus", MatchType::Phrase),
+        ];
+        assert_eq!(
+            codes_for(&ag, &kit(), Intent::Competitor),
+            Vec::<String>::new()
+        );
+        assert_eq!(codes_for(&ag, &kit(), Intent::Catalog), ["E36", "E37"]);
+        ag.rsa.headlines[3] = "Cancelamento grátis hoje".into();
+        assert_eq!(
+            codes_for(&ag, &kit(), Intent::Competitor),
+            ["W15"],
+            "the other rules still apply"
+        );
     }
 }

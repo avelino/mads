@@ -337,6 +337,19 @@ async fn get_brief_carries_the_differentiators() {
 }
 
 #[tokio::test]
+async fn get_brief_says_how_many_specific_texts_an_ad_group_needs() {
+    let ws = planned().await;
+    let out = campaign_tools(&ws, "vinellu-catalogo")
+        .await
+        .call("get_brief", json!({}))
+        .await;
+    // The kit has 10 headlines and 3 descriptions: 5 and 1 more reach 15 and 4.
+    let need = &out.content["result"]["rsa_needed"];
+    assert_eq!(need["specific_headlines"], 5, "{}", out.content);
+    assert_eq!(need["specific_descriptions"], 1, "{}", out.content);
+}
+
+#[tokio::test]
 async fn upsert_ad_group_records_the_main_keyword_and_refuses_another_first_headline() {
     let ws = planned().await;
     let t = campaign_tools(&ws, "vinellu-catalogo").await;

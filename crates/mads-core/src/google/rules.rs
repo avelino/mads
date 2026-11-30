@@ -1,11 +1,11 @@
+mod ad_copy;
 mod images;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     Account, AdGroup, Assets, BidStrategy, BrandKit, Campaign, CampaignKind, Cents, Intent, Issue,
-    Keyword, MatchType, PlannedAdGroup, Rsa, char_len, contains_word_sequence, merge_rsa,
-    normalize,
+    Keyword, MatchType, PlannedAdGroup, Rsa, char_len, contains_word_sequence, normalize,
 };
 use crate::input::strategy::product_key;
 use crate::input::{AllowedUrls, AppStore, Budget, Business, Input, fold};
@@ -22,6 +22,10 @@ const KEYWORD: usize = 80;
 const KEYWORD_WORDS: usize = 10;
 const KEYWORD_FORBIDDEN: &str = "!@%^*(){};~`<>?\\|,[]\"";
 const MIN_CAMPAIGN_BUDGET: Cents = Cents(100);
+/// Fewest specific headlines an ad group writes before the brand kit completes its ad.
+pub const MIN_SPECIFIC_HEADLINES: usize = 3;
+/// Fewest specific descriptions an ad group writes before the brand kit completes its ad.
+pub const MIN_SPECIFIC_DESCRIPTIONS: usize = 1;
 
 /// Validation rules (spec section 6.4). Pure: no IO, no mutation.
 pub struct Rules<'a> {
@@ -300,6 +304,21 @@ impl<'a> Rules<'a> {
         }
         dups(&mut out, "brand_kit.headlines", &kit.headlines);
         dups(&mut out, "brand_kit.descriptions", &kit.descriptions);
+        ad_copy::same_ideas_within(&mut out, &kit.headlines, "brand_kit.headlines");
+        ad_copy::same_ideas_within(&mut out, &kit.descriptions, "brand_kit.descriptions");
+        out
+    }
+
+    /// The competitive differentiators `set_brand_kit` asks for. Kits written before mads asked
+    /// for them have none, so this is not part of `brand_kit`.
+    pub fn differentiators(&self, items: &[String]) -> Vec<Issue> {
+        let mut out = Vec::new();
+        let path = "brand_kit.differentiators";
+        count(&mut out, path, items.len(), 2, 5, "differentiators");
+        for (i, d) in items.iter().enumerate() {
+            length(&mut out, &format!("{path}[{i}]"), d, DESCRIPTION, "E01");
+        }
+        dups(&mut out, path, items);
         out
     }
 
@@ -334,7 +353,8 @@ impl<'a> Rules<'a> {
             self.assets(&mut out, assets, &format!("{path}.assets"));
         }
         for (i, ag) in c.ad_groups.iter().enumerate() {
-            out.extend(self.ad_group(ag, &c.negatives, kit, &format!("{path}.ad_groups[{i}]")));
+            let at = format!("{path}.ad_groups[{i}]");
+            out.extend(self.ad_group(ag, c.intent, &c.negatives, kit, &at));
         }
         same_keyword_in_two_groups(&mut out, c, path);
         if c.intent != Intent::Brand {
@@ -429,6 +449,7 @@ impl<'a> Rules<'a> {
     pub fn ad_group(
         &self,
         ag: &AdGroup,
+        intent: Intent,
         campaign_negatives: &[Keyword],
         kit: Option<&BrandKit>,
         path: &str,
@@ -441,15 +462,7 @@ impl<'a> Rules<'a> {
         self.ad_group_keywords(&mut out, ag, campaign_negatives, path);
         self.rsa(&mut out, &ag.rsa, &format!("{path}.rsa"));
         if let Some(kit) = kit {
-            let merged = merge_rsa(&ag.rsa, kit);
-            if merged.headlines.len() < 15 || merged.descriptions.len() < 4 {
-                let msg = format!(
-                    "merged ad has {} headlines and {} descriptions (15 and 4 recommended)",
-                    merged.headlines.len(),
-                    merged.descriptions.len()
-                );
-                out.push(Issue::warning("W04", format!("{path}.rsa"), msg));
-            }
+            out.extend(ad_copy::merged_ad(ag, kit, intent, path));
         }
         out
     }
@@ -511,15 +524,15 @@ impl<'a> Rules<'a> {
             out,
             &format!("{path}.headlines"),
             rsa.headlines.len(),
-            3,
-            7,
+            MIN_SPECIFIC_HEADLINES,
+            10,
             "specific headlines",
         );
         count(
             out,
             &format!("{path}.descriptions"),
             rsa.descriptions.len(),
-            1,
+            MIN_SPECIFIC_DESCRIPTIONS,
             2,
             "specific descriptions",
         );
@@ -1019,8 +1032,28 @@ mod tests {
 
     fn kit() -> BrandKit {
         BrandKit {
-            headlines: texts("Titulo da marca", 10),
-            descriptions: texts("Descricao da marca com chamada pra acao", 3),
+            differentiators: Vec::new(),
+            headlines: [
+                "Reviews reais de vinhos",
+                "Notas de quem provou",
+                "Baixe grátis",
+                "Safras comentadas",
+                "Comunidade de enófilos",
+                "Harmonize seu jantar",
+                "Avalie seus rótulos",
+                "Descubra rótulos novos",
+                "Guarde sua adega",
+                "Vinellu no celular",
+            ]
+            .map(s)
+            .into(),
+            descriptions: [
+                "Leia reviews de quem provou e escolha melhor. Baixe o app.",
+                "Safras, notas e harmonizações num lugar só. Cadastre-se grátis.",
+                "Monte sua adega virtual e siga amigos. Comece agora.",
+            ]
+            .map(s)
+            .into(),
         }
     }
 
@@ -1033,6 +1066,7 @@ mod tests {
 
     fn ad_group(name: &str) -> AdGroup {
         AdGroup {
+            main_keyword: String::new(),
             name: s(name),
             default_cpc: Cents(150),
             cpc_rationale: s("estimativa"),
@@ -1480,6 +1514,25 @@ mod tests {
         let mut a = account();
         a.brand_kit.as_mut().unwrap().headlines.truncate(8);
         assert_has(&a, "W04");
+    }
+
+    #[test]
+    fn e36_and_e37_skip_competitor_campaigns() {
+        let mut a = account();
+        let g = &mut a.campaigns[0].ad_groups[0];
+        g.main_keyword = s("vivino");
+        g.keywords = vec![kw("vivino", Exact), kw("vivino review", Phrase)];
+        let catalog = codes(&run(&a));
+        assert!(
+            catalog.contains(&s("E36")) && catalog.contains(&s("E37")),
+            "{catalog:?}"
+        );
+        a.campaigns[0].intent = Intent::Competitor;
+        let competitor = codes(&run(&a));
+        assert!(
+            !competitor.contains(&s("E36")) && !competitor.contains(&s("E37")),
+            "{competitor:?}"
+        );
     }
 
     #[test]

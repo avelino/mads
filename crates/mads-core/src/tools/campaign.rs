@@ -10,9 +10,10 @@ use super::{
 };
 use crate::{
     google::{
-        AdGroup, Assets, Campaign, Cents, Intent, Issue, Keyword, KeywordSpec, MatchType, Rsa,
-        Rules, Sitelink, Snippet, SnippetHeader, expand_keywords, merge_rsa, normalize,
-        variant_themes,
+        AdGroup, Assets, BrandKit, Campaign, Cents, Intent, Issue, Keyword, KeywordSpec,
+        MAX_DESCRIPTIONS, MAX_HEADLINES, MIN_SPECIFIC_DESCRIPTIONS, MIN_SPECIFIC_HEADLINES,
+        MatchType, Rsa, Rules, Sitelink, Snippet, SnippetHeader, expand_keywords, merge_rsa,
+        normalize, variant_themes,
     },
     workspace::Workspace,
 };
@@ -40,7 +41,8 @@ struct UpsertAdGroupArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct KeywordsArg {
-    /// 1 to 6 ways people write the name. mads builds the keyword list from variants x modifiers.
+    /// 1 to 6 ways people write the name, the most searched first: it is the main keyword and
+    /// the first headline. mads builds the keyword list from variants x modifiers.
     variants: Vec<String>,
     /// 0 to 10 intent words appended to each variant.
     #[serde(default)]
@@ -68,7 +70,8 @@ struct KwArg {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RsaArg {
-    /// 3 to 7 headlines of at most 30 characters specific to this ad group.
+    /// 3 to 10 headlines of at most 30 characters specific to this ad group. The first is the
+    /// main keyword (`keywords.variants[0]`).
     headlines: Vec<String>,
     /// 1 to 2 descriptions of at most 90 characters specific to this ad group.
     descriptions: Vec<String>,
@@ -197,6 +200,17 @@ pub(super) fn not_found(slug: &str) -> ToolOutput {
     ToolOutput::fail("NOT_FOUND", format!("campaign '{slug}' no longer exists"))
 }
 
+/// How many specific texts each ad group writes so that the brand kit completes its ad to 15
+/// headlines and 4 descriptions (`E34`), never under the specific minimums.
+fn rsa_needed(kit: &BrandKit) -> Value {
+    let need = |total: usize, kit: usize, min: usize| total.saturating_sub(kit).max(min);
+    json!({
+        "specific_headlines": need(MAX_HEADLINES, kit.headlines.len(), MIN_SPECIFIC_HEADLINES),
+        "specific_descriptions":
+            need(MAX_DESCRIPTIONS, kit.descriptions.len(), MIN_SPECIFIC_DESCRIPTIONS),
+    })
+}
+
 async fn get_brief(t: &MissionTools, slug: &str) -> ToolOutput {
     let ws = t.ws.lock().await;
     let Some(i) = campaign_index(&ws, slug) else {
@@ -227,6 +241,7 @@ async fn get_brief(t: &MissionTools, slug: &str) -> ToolOutput {
             "planned_ad_groups": c.planned_ad_groups,
         },
         "brand_kit": ws.account.brand_kit,
+        "rsa_needed": ws.account.brand_kit.as_ref().map(rsa_needed),
         "business": ws.input.business,
         "focus": ws.input.focus,
         "budget": {"currency": ws.input.budget.currency, "max_cpc": ws.input.budget.max_cpc.map(cents_to_f64)},
@@ -291,8 +306,14 @@ fn build_ad_group(
         extra: keywords(a.keywords.extra),
     };
     let path = |p: String| Some(p.trim().to_string()).filter(|p| !p.is_empty());
+    let main_keyword = spec
+        .variants
+        .first()
+        .map(|v| v.trim().to_string())
+        .unwrap_or_default();
     AdGroup {
         name: planned_name.to_string(),
+        main_keyword,
         default_cpc,
         cpc_rationale: a.cpc_rationale,
         final_url: final_url.to_string(),

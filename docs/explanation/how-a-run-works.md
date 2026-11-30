@@ -104,9 +104,9 @@ The rule that protects your keywords is `E09`. A negative must never block a key
 
 A responsive search ad takes up to 15 headlines and 4 descriptions. mads builds each one from two parts.
 
-The brand kit is set once by the plan mission and shared by every ad. It carries the value proposition, proof, a call to action and the brand. The specific texts are set per ad group and use the entity name in a few angles, such as a question, a benefit or proof.
+The brand kit is set once by the plan mission and shared by every ad. The plan agent first names 2 to 5 competitive differentiators, facts of the business that its competitors do not offer, and writes the kit around them. The kit carries those differentiators, proof, a call to action and the brand. `get_brief` gives the differentiators to every campaign mission. The specific texts are set per ad group. They start with the main keyword, carry keywords of the group inside their headlines and apply the differentiators to the entity, such as a question, a benefit or proof. Competitor groups leave the competitor's name out.
 
-The final ad is computed at export and never stored. Specific texts come first, the brand kit fills the rest, and duplicates are dropped by normalized text. When a specific text equals a brand kit text, the specific one stays. A duplicate inside either list is an error (`E03`), because it points to an agent mistake. A merged ad with fewer than 15 headlines or 4 descriptions raises `W04` and still exports.
+The final ad is computed at export and never stored. Specific texts come first, the brand kit fills the rest, and duplicates are dropped by normalized text. When a specific text equals a brand kit text, the specific one stays. A duplicate inside either list is an error (`E03`), because it points to an agent mistake. The merged ad must have 15 headlines and 4 descriptions (`E34`), 3 headlines under 20 characters (`E35`), the main keyword as its first headline (`E36`) and 3 headlines that contain a keyword of the group (`E37`). The main keyword is the first keyword variant, which the campaign agent puts first because it is the most searched way to write the theme. In a `competitor` campaign the keywords are a competitor's name, which stays out of ad text, so `E36` and `E37` do not apply there. Ad groups of runs made before these rules have no main keyword. They raise `W04` for a short ad and still export.
 
 That is why the later headlines and descriptions repeat in every ad of an account. It is the brand kit showing through. Counts and character limits are in [Validation rules](../reference/validation-rules.md).
 
@@ -146,9 +146,9 @@ Mission prompts help, but the tools already refused most mistakes. This second v
 
 ## What the validator enforces and why
 
-Rules fall into five groups.
+Rules fall into six groups.
 
-Google's limits are text lengths, counts and keyword syntax. Google rejects these at upload, so mads rejects them first. Your instructions are the `business.avoid` terms, the budget sum, the `max_cpc` ceiling and no `!` in headlines. Hallucination guards are URLs outside your site and URLs that do not answer. A made-up URL returns 404 and gets the ad disapproved. Self-inflicted damage is a negative that blocks your keywords, a duplicate name or a duplicate text. Policy and quality warnings are third-party terms, all-caps words, the same keyword in two ad groups, short ads and thin assets.
+Google's limits are text lengths, counts and keyword syntax. Google rejects these at upload, so mads rejects them first. Your instructions are the `business.avoid` terms, the budget sum, the `max_cpc` ceiling and no `!` in headlines. Hallucination guards are URLs outside your site and URLs that do not answer. A made-up URL returns 404 and gets the ad disapproved. Self-inflicted damage is a negative that blocks your keywords, a duplicate name or a duplicate text. The quality floor of the ad is what every merged ad needs: 15 headlines and 4 descriptions, 3 short headlines, the main keyword first and 3 headlines with a keyword (`E34` to `E37`). Policy and quality warnings are third-party terms, all-caps words, the same keyword in two ad groups, texts that repeat each other's words, short ads of runs made before the quality floor, and thin assets.
 
 Errors block the run. Warnings go to the report and, in CI, to annotations. The full table is in [Validation rules](../reference/validation-rules.md).
 

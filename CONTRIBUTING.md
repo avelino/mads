@@ -121,7 +121,8 @@ One workflow, `.github/workflows/ci.yml`, so nothing compiles twice.
 |---|---|---|
 | `changes` | always | Reads which paths changed. A docs-only change runs nothing heavy. |
 | `gate` | Rust, `Dockerfile` or workflow changes | `cargo fmt --check`, clippy with `-D warnings`, `cargo test`. One job, one cache. |
-| `audit` | weekly, and when `Cargo.lock` changes | RustSec advisories. |
+| `audit` | when `Cargo.lock` changes | `cargo audit` with a read-only token. |
+| `audit-weekly` | weekly | RustSec advisories through `rustsec/audit-check`. Opens an issue when it finds one. |
 | `image` | after `gate` | Builds the container. Pull request: only when the `Dockerfile` changed, `amd64` only, nothing pushed. `main` and tags: `amd64` and `arm64` on native runners. |
 | `manifest` | `main` and tags | Joins the two architectures into one tag in `ghcr.io`. |
 | `ci` | always | The single check to require in branch protection. Skipped jobs pass. Failed or cancelled ones do not. |

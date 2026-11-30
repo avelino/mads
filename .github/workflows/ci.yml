@@ -4,7 +4,8 @@ name: ci
 #
 #   changes   decides what is worth running (docs-only changes run nothing heavy)
 #   gate      fmt, clippy and tests, once, one cache
-#   audit     RustSec advisories, weekly and when Cargo.lock changes
+#   audit     cargo audit when Cargo.lock changes (read-only token, so it also works on Dependabot pull requests)
+#   audit-weekly  RustSec advisories every Monday through rustsec/audit-check, which opens issues
 #   image     builds the container once the gate is green
 #               pull request: only when the image inputs changed, amd64 only, nothing pushed
 #               main / tag:   amd64 and arm64 on native runners, pushed by digest
@@ -112,13 +113,25 @@ jobs:
 
   audit:
     needs: changes
-    if: needs.changes.outputs.audit == 'true'
+    if: needs.changes.outputs.audit == 'true' && github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # cargo audit reads .cargo/audit.toml from the project root on its own
+      - run: cargo install cargo-audit --locked --version 0.22.1
+      - run: cargo audit
+
+  audit-weekly:
+    needs: changes
+    if: needs.changes.outputs.audit == 'true' && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
       issues: write
-      checks: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
@@ -266,7 +279,7 @@ jobs:
   # The one check to require in branch protection. Skipped jobs count as fine, failed or cancelled do not.
   ci:
     if: always()
-    needs: [changes, gate, audit, image, manifest]
+    needs: [changes, gate, audit, audit-weekly, image, manifest]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

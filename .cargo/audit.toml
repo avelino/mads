@@ -1,0 +1,6 @@
+[advisories]
+# RUSTSEC-2026-0543: chrono is unmaintained and has no patched release.
+# It is no longer compiled (rmcp 3.12 makes it optional), but it stays in
+# Cargo.lock as an unused optional dependency of serde_with, pulled by genai.
+# Added 2026-12-01. Revisit when serde_with or genai drops the optional dep.
+ignore = ["RUSTSEC-2026-0543"]

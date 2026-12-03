@@ -503,8 +503,8 @@ fn plan_ad_groups(
     issues: &mut Vec<Issue>,
 ) -> Vec<PlannedAdGroup> {
     let mut seen = std::collections::BTreeSet::new();
-    // Set only with `lock_final_urls` on a live run: the campaign as the base run exported it.
-    let ran = guardrails::locked_campaign(ws.live.as_ref(), &ws.input.guardrails, &c.name);
+    // Set only with `lock_final_urls` on a live run: where the URLs the groups run with come from.
+    let lock = guardrails::locked_live(ws.live.as_ref(), &ws.input.guardrails);
     let kind = c.kind;
     c.ad_groups
         .iter()
@@ -537,7 +537,7 @@ fn plan_ad_groups(
                     // App ads link to the store page: the site and the focus do not apply.
                     (CampaignKind::AppInstalls, Some(app)) => app.store_url(),
                     _ => {
-                        let locked = ran.and_then(|r| guardrails::locked_url(r, &g.name));
+                        let locked = lock.and_then(|l| guardrails::locked_url(l, &c.name, &g.name));
                         resolve_url(ws, rules, g, locked, &at, issues)
                     }
                 },
@@ -546,7 +546,7 @@ fn plan_ad_groups(
         .collect()
 }
 
-/// The final URL of a planned group. `locked` is the URL the group ran with under
+/// The final URL of a planned group. `locked` is the URL the group runs with in the account under
 /// `guardrails.lock_final_urls`: the group keeps it as written, and a plan that names another
 /// page is E43.
 fn resolve_url(
@@ -592,8 +592,8 @@ fn resolve_url(
     url
 }
 
-/// E43: with the URLs locked, a group that ran keeps its final URL. An empty `final_url` or the
-/// same page keeps the text it ran with. It still has to pass E07 and the focus: the lock does
+/// E43: with the URLs locked, a group that runs keeps its final URL. An empty `final_url` or the
+/// same page keeps the text it runs with. It still has to pass E07 and the focus: the lock does
 /// not open a page the account no longer allows.
 fn locked_final_url(
     rules: &Rules,
@@ -606,7 +606,7 @@ fn locked_final_url(
     let asked = g.final_url.trim();
     if !asked.is_empty() && page_key(asked) != page_key(ran) {
         let msg = format!(
-            "'{}' ran on {ran} and guardrails.lock_final_urls keeps it: leave final_url empty or write {ran}",
+            "'{}' runs on {ran} and guardrails.lock_final_urls keeps it: leave final_url empty or write {ran}",
             g.name
         );
         issues.push(Issue::error("E43", &path, msg));

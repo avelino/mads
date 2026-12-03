@@ -7,7 +7,7 @@ use super::output::cents_to_f64;
 use crate::{
     google::{Campaign, Cents, Issue, normalize},
     input::{Guardrails, Input},
-    perf::{Live, no_budget_message},
+    perf::{AdPerf, Live, LiveStatus, no_budget_message},
 };
 
 /// E41 and E42 of a plan on a live account.
@@ -60,15 +60,24 @@ fn outside_spend(campaigns: &[Campaign], live: &Live) -> (Cents, Vec<String>) {
     (sum, unknown)
 }
 
-/// What a campaign runs with now: the budget the campaigns report reads, else the one the base
-/// run exported. None: the account never ran it.
+/// What a campaign runs with now: the budget the campaigns report reads, else the one the
+/// report gives a campaign outside the run, else the one the base run exported. None: no source
+/// knows it, and no number is made up.
 pub(super) fn current_budget(live: &Live, name: &str) -> Option<Cents> {
-    let reported = live
-        .performance
-        .campaign(name)
-        .and_then(|p| p.budget)
-        .map(|b| Cents((b * 100.0).round() as u64));
-    reported.or_else(|| ran(live, name).map(|c| c.daily_budget))
+    let to_cents = |b: f64| Cents((b * 100.0).round() as u64);
+    let key = normalize(name);
+    let reported = live.performance.campaign(name).and_then(|p| p.budget);
+    let outside = || {
+        live.performance
+            .outside
+            .iter()
+            .find(|o| normalize(&o.name) == key)
+            .and_then(|o| o.budget)
+    };
+    reported
+        .or_else(outside)
+        .map(to_cents)
+        .or_else(|| ran(live, name).map(|c| c.daily_budget))
 }
 
 fn ran<'a>(live: &'a Live, name: &str) -> Option<&'a Campaign> {
@@ -101,9 +110,40 @@ fn no_increase(campaigns: &[Campaign], live: &Live, g: &Guardrails, issues: &mut
     }
 }
 
-/// The final URL the group of a campaign ran with: its ad group in the base run, else its asset
+/// The final URL a group keeps under `lock_final_urls`: the one its enabled ads run with in the
+/// Ads report, else the one the base run exported for it.
+pub(super) fn locked_url<'a>(live: &'a Live, campaign: &str, group: &str) -> Option<&'a str> {
+    live_url(live, campaign, group)
+        .or_else(|| ran(live, campaign).and_then(|ran| ran_url(ran, group)))
+}
+
+/// The URL of the enabled ad of the group with the most impressions in the Ads report (the first
+/// one on a tie). An ad with no status counts as running, like a campaign outside the run. The
+/// report reads an asset group of Demand Gen as an ad group.
+fn live_url<'a>(live: &'a Live, campaign: &str, group: &str) -> Option<&'a str> {
+    let key = normalize(group);
+    let perf = live.performance.campaign(campaign)?;
+    let running = |ad: &&AdPerf| {
+        !matches!(ad.status, Some(LiveStatus::Paused | LiveStatus::Removed))
+            && !ad.final_url.trim().is_empty()
+    };
+    let mut best: Option<&AdPerf> = None;
+    for ad in perf
+        .ad_groups
+        .iter()
+        .filter(|g| normalize(&g.name) == key)
+        .flat_map(|g| g.ads.iter().filter(running))
+    {
+        if best.is_none_or(|b| ad.metrics.impressions > b.metrics.impressions) {
+            best = Some(ad);
+        }
+    }
+    best.map(|ad| ad.final_url.as_str())
+}
+
+/// The final URL the group of a campaign ran with in the base run: its ad group, else its asset
 /// group (Demand Gen), else what the base plan wrote for it.
-pub(super) fn locked_url<'a>(ran: &'a Campaign, group: &str) -> Option<&'a str> {
+fn ran_url<'a>(ran: &'a Campaign, group: &str) -> Option<&'a str> {
     let key = normalize(group);
     let named = |n: &str| normalize(n) == key;
     ran.ad_groups
@@ -125,14 +165,9 @@ pub(super) fn locked_url<'a>(ran: &'a Campaign, group: &str) -> Option<&'a str> 
         .filter(|url| !url.trim().is_empty())
 }
 
-/// The baseline campaign whose group URLs are locked, when the lock is on.
-pub(super) fn locked_campaign<'a>(
-    live: Option<&'a Live>,
-    g: &Guardrails,
-    name: &str,
-) -> Option<&'a Campaign> {
+/// The live account whose group URLs are locked, when the lock is on.
+pub(super) fn locked_live<'a>(live: Option<&'a Live>, g: &Guardrails) -> Option<&'a Live> {
     live.filter(|_| g.lock_final_urls)
-        .and_then(|live| ran(live, name))
 }
 
 /// The `guardrails` block of `get_business` on a live account: what the plan has to split
@@ -171,6 +206,7 @@ pub(super) fn view(input: &Input, live: &Live) -> Option<Value> {
 mod tests {
     use super::*;
     use crate::google::{AssetGroup, CampaignKind, PlannedAdGroup};
+    use crate::perf::{AdGroupPerf, CampaignPerf, Metrics, Performance};
 
     fn demand_gen() -> Campaign {
         let asset = AssetGroup {
@@ -206,35 +242,131 @@ mod tests {
         }
     }
 
-    #[test]
-    fn an_asset_group_locks_the_url_it_ran_with() {
-        let c = demand_gen();
-        assert_eq!(locked_url(&c, " FEED "), Some("https://example.com/plans"));
-        assert_eq!(
-            locked_url(&c, "offer"),
-            Some("https://example.com/pricing"),
-            "a group only the base plan wrote keeps what the plan wrote"
-        );
-        assert_eq!(locked_url(&c, "new group"), None);
+    fn live_with(baseline: Vec<Campaign>, performance: Performance) -> Live {
+        Live {
+            baseline: crate::google::Account {
+                brand_kit: None,
+                campaigns: baseline,
+            },
+            performance,
+        }
+    }
+
+    fn ad(url: &str, status: Option<LiveStatus>, impressions: u64) -> AdPerf {
+        AdPerf {
+            status,
+            final_url: url.into(),
+            metrics: Metrics {
+                impressions,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    /// A report with the campaign "Acme - Feed" and one group holding `ads`.
+    fn reported(group: &str, ads: Vec<AdPerf>) -> Performance {
+        Performance {
+            campaigns: vec![CampaignPerf {
+                name: "Acme - Feed".into(),
+                ad_groups: vec![AdGroupPerf {
+                    name: group.into(),
+                    ads,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
     }
 
     #[test]
-    fn the_lock_reads_the_baseline_only_when_it_is_on() {
-        let live = Live {
-            baseline: crate::google::Account {
-                brand_kit: None,
-                campaigns: vec![demand_gen()],
-            },
-            performance: Default::default(),
-        };
+    fn an_asset_group_locks_the_url_it_ran_with() {
+        let c = demand_gen();
+        assert_eq!(ran_url(&c, " FEED "), Some("https://example.com/plans"));
+        assert_eq!(
+            ran_url(&c, "offer"),
+            Some("https://example.com/pricing"),
+            "a group only the base plan wrote keeps what the plan wrote"
+        );
+        assert_eq!(ran_url(&c, "new group"), None);
+    }
+
+    #[test]
+    fn the_lock_reads_the_account_only_when_it_is_on() {
+        let live = live_with(vec![demand_gen()], Default::default());
         let off = Guardrails::default();
-        assert!(locked_campaign(Some(&live), &off, "Acme - Feed").is_none());
+        assert!(locked_live(Some(&live), &off).is_none());
         let on = Guardrails {
             lock_final_urls: true,
             ..Default::default()
         };
-        assert!(locked_campaign(Some(&live), &on, "acme - feed").is_some());
-        assert!(locked_campaign(Some(&live), &on, "Acme - Other").is_none());
-        assert!(locked_campaign(None, &on, "Acme - Feed").is_none());
+        assert!(locked_live(Some(&live), &on).is_some());
+        assert!(locked_live(None, &on).is_none());
+    }
+
+    #[test]
+    fn an_enabled_ad_beats_the_base_run() {
+        let ads = vec![
+            ad("https://example.com/old", Some(LiveStatus::Paused), 900),
+            ad("https://example.com/few", Some(LiveStatus::Enabled), 5),
+            ad("https://example.com/most", None, 50),
+            ad("https://example.com/tie", Some(LiveStatus::Enabled), 50),
+        ];
+        let live = live_with(vec![demand_gen()], reported(" FEED ", ads));
+        assert_eq!(
+            locked_url(&live, "acme - feed", "Feed"),
+            Some("https://example.com/most"),
+            "most impressions, the first one on a tie, no status counts as running"
+        );
+    }
+
+    #[test]
+    fn a_paused_ad_or_one_with_no_url_falls_back_to_the_base_run() {
+        let ads = vec![
+            ad("https://example.com/old", Some(LiveStatus::Paused), 9),
+            ad("https://example.com/gone", Some(LiveStatus::Removed), 9),
+            ad("  ", Some(LiveStatus::Enabled), 9),
+        ];
+        let live = live_with(vec![demand_gen()], reported("Feed", ads));
+        assert_eq!(
+            locked_url(&live, "Acme - Feed", "Feed"),
+            Some("https://example.com/plans")
+        );
+    }
+
+    #[test]
+    fn a_group_only_the_report_has_is_locked_and_an_unknown_one_is_free() {
+        let enabled = ad("https://example.com/new", Some(LiveStatus::Enabled), 1);
+        let live = live_with(vec![demand_gen()], reported("Report only", vec![enabled]));
+        assert_eq!(
+            locked_url(&live, "Acme - Feed", "report only"),
+            Some("https://example.com/new")
+        );
+        assert_eq!(locked_url(&live, "Acme - Feed", "Nothing"), None);
+        assert_eq!(locked_url(&live, "Acme - Other", "Report only"), None);
+    }
+
+    fn outside(name: &str, budget: Option<f64>) -> crate::perf::OutsideCampaign {
+        crate::perf::OutsideCampaign {
+            name: name.into(),
+            budget,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_budget_of_an_outside_campaign_is_the_one_the_report_shows() {
+        let performance = Performance {
+            outside: vec![
+                outside("Acme - Legacy", Some(25.0)),
+                outside("Acme - Blind", None),
+            ],
+            ..Default::default()
+        };
+        let live = live_with(vec![demand_gen()], performance);
+        assert_eq!(current_budget(&live, " ACME - legacy "), Some(Cents(2500)));
+        assert_eq!(current_budget(&live, "Acme - Blind"), None);
+        assert_eq!(current_budget(&live, "Acme - Feed"), Some(Cents(1000)));
     }
 }

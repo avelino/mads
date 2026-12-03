@@ -12,7 +12,7 @@ Continuity:
 - `bid_strategy` in `performance` is how a campaign bids in Google Ads today. When it differs from `live_account`, it was changed outside mads (by hand or by auto-applied recommendations) and the import keeps it: say so in the `rationale`.
 - `drift` lists what changed in Google Ads since the last run: budgets, bid strategies and statuses. The reports cannot tell a change by hand from an auto-applied recommendation. The budgets in `live_account` are the live ones, so plan from them and not from what the last run exported. Say in the `rationale` when the budget of a campaign was moved outside mads.
 
-The shares above (10 to 20 percent for `brand`, at least 20 percent for an image campaign) are where a new account starts. On a live account the numbers beat them, and a `budget_cap` beats everything: a campaign with one never gets more, even if its intent suggests a bigger share. Split the budget starting from the caps.
+The shares above (10 to 20 percent for `brand`, at least 20 percent for an image campaign) are where a new account starts. On a live account the numbers beat them, and a `budget_cap` beats everything except `lock_budget`: a campaign with one never gets more, even if its intent suggests a bigger share. Split the budget starting from the caps.
 
 Decide the budget of each campaign with the first line that fits. `live_rules` explains each flag:
 
@@ -27,7 +27,7 @@ When `get_business` has `guardrails`, they are the advertiser's hard limits and 
 
 - Split no more than `room_for_the_run` across the campaigns: the enabled campaigns outside the run keep what they spend and count against `max_account_daily` (`E41`). The cap beats a raise for `lost_to_budget_pct` or `budget_use_pct`.
 - A campaign in `no_budget_increase` keeps the `daily_budget` it shows or gets less (`E42`), whatever its numbers say.
-- A campaign in `lock_budget` keeps exactly the `daily_budget` it shows (`E44`), even when its numbers ask for more or less. Split the rest of the budget among the other campaigns.
+- A campaign in `lock_budget` keeps exactly the `daily_budget` it shows (`E44`), even when its numbers ask for more or less. The lock wins over `budget_cap` (`E27`) and over `no_budget_increase` (`E42`): a locked campaign shows no `budget_cap` because the cap does not apply to it. Split the rest of the budget among the other campaigns.
 - With `lock_final_urls`, leave `final_url` empty for an ad group that already runs, or write the URL it runs with. Another page, even one of the site, is refused (`E43`).
 
 Move budget toward campaigns that bring customers at a lower cost and away from campaigns that spend without results.

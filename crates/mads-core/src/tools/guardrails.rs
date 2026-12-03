@@ -112,6 +112,13 @@ fn no_increase(campaigns: &[Campaign], live: &Live, g: &Guardrails, issues: &mut
     }
 }
 
+/// True when `lock_budget` really holds a campaign: it is listed and its budget is known, so E44
+/// can check it. E27 and the `budget_cap` of `get_business` ask this too, so they step aside only
+/// where the lock is enforced and keep their limit where it is not.
+pub(super) fn holds_budget(live: &Live, g: &Guardrails, name: &str) -> bool {
+    g.locks_budget(name) && current_budget(live, name).is_some()
+}
+
 /// E44: a campaign of `lock_budget` keeps the budget it runs with, up or down. One with no known
 /// budget is not checked. `budget.daily` is fixed for the run, so the rest of it goes to the
 /// other campaigns of the plan.

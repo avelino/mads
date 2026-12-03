@@ -214,7 +214,7 @@ async fn get_business(t: &MissionTools) -> ToolOutput {
         if let Some(view) = guardrails::view(&ws.input, live) {
             result["guardrails"] = view;
         }
-        let (account, performance) = super::live::business_view(live, b);
+        let (account, performance) = super::live::business_view(live, b, &ws.input.guardrails);
         result["live_account"] = account;
         result["performance"] = performance;
     }
@@ -721,14 +721,15 @@ fn check_live_app_stores(campaigns: &[Campaign], live: &Live, issues: &mut Vec<I
 }
 
 /// E27: a campaign that is stalled or spends without conversions gets no more budget than it
-/// ran with. A campaign of `lock_budget` is left to E44: both limits could not hold at once. On a live account the plan kept 50 a day on a Demand Gen with no ads for 15 days and
-/// grew Search clicks nobody could measure, while the App campaign converted at its budget limit.
+/// ran with. A campaign of `lock_budget` whose budget is known is left to E44, because both
+/// limits could not hold at once. One with no known budget has no E44, so it keeps E27. On a live
+/// account the plan kept 50 a day on a Demand Gen with no ads for 15 days and grew Search clicks
+/// nobody could measure, while the App campaign converted at its budget limit.
 fn check_live_budgets(campaigns: &[Campaign], live: &Live, input: &Input, issues: &mut Vec<Issue>) {
     for (i, c) in campaigns.iter().enumerate() {
-        if input.guardrails.locks_budget(&c.name) {
-            continue;
-        }
-        let Some((why, limit)) = super::live::budget_cap(live, &input.budget, &c.name) else {
+        let Some((why, limit)) =
+            super::live::enforced_cap(live, &input.budget, &input.guardrails, &c.name)
+        else {
             continue;
         };
         if c.daily_budget > limit {

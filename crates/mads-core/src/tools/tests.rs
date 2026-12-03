@@ -2966,6 +2966,49 @@ async fn a_locked_campaign_skips_e27() {
     assert!(!out.is_error, "the lock wins over E27: {}", out.content);
 }
 
+#[tokio::test]
+async fn get_business_hides_the_budget_cap_of_a_locked_campaign() {
+    let brand_view = |ws: SharedWorkspace| async move {
+        {
+            let mut guard = ws.lock().await;
+            let brand = &mut guard.live.as_mut().unwrap().performance.campaigns[1];
+            brand.untracked = true;
+            brand.avg_daily_cost = Some(5.0);
+        }
+        let out = plan_tools(&ws).await.call("get_business", json!({})).await;
+        out.content["result"].clone()
+    };
+    let r = brand_view(acme_live(Default::default()).await).await;
+    assert_eq!(r["performance"]["campaigns"][1]["budget_cap"], 5.0);
+    let rules = r["performance"]["live_rules"].as_str().unwrap();
+    assert!(rules.contains("budget_cap"), "{rules}");
+
+    let r = brand_view(acme_live(lock(&["Acme - Brand"])).await).await;
+    assert!(
+        r["performance"]["campaigns"][1]["budget_cap"].is_null(),
+        "the lock wins over the cap: {r}"
+    );
+    assert_eq!(r["guardrails"]["lock_budget"][0]["daily_budget"], 20.0);
+    let rules = r["performance"]["live_rules"].as_str().unwrap();
+    assert!(!rules.contains("budget_cap"), "{rules}");
+}
+
+// A lock holds only where E44 can check it, that is, where the current budget is known. The
+// campaigns report, the outside list and the base run all feed that number, and the cap needs the
+// base run too, so no plan can give a capped campaign an unknown budget: the shared predicate is
+// tested directly. The view and E27 both ask it, so they cannot disagree.
+#[tokio::test]
+async fn a_lock_with_no_known_budget_keeps_the_e27_fallback() {
+    let ws = acme_live(lock(&["Acme - Brand", "Acme - Nowhere"])).await;
+    let guard = ws.lock().await;
+    let live = guard.live.as_ref().unwrap();
+    let g = &guard.input.guardrails;
+    let holds = |name: &str| super::guardrails::holds_budget(live, g, name);
+    assert!(holds("Acme - Brand"), "locked, budget known");
+    assert!(!holds("Acme - Nowhere"), "locked, no source knows it");
+    assert!(!holds("Acme - Search"), "known but not locked");
+}
+
 fn lock_urls() -> crate::input::Guardrails {
     crate::input::Guardrails {
         lock_final_urls: true,

@@ -154,7 +154,7 @@ Each entry of `performance.campaigns` has the campaign totals without ad group d
 | `accidental_display_clicks` | Only when `true`. |
 | `app` | With app events. `store`, `app_installs_seen`, `in_app_actions`, `install_to_action_pct`, `cost_per_in_app_action`, `store_vs_app_install_ratio`, `store_cost`. |
 | `vs_target` | `within`, `over` or `no_result`. Only with a target and enough numbers. |
-| `budget_cap` | Only when `E27` limits the campaign. The most daily budget it may get. |
+| `budget_cap` | Only when `E27` limits the campaign. The most daily budget it may get. Left out for a campaign of `guardrails.lock_budget` whose budget is known: its budget is in `guardrails.lock_budget` and `E44` holds it. |
 
 `performance.campaigns[].vs_target` uses `target_cpi` for App campaigns and `target_cpa` for the others. With app events and `target_cpa_in_app`, an App campaign is judged by in-app actions. See [How optimize decides](../explanation/how-optimize-decides.md).
 

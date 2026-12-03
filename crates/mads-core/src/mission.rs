@@ -268,6 +268,7 @@ mod tests {
             "room_for_the_run",
             "no_budget_increase",
             "lock_budget",
+            "wins over `budget_cap`",
             "lock_final_urls",
             "E43",
             "E44",

@@ -1139,3 +1139,56 @@ fn performance_findings_list_the_ads_to_replace() {
         "{lines:?}"
     );
 }
+
+#[test]
+fn a_short_older_asset_object_loads_with_report_text_label() {
+    let a: AssetPerf = serde_json::from_str(
+        r#"{"text":"Buy now","kind":"Headline","label":"Low","impressions":10}"#,
+    )
+    .unwrap();
+    assert_eq!(a.label, AssetLabel::Low);
+    assert_eq!(
+        (a.clicks, a.cost, a.pinned, a.status),
+        (0, Cents(0), None, None)
+    );
+    assert_eq!(a.label_text, "");
+}
+
+#[test]
+fn asset_labels_load_from_report_text_and_snake_case() {
+    for (text, want) in [
+        ("Best", AssetLabel::Best),
+        ("Good", AssetLabel::Good),
+        ("Low", AssetLabel::Low),
+        ("low", AssetLabel::Low),
+        ("Learning", AssetLabel::Learning),
+        ("Pending", AssetLabel::Pending),
+        ("Not applicable", AssetLabel::Unknown),
+        ("not_applicable", AssetLabel::Unknown),
+        ("unknown", AssetLabel::Unknown),
+    ] {
+        let got: AssetLabel = serde_json::from_value(text.into()).unwrap();
+        assert_eq!(got, want, "{text}");
+    }
+    assert_eq!(serde_json::to_value(AssetLabel::Low).unwrap(), "low");
+    assert_eq!(
+        serde_json::to_value(AssetLabel::Unknown).unwrap(),
+        "unknown"
+    );
+}
+
+#[test]
+fn ad_strength_loads_from_report_text_and_saves_snake_case() {
+    for (text, want) in [
+        ("Average", AdStrength::Average),
+        ("Poor", AdStrength::Poor),
+        ("average", AdStrength::Average),
+    ] {
+        let got: AdStrength = serde_json::from_value(text.into()).unwrap();
+        assert_eq!(got, want, "{text}");
+    }
+    assert_eq!(
+        serde_json::to_value(AdStrength::Average).unwrap(),
+        "average"
+    );
+}

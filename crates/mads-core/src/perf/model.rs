@@ -270,7 +270,7 @@ pub struct TermPerf {
 
 /// Google's rating of an asset, whatever the interface language called it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", from = "String")]
 pub enum AssetLabel {
     Best,
     Good,
@@ -282,7 +282,15 @@ pub enum AssetLabel {
     Unknown,
 }
 
+/// Older workspaces stored the report text (`Low`, `Not applicable`), newer ones snake_case.
+impl From<String> for AssetLabel {
+    fn from(text: String) -> Self {
+        AssetLabel::parse(&text)
+    }
+}
+
 impl AssetLabel {
+    /// Also reads the snake_case names and `Not applicable` (as `Unknown`).
     /// `Melhor`, `Bom`, `Baixo`, `Aprendendo`, `Pendente` and their English names.
     pub fn parse(text: &str) -> AssetLabel {
         match crate::input::fold(text).as_str() {
@@ -327,7 +335,7 @@ fn no_cost() -> Cents {
 
 /// Google's own grade of an RSA, in either language.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", from = "String")]
 pub enum AdStrength {
     Excellent,
     Good,
@@ -336,6 +344,13 @@ pub enum AdStrength {
     Pending,
     #[default]
     Unknown,
+}
+
+/// Reads the report wording as well as the snake_case names, like `AssetLabel`.
+impl From<String> for AdStrength {
+    fn from(text: String) -> Self {
+        AdStrength::parse(&text)
+    }
 }
 
 impl AdStrength {

@@ -1,6 +1,6 @@
 use super::{
     Account, AdGroup, BidStrategy, Campaign, Dropped, Keyword, MatchType, dropped_items, merge_rsa,
-    merged_or_plain, normalize, position_columns,
+    merged_or_plain, normalize, paused_in_reports, position_columns,
 };
 use crate::input::Input;
 use crate::perf::Live;
@@ -211,10 +211,15 @@ pub fn export_csvs(
                 &ag.default_cpc.format_cpc(comma),
             ])?;
             for k in &ag.keywords {
+                let status = if live.is_some_and(|l| paused_in_reports(l, &c.name, &ag.name, k)) {
+                    "Paused"
+                } else {
+                    "Enabled"
+                };
                 keywords.row([
                     "Keyword",
                     "Add",
-                    "Enabled",
+                    status,
                     &c.name,
                     &ag.name,
                     &k.text,
@@ -682,5 +687,48 @@ mod tests {
         let (new, live) = replaced_in_live("H1");
         let lines = ad_lines(&export_csvs(&input(), &new, Some(&live)).unwrap());
         assert_eq!(lines.len(), 2);
+    }
+
+    #[test]
+    fn a_plan_keyword_paused_in_the_report_is_not_written_enabled() {
+        use crate::perf::{
+            AdGroupPerf, KeywordPerf, LiveStatus, ReportFile, ReportKind, ReportedMatch,
+        };
+        let (new, mut live) = replaced_in_live("H1");
+        let keyword = |status| KeywordPerf {
+            text: "acme".into(),
+            match_type: Some(ReportedMatch::Phrase),
+            live_status: Some(status),
+            status_reasons: String::new(),
+            signals: vec![],
+            max_cpc: None,
+            quality_score: None,
+            first_page_bid: None,
+            top_of_page_bid: None,
+            metrics: Default::default(),
+        };
+        let mut status_of = |status| {
+            live.performance.reports = vec![ReportFile {
+                file: "keywords.csv".into(),
+                kind: ReportKind::Keywords,
+                rows: 1,
+                window: None,
+            }];
+            live.performance.campaigns[0].ad_groups = vec![AdGroupPerf {
+                name: "g1".into(),
+                keywords: vec![keyword(status)],
+                ..Default::default()
+            }];
+            let files = export_csvs(&input(), &new, Some(&live)).unwrap();
+            let mut rdr = csv::Reader::from_reader(file(&files, "bulk/3-keywords.csv").as_bytes());
+            let rows: Vec<Vec<String>> = rdr
+                .records()
+                .map(|r| r.unwrap().iter().map(String::from).collect())
+                .collect();
+            assert_eq!(rows.len(), 1);
+            rows[0][2].clone()
+        };
+        assert_eq!(status_of(LiveStatus::Paused), "Paused");
+        assert_eq!(status_of(LiveStatus::Enabled), "Enabled");
     }
 }

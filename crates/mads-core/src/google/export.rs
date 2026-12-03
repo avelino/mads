@@ -1,6 +1,6 @@
 use super::{
-    Account, AdGroup, BidStrategy, Campaign, Dropped, Keyword, MatchType, dropped_items, merge_rsa,
-    merged_or_plain, normalize, paused_in_reports, position_columns,
+    Account, AdGroup, BidStrategy, Campaign, Dropped, Keyword, MatchType, SEARCH_NETWORKS,
+    dropped_items, merge_rsa, merged_or_plain, normalize, paused_in_reports, position_columns,
 };
 use crate::input::Input;
 use crate::perf::Live;
@@ -191,7 +191,7 @@ pub fn export_csvs(
             status,
             &c.name,
             "Search",
-            "Google search",
+            SEARCH_NETWORKS,
             &budget,
             "Daily",
             bid_cell(c, live)?,
@@ -366,6 +366,7 @@ mod tests {
             strategy: None,
             apps: Vec::new(),
             google_ads: Default::default(),
+            guardrails: Default::default(),
             business: Business {
                 name: "Acme".into(),
                 url: "https://acme.com".into(),
@@ -578,6 +579,30 @@ mod tests {
             .unwrap()
             .to_string();
         line.split(',').map(String::from).collect()
+    }
+
+    #[test]
+    fn locked_networks_keep_the_bulk_campaign_on_google_search() {
+        use crate::perf::{Network, NetworkPerf};
+        let mut live = live_with("Manual CPC");
+        live.performance.campaigns[0].networks = [Network::SearchPartners, Network::Display]
+            .map(|network| NetworkPerf {
+                network,
+                cost_share_pct: Some(40.0),
+                conversions_share_pct: None,
+                ctr_pct: None,
+            })
+            .to_vec();
+        let mut input = input();
+        input.guardrails.lock_networks = true;
+        let files = export_csvs(&input, &account(), Some(&live)).unwrap();
+        let sheet = file(&files, "bulk/1-campaign.csv");
+        let row = sheet.split("\r\n").nth(1).unwrap();
+        assert_eq!(row.split(',').nth(5), Some(SEARCH_NETWORKS), "{row}");
+        assert!(
+            !sheet.contains("Partners") && !sheet.contains("Display"),
+            "{sheet}"
+        );
     }
 
     #[test]

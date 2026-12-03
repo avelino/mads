@@ -50,6 +50,8 @@ struct RawFile {
     app: Vec<App>,
     #[serde(default)]
     google_ads: RawGoogleAds,
+    #[serde(default)]
+    guardrails: RawGuardrails,
 }
 
 #[derive(Deserialize)]
@@ -118,6 +120,19 @@ struct RawExport {
     url_suffix: Option<String>,
     eu_political_ads: Option<bool>,
     decimal_comma: Option<bool>,
+}
+
+/// Optional `[guardrails]`: limits `mads optimize` may not cross.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawGuardrails {
+    max_account_daily: Option<f64>,
+    #[serde(default)]
+    no_budget_increase: Vec<String>,
+    #[serde(default)]
+    lock_final_urls: bool,
+    #[serde(default)]
+    lock_networks: bool,
 }
 
 /// Optional account details for the drive-folder Editor files.
@@ -625,6 +640,38 @@ pub struct GoogleAds {
     pub app_id: String,
 }
 
+/// Optional `[guardrails]` limits. `mads optimize` enforces them in validation, so a plan that
+/// crosses one is refused. Empty values mean no limit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Guardrails {
+    /// The most the whole account may spend a day: the run plus the enabled campaigns outside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_account_daily: Option<Cents>,
+    /// Campaigns that never get a daily budget above the one they run with.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub no_budget_increase: Vec<String>,
+    /// A final URL a group ran with stays as it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lock_final_urls: bool,
+    /// Search stays on Google search: no Search Partners, no Display.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lock_networks: bool,
+}
+
+impl Guardrails {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// True when `name` is in `no_budget_increase`, compared through `normalize`.
+    pub fn blocks_increase(&self, name: &str) -> bool {
+        let name = crate::google::normalize(name);
+        self.no_budget_increase
+            .iter()
+            .any(|n| crate::google::normalize(n) == name)
+    }
+}
+
 /// Validated `business.toml`. `catalog_file` is still relative to the TOML file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InputFile {
@@ -646,6 +693,7 @@ pub struct InputFile {
     pub strategy_file: Option<String>,
     pub apps: Vec<App>,
     pub google_ads: GoogleAds,
+    pub guardrails: Guardrails,
 }
 
 /// Everything `generate` consumes.
@@ -680,6 +728,9 @@ pub struct Input {
     /// Account details for `--layout drive-folders`. Absent in older `workspace.json` files.
     #[serde(default)]
     pub google_ads: GoogleAds,
+    /// Limits `mads optimize` enforces. Absent in older `workspace.json` files.
+    #[serde(default, skip_serializing_if = "Guardrails::is_empty")]
+    pub guardrails: Guardrails,
 }
 
 pub(super) fn check_len(key: &str, s: &str, min: usize, max: usize) -> Result<(), InputError> {
@@ -853,6 +904,58 @@ pub fn parse_input_toml(text: &str) -> Result<InputFile, InputError> {
         strategy_file,
         apps: check_apps(raw.app)?,
         google_ads: check_google_ads(raw.google_ads)?,
+        guardrails: check_guardrails(raw.guardrails, daily)?,
+    })
+}
+
+/// Reads only the `[guardrails]` table of a TOML file and ignores the rest. `daily` is the
+/// plan's budget: the cap cannot sit below it. A file with no `[guardrails]` table is an error
+/// (a typo such as `[guardrail]` would otherwise wipe the limits of the base run); an empty table
+/// is valid and means no limits.
+pub fn parse_guardrails_toml(text: &str, daily: Cents) -> Result<Guardrails, InputError> {
+    #[derive(Deserialize)]
+    struct Only {
+        guardrails: Option<RawGuardrails>,
+    }
+    let only: Only = toml::from_str(text).map_err(|e| InputError::Parse(e.to_string()))?;
+    let raw = only
+        .guardrails
+        .ok_or_else(|| InputError::Parse("no [guardrails] table".into()))?;
+    check_guardrails(raw, daily)
+}
+
+fn check_guardrails(raw: RawGuardrails, daily: Cents) -> Result<Guardrails, InputError> {
+    let max_account_daily = raw
+        .max_account_daily
+        .map(|v| {
+            let key = "guardrails.max_account_daily";
+            let cap = Cents::from_f64(v)
+                .ok_or_else(|| invalid(key, "must be greater than 0 with at most 2 decimals"))?;
+            if cap < daily {
+                let msg = format!(
+                    "must be at least budget.daily ({})",
+                    daily.format_budget(false)
+                );
+                return Err(invalid(key, msg));
+            }
+            Ok(cap)
+        })
+        .transpose()?;
+    check_list("guardrails.no_budget_increase", &raw.no_budget_increase)?;
+    let mut seen = Vec::new();
+    for (i, name) in raw.no_budget_increase.iter().enumerate() {
+        let folded = crate::google::normalize(name);
+        if seen.contains(&folded) {
+            let key = format!("guardrails.no_budget_increase[{i}]");
+            return Err(invalid(&key, "repeats another campaign"));
+        }
+        seen.push(folded);
+    }
+    Ok(Guardrails {
+        max_account_daily,
+        no_budget_increase: raw.no_budget_increase,
+        lock_final_urls: raw.lock_final_urls,
+        lock_networks: raw.lock_networks,
     })
 }
 
@@ -1003,6 +1106,7 @@ pub fn load_input(path: &Path) -> Result<Input, InputError> {
         strategy,
         apps: file.apps,
         google_ads: file.google_ads,
+        guardrails: file.guardrails,
     })
 }
 
@@ -1247,6 +1351,77 @@ currency = "BRL"
     fn max_cpc_must_have_two_decimals_at_most() {
         let toml = MINIMAL.replace("currency = \"BRL\"", "currency = \"BRL\"\nmax_cpc = 1.234");
         assert_eq!(err_key(&toml), "budget.max_cpc");
+    }
+
+    #[test]
+    fn guardrails_are_optional_and_parse_all_four_keys() {
+        assert!(parse_input_toml(MINIMAL).unwrap().guardrails.is_empty());
+        let toml = format!(
+            "{MINIMAL}\n[guardrails]\nmax_account_daily = 120.5\nno_budget_increase = [\"Acme - Brand\"]\nlock_final_urls = true\nlock_networks = true\n"
+        );
+        let g = parse_input_toml(&toml).unwrap().guardrails;
+        assert_eq!(g.max_account_daily, Some(Cents(12050)));
+        assert_eq!(g.no_budget_increase, vec!["Acme - Brand"]);
+        assert!(g.lock_final_urls && g.lock_networks);
+        assert!(g.blocks_increase("  acme -  BRAND "));
+        assert!(!g.blocks_increase("Acme - Search"));
+    }
+
+    #[test]
+    fn guardrails_reject_unknown_keys_a_low_cap_and_repeated_names() {
+        let unknown = format!("{MINIMAL}\n[guardrails]\nmax_total = 10\n");
+        assert!(matches!(
+            parse_input_toml(&unknown),
+            Err(InputError::Parse(_))
+        ));
+        let low = format!("{MINIMAL}\n[guardrails]\nmax_account_daily = 49.99\n");
+        assert_eq!(err_key(&low), "guardrails.max_account_daily");
+        let at = format!("{MINIMAL}\n[guardrails]\nmax_account_daily = 50\n");
+        assert!(parse_input_toml(&at).is_ok());
+        let twice =
+            format!("{MINIMAL}\n[guardrails]\nno_budget_increase = [\"Acme\", \" acme \"]\n");
+        assert_eq!(err_key(&twice), "guardrails.no_budget_increase[1]");
+    }
+
+    #[test]
+    fn guardrails_stay_out_of_workspace_json_when_empty_and_old_files_load() {
+        let f = parse_input_toml(MINIMAL).unwrap();
+        let json = serde_json::to_value(&f.guardrails).unwrap();
+        assert_eq!(json, serde_json::json!({}));
+        let g: Guardrails = serde_json::from_str("{}").unwrap();
+        assert!(g.is_empty());
+    }
+
+    #[test]
+    fn parse_guardrails_toml_reads_only_its_table() {
+        let text =
+            "[unrelated]\nx = 1\n[guardrails]\nlock_final_urls = true\nmax_account_daily = 90\n";
+        let g = parse_guardrails_toml(text, Cents(5000)).unwrap();
+        assert!(g.lock_final_urls);
+        assert_eq!(g.max_account_daily, Some(Cents(9000)));
+        let low = parse_guardrails_toml("[guardrails]\nmax_account_daily = 10\n", Cents(5000));
+        assert!(matches!(low, Err(InputError::Invalid { .. })));
+    }
+
+    #[test]
+    fn parse_guardrails_toml_needs_the_table() {
+        for text in [
+            "",
+            "[unrelated]\nx = 1\n",
+            "[guardrail]\nmax_account_daily = 90\n",
+        ] {
+            let err = parse_guardrails_toml(text, Cents(5000)).unwrap_err();
+            assert!(
+                matches!(&err, InputError::Parse(m) if m == "no [guardrails] table"),
+                "{text:?} gave {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_guardrails_toml_takes_an_empty_table_as_no_limits() {
+        let g = parse_guardrails_toml("[guardrails]\n", Cents(5000)).unwrap();
+        assert!(g.is_empty());
     }
 
     #[test]
@@ -1794,6 +1969,7 @@ currency = "BRL"
             strategy: f.strategy,
             apps: Vec::new(),
             google_ads: f.google_ads,
+            guardrails: f.guardrails,
         };
         let mut json: serde_json::Value = serde_json::to_value(&input).unwrap();
         assert!(json["strategy"].is_object());

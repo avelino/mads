@@ -432,7 +432,7 @@ impl Plan<'_> {
             automated: is_automated(c),
             name: c.name.clone(),
             campaign_type: c.kind.label().into(),
-            networks: "Google search".into(),
+            networks: crate::google::SEARCH_NETWORKS.into(),
             budget: money(c.daily_budget),
             budget_type: "Daily".into(),
             bid_strategy: c.bid_strategy.label().into(),

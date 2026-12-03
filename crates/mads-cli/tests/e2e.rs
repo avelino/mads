@@ -1179,6 +1179,89 @@ fn optimize_refuses_bad_inputs_before_creating_a_run() {
         .code(1);
 }
 
+/// A TOML file with a `[guardrails]` table, next to the project.
+fn guardrails_file(p: &Project, body: &str) -> String {
+    let file = p.dir.path().join("guardrails.toml");
+    fs::write(&file, format!("[guardrails]\n{body}")).unwrap();
+    file.display().to_string()
+}
+
+#[test]
+fn optimize_guardrails_stop_a_cap_the_plan_cannot_meet_before_creating_a_run() {
+    let p = Project::new(SITE);
+    p.generate(&p.full_script(), &["--skip-url-check"])
+        .success();
+    let base = p.run_dir();
+    // The run spends 50 and the enabled campaign outside it 10: 59.99 leaves a cent over.
+    let tight = guardrails_file(&p, "max_account_daily = 59.99\n");
+    let out = optimize(&p, &base, &["--guardrails", &tight]).code(1);
+    let stderr = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(
+        stderr.contains("guardrails.max_account_daily is 59.99"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("--daily-budget 49.99"), "{stderr}");
+    assert_eq!(run_dirs(&p).len(), 1, "no run directory is created");
+
+    let low = guardrails_file(&p, "max_account_daily = 10\n");
+    let out = optimize(&p, &base, &["--guardrails", &low]).code(2);
+    let stderr = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(stderr.contains("guardrails.max_account_daily"), "{stderr}");
+    optimize(&p, &base, &["--guardrails", "nope.toml"]).code(2);
+    assert_eq!(run_dirs(&p).len(), 1, "a bad file creates nothing");
+}
+
+#[test]
+fn optimize_guardrails_at_the_cap_run_and_reach_the_new_run() {
+    let p = Project::new(SITE);
+    p.generate(&p.full_script(), &["--skip-url-check"])
+        .success();
+    let base = p.run_dir();
+    let at = guardrails_file(&p, "max_account_daily = 60\nlock_networks = true\n");
+    optimize(&p, &base, &["--guardrails", &at]).code(0);
+    let run = new_run(&p, &base);
+    let json: Value =
+        serde_json::from_str(&fs::read_to_string(run.join("workspace.json")).unwrap()).unwrap();
+    assert_eq!(
+        json["input"]["guardrails"]["max_account_daily"], 6000,
+        "{json}"
+    );
+    assert_eq!(json["input"]["guardrails"]["lock_networks"], true);
+}
+
+#[test]
+fn optimize_guardrails_need_the_table() {
+    let p = Project::new(SITE);
+    p.generate(&p.full_script(), &["--skip-url-check"])
+        .success();
+    let base = p.run_dir();
+    let file = p.dir.path().join("raw-guardrails.toml");
+    let path = file.display().to_string();
+    for text in [
+        "",
+        "[unrelated]\nx = 1\n",
+        "[guardrail]\nmax_account_daily = 90\n",
+    ] {
+        fs::write(&file, text).unwrap();
+        let out = optimize(&p, &base, &["--guardrails", &path]).code(2);
+        let stderr = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+        assert!(stderr.contains("no [guardrails] table"), "{stderr}");
+        assert!(stderr.contains(&path), "{stderr}");
+        assert_eq!(run_dirs(&p).len(), 1, "{text:?} creates nothing");
+    }
+
+    fs::write(&file, "[guardrails]\n").unwrap();
+    optimize(&p, &base, &["--guardrails", &path]).code(0);
+    let run = new_run(&p, &base);
+    let json: Value =
+        serde_json::from_str(&fs::read_to_string(run.join("workspace.json")).unwrap()).unwrap();
+    let g = &json["input"]["guardrails"];
+    assert!(
+        g.is_null() || g.as_object().is_some_and(|o| o.is_empty()),
+        "{g}"
+    );
+}
+
 fn new_run(p: &Project, base: &Path) -> PathBuf {
     run_dirs(p)
         .into_iter()

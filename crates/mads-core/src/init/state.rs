@@ -144,10 +144,11 @@ pub struct KeptByHand {
     campaigns: Option<toml::Value>,
     apps: Vec<crate::input::App>,
     google_ads: Option<toml::Value>,
+    guardrails: Option<toml::Value>,
 }
 
 impl KeptByHand {
-    /// Reads `[export]`, `[campaigns]`, `[google_ads]` and `budget.max_cpc`, `target_cpa`, `target_cpi`, `target_cpa_in_app` from an earlier file. Unparsable text keeps nothing.
+    /// Reads `[export]`, `[campaigns]`, `[google_ads]`, `[guardrails]` and `budget.max_cpc`, `target_cpa`, `target_cpi`, `target_cpa_in_app` from an earlier file. Unparsable text keeps nothing.
     pub fn from_toml(text: &str) -> Self {
         let Ok(old) = text.parse::<toml::Table>() else {
             return Self::default();
@@ -164,6 +165,7 @@ impl KeptByHand {
             campaigns: old.get("campaigns").cloned(),
             apps: old.get("app").map(kept_apps).unwrap_or_default(),
             google_ads: old.get("google_ads").cloned(),
+            guardrails: old.get("guardrails").cloned(),
         }
     }
 
@@ -178,6 +180,7 @@ impl KeptByHand {
             ("[campaigns]", self.campaigns.is_some()),
             ("[app]", !self.apps.is_empty()),
             ("[google_ads]", self.google_ads.is_some()),
+            ("[guardrails]", self.guardrails.is_some()),
         ]
         .into_iter()
         .filter_map(|(n, kept)| kept.then_some(n))
@@ -244,6 +247,8 @@ struct OutFile<'a> {
     campaigns: Option<&'a toml::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     google_ads: Option<&'a toml::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    guardrails: Option<&'a toml::Value>,
 }
 
 /// The files `init` writes. `csv` and `research` are absent when there is nothing to put in them.
@@ -497,9 +502,33 @@ impl InitState {
         apps
     }
 
-    /// Carries hand-written parts of an earlier business.toml into the new one.
-    pub fn keep(&mut self, kept: KeptByHand) {
+    /// Carries hand-written parts of an earlier business.toml into the new one. A kept
+    /// `guardrails.max_account_daily` below the new `budget.daily` would make the file invalid:
+    /// that one key is dropped and the note says so. The rest of the table stays.
+    pub fn keep(&mut self, mut kept: KeptByHand) -> Option<String> {
+        let note = self.drop_cap_below_budget(&mut kept);
         self.kept = kept;
+        note
+    }
+
+    fn drop_cap_below_budget(&self, kept: &mut KeptByHand) -> Option<String> {
+        let table = kept.guardrails.as_mut()?.as_table_mut()?;
+        let cap = match table.get("max_account_daily")? {
+            toml::Value::Float(f) => *f,
+            toml::Value::Integer(i) => *i as f64,
+            _ => return None,
+        };
+        if Cents::from_f64(cap).is_some_and(|c| c >= self.daily) {
+            return None;
+        }
+        table.remove("max_account_daily");
+        if table.is_empty() {
+            kept.guardrails = None;
+        }
+        Some(format!(
+            "dropped guardrails.max_account_daily ({cap}) from the old business.toml: it is below the new budget.daily ({})",
+            self.daily.format_budget(false)
+        ))
     }
 
     pub fn require_focus(&mut self) {
@@ -713,6 +742,7 @@ impl InitState {
             export: kept.export.as_ref().filter(|_| complete),
             campaigns: kept.campaigns.as_ref().filter(|_| complete),
             google_ads: kept.google_ads.as_ref().filter(|_| complete),
+            guardrails: kept.guardrails.as_ref().filter(|_| complete),
         };
         toml::to_string(&file).map_err(|e| e.to_string())
     }

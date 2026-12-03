@@ -250,6 +250,11 @@ mod tests {
             "WeakAds",
             "LowAssets",
             "ad numbers",
+            "`guardrails`",
+            "room_for_the_run",
+            "no_budget_increase",
+            "lock_final_urls",
+            "E43",
         ] {
             assert!(p.system.contains(rule), "plan prompt misses rule: {rule}");
         }

@@ -979,6 +979,7 @@ mod tests {
             strategy: None,
             apps: Vec::new(),
             google_ads: Default::default(),
+            guardrails: Default::default(),
             business: Business {
                 name: s("Vinellu"),
                 url: s("https://vinellu.com"),

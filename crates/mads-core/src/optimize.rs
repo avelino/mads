@@ -9,7 +9,7 @@ use std::{
 use crate::{
     google::{Account, CampaignKind, Cents},
     images::EDITOR_DIR,
-    input::{App, ExportStatus, Input},
+    input::{App, ExportStatus, Guardrails, Input},
     perf::{
         AppEvents, Base, Live, Performance, ReportInput, attach_app_events, digest, drift_since,
         read_table,
@@ -32,6 +32,18 @@ pub enum OptimizeError {
         "no Google Ads report in {dir}: export search terms, keywords or campaigns as CSV ({details})"
     )]
     NoReports { dir: String, details: String },
+    #[error(
+        "the account would spend {total} a day ({run} in the run and {outside} in enabled campaigns outside it) and guardrails.max_account_daily is {cap}: pass --daily-budget {room} or less, or --pause-outside-run to pause the ones that spend without converting"
+    )]
+    AccountCap {
+        total: String,
+        run: String,
+        outside: String,
+        cap: String,
+        room: String,
+    },
+    #[error("{}", crate::perf::no_budget_message(names))]
+    OutsideNoBudget { names: String },
     #[error("cannot read app events {0}: {1}")]
     AppEvents(String, String),
     #[error(transparent)]
@@ -64,6 +76,8 @@ pub struct Overrides {
     /// Writes a `Paused` row for each enabled campaign outside the run that spends without
     /// converting. Without it the campaigns outside the run are left as they are.
     pub pause_outside_run: bool,
+    /// Replaces the `[guardrails]` of the base run. None keeps them.
+    pub guardrails: Option<Guardrails>,
 }
 
 /// Creates the optimization run under `out` and returns its directory. Nothing is written when
@@ -89,6 +103,24 @@ pub fn prepare(
     name_app_stores(&mut account, &old.input);
     let mut performance = digest(&files, &account);
 
+    let mut input = old.input.clone();
+    if let Some(daily) = overrides.daily_budget {
+        input.budget.daily = daily;
+    }
+    if let Some(guardrails) = &overrides.guardrails {
+        input.guardrails = guardrails.clone();
+    }
+    if overrides.pause_outside_run {
+        performance.pause_outside_run = performance
+            .outside_blind()
+            .into_iter()
+            .map(|o| o.name.clone())
+            .collect();
+    }
+    // The plan sums to the budget and cannot change the campaigns outside the run, so no plan
+    // could fix this one: stop before the missions spend tokens on it.
+    check_account_cap(&input, &performance)?;
+
     let run = RunDir::create(out)?;
     copy_dir(&base.join("input"), &run.root().join("input"))?;
     let images = Path::new(PLATFORM_DIR).join(EDITOR_DIR).join("images");
@@ -98,10 +130,7 @@ pub fn prepare(
         attach_app_events(&mut performance, &account, events);
         performance.app_events_file = Some(file.clone());
     }
-    let mut ws = Workspace::new(old.input.clone());
-    if let Some(daily) = overrides.daily_budget {
-        ws.input.budget.daily = daily;
-    }
+    let mut ws = Workspace::new(input);
     // Before the budgets follow the live ones: drift compares them with what the base run exported.
     let exported = Base {
         account: &old.account,
@@ -109,13 +138,6 @@ pub fn prepare(
         export_status: old.input.export.status,
     };
     performance.drift = drift_since(&exported, &performance, ws.input.budget.daily);
-    if overrides.pause_outside_run {
-        performance.pause_outside_run = performance
-            .outside_blind()
-            .into_iter()
-            .map(|o| o.name.clone())
-            .collect();
-    }
     follow_live_budgets(&mut account, &performance);
     ws.input.budget.target_cpa = overrides.target_cpa.or(ws.input.budget.target_cpa);
     ws.input.budget.target_cpi = overrides.target_cpi.or(ws.input.budget.target_cpi);
@@ -143,6 +165,33 @@ pub fn prepare(
     Ok(Prepared {
         run_dir: run.root().to_path_buf(),
         performance,
+    })
+}
+
+/// E41 before the run exists: the budget of the plan plus what the enabled campaigns outside
+/// the run spend stays under `guardrails.max_account_daily`.
+fn check_account_cap(input: &Input, performance: &Performance) -> Result<(), OptimizeError> {
+    let Some(cap) = input.guardrails.max_account_daily else {
+        return Ok(());
+    };
+    let unknown = performance.outside_without_budget();
+    if !unknown.is_empty() {
+        return Err(OptimizeError::OutsideNoBudget {
+            names: unknown.join(", "),
+        });
+    }
+    let (run, outside) = (input.budget.daily, performance.outside_enabled_daily());
+    let total = Cents(run.0 + outside.0);
+    if total <= cap {
+        return Ok(());
+    }
+    let money = |c: Cents| c.format_budget(false);
+    Err(OptimizeError::AccountCap {
+        total: money(total),
+        run: money(run),
+        outside: money(outside),
+        cap: money(cap),
+        room: money(Cents(cap.0.saturating_sub(outside.0))),
     })
 }
 
@@ -707,6 +756,139 @@ mod tests {
         );
         let paused = run("b", true);
         assert_eq!(paused.pause_outside_run, ["Antiga"]);
+    }
+
+    fn capped(cents: u64) -> crate::input::Guardrails {
+        crate::input::Guardrails {
+            max_account_daily: Some(Cents(cents)),
+            ..Default::default()
+        }
+    }
+
+    fn with_cap(
+        guardrails: Option<crate::input::Guardrails>,
+        daily: Option<u64>,
+        pause: bool,
+    ) -> Overrides {
+        Overrides {
+            guardrails,
+            daily_budget: daily.map(Cents),
+            pause_outside_run: pause,
+            ..Overrides::default()
+        }
+    }
+
+    #[test]
+    fn refuses_a_run_whose_account_would_pass_the_cap_before_it_creates_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = base_run(tmp.path(), MissionStatus::Finished);
+        let perf = reports(tmp.path(), &[("c.csv", OUTSIDE_REPORT)]);
+        // 50 in the run and 50 in the enabled campaign outside it.
+        let out = tmp.path().join("new");
+        let err = prepare(
+            &base,
+            &perf,
+            &out,
+            &with_cap(Some(capped(9999)), None, false),
+        )
+        .err()
+        .unwrap();
+        assert!(matches!(err, OptimizeError::AccountCap { .. }), "{err}");
+        let text = err.to_string();
+        assert!(text.contains("--daily-budget 49.99"), "{text}");
+        assert!(text.contains("--pause-outside-run"), "{text}");
+        assert!(!out.exists(), "no run directory for a plan nobody can fix");
+
+        let at = with_cap(Some(capped(10000)), None, false);
+        assert!(
+            prepare(&base, &perf, &out, &at).is_ok(),
+            "at the cap is fine"
+        );
+    }
+
+    #[test]
+    fn a_smaller_budget_or_pausing_the_outside_campaign_clears_the_cap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = base_run(tmp.path(), MissionStatus::Finished);
+        let perf = reports(tmp.path(), &[("c.csv", OUTSIDE_REPORT)]);
+        let smaller = with_cap(Some(capped(9000)), Some(4000), false);
+        assert!(prepare(&base, &perf, &tmp.path().join("a"), &smaller).is_ok());
+        let paused = with_cap(Some(capped(6000)), None, true);
+        assert!(prepare(&base, &perf, &tmp.path().join("b"), &paused).is_ok());
+    }
+
+    /// `OUTSIDE_REPORT` with the budget of `Antiga` (or of `Antiga pausada`) left empty.
+    fn no_budget_report(paused_one: bool) -> String {
+        let row = if paused_one {
+            "Pausada,Antiga pausada,"
+        } else {
+            "Ativada,Antiga,"
+        };
+        OUTSIDE_REPORT.replace(&format!("{row}\"50,00\""), row)
+    }
+
+    #[test]
+    fn an_enabled_outside_campaign_with_no_budget_stops_a_capped_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = base_run(tmp.path(), MissionStatus::Finished);
+        let perf = reports(tmp.path(), &[("c.csv", &no_budget_report(false))]);
+        let out = tmp.path().join("new");
+        let err = prepare(
+            &base,
+            &perf,
+            &out,
+            &with_cap(Some(capped(100_000)), None, false),
+        )
+        .err()
+        .unwrap();
+        assert!(
+            matches!(err, OptimizeError::OutsideNoBudget { .. }),
+            "{err}"
+        );
+        let text = err.to_string();
+        assert!(text.contains("Antiga"), "{text}");
+        assert!(text.contains("budget column"), "{text}");
+        assert!(text.contains("--pause-outside-run"), "{text}");
+        assert!(!out.exists(), "no run directory");
+    }
+
+    #[test]
+    fn no_budget_is_fine_with_no_cap_for_a_paused_campaign_or_one_the_flag_pauses() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = base_run(tmp.path(), MissionStatus::Finished);
+        let blind = reports(tmp.path(), &[("c.csv", &no_budget_report(false))]);
+        let uncapped = with_cap(None, None, false);
+        assert!(prepare(&base, &blind, &tmp.path().join("a"), &uncapped).is_ok());
+
+        let tmp2 = tempfile::tempdir().unwrap();
+        let paused_one = reports(tmp2.path(), &[("c.csv", &no_budget_report(true))]);
+        let capped_run = with_cap(Some(capped(100_000)), None, false);
+        assert!(prepare(&base, &paused_one, &tmp.path().join("b"), &capped_run).is_ok());
+
+        let pause = with_cap(Some(capped(100_000)), None, true);
+        assert!(prepare(&base, &blind, &tmp.path().join("c"), &pause).is_ok());
+    }
+
+    #[test]
+    fn the_guardrails_of_the_base_run_apply_and_the_flag_replaces_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = base_run(tmp.path(), MissionStatus::Finished);
+        let path = base.join("workspace.json");
+        let mut old = Workspace::load(&path).unwrap();
+        old.input.guardrails = capped(9000);
+        old.save(&path).unwrap();
+        let perf = reports(tmp.path(), &[("c.csv", OUTSIDE_REPORT)]);
+        let none = Overrides::default();
+        let err = prepare(&base, &perf, &tmp.path().join("a"), &none).err();
+        assert!(
+            matches!(err, Some(OptimizeError::AccountCap { .. })),
+            "{err:?}"
+        );
+
+        let looser = with_cap(Some(capped(12000)), None, false);
+        let p = prepare(&base, &perf, &tmp.path().join("b"), &looser).unwrap();
+        let ws = Workspace::load(&p.run_dir.join("workspace.json")).unwrap();
+        assert_eq!(ws.input.guardrails, capped(12000));
     }
 
     #[test]

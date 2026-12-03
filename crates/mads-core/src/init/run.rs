@@ -361,7 +361,12 @@ fn keep_hand_written(business: &Path, draft: &mut InitState, events: &EventSink)
             detail: format!("from the old business.toml: {}", names.join(", ")),
         });
     }
-    draft.keep(kept);
+    if let Some(detail) = draft.keep(kept) {
+        events.emit(Event::Step {
+            name: "keep".into(),
+            detail,
+        });
+    }
 }
 
 /// The transcript folder with no file of an older init: a new run must not append to the last one.
@@ -653,7 +658,7 @@ mod tests {
         );
     }
 
-    const OLD_TOML: &str = "[business]\nname = \"Old\"\n\n[budget]\ndaily = 1.0\ncurrency = \"USD\"\nmax_cpc = 2.5\ntarget_cpa = 40.0\ntarget_cpi = 2.5\n\n[export]\nstatus = \"Enabled\"\n\n[campaigns]\nformats = [\"search\", \"demand_gen\"]\n\n[app]\nstore = \"app_store\"\nid = \"123\"\n\n[google_ads]\ncustomer_id = \"123-456-7890\"\ndevices = \"Mobile\"\n";
+    const OLD_TOML: &str = "[business]\nname = \"Old\"\n\n[budget]\ndaily = 1.0\ncurrency = \"USD\"\nmax_cpc = 2.5\ntarget_cpa = 40.0\ntarget_cpi = 2.5\n\n[export]\nstatus = \"Enabled\"\n\n[campaigns]\nformats = [\"search\", \"demand_gen\"]\n\n[app]\nstore = \"app_store\"\nid = \"123\"\n\n[google_ads]\ncustomer_id = \"123-456-7890\"\ndevices = \"Mobile\"\n\n[guardrails]\nmax_account_daily = 9999.0\nno_budget_increase = [\"Old - Brand\"]\nlock_final_urls = true\n";
 
     #[tokio::test]
     async fn force_keeps_what_a_person_wrote_by_hand() {
@@ -680,10 +685,39 @@ mod tests {
         );
         assert_eq!(input.google_ads.customer_id, "123-456-7890");
         assert_eq!(input.google_ads.devices, "Mobile");
+        assert_eq!(input.guardrails.max_account_daily, Some(Cents(999_900)));
+        assert_eq!(input.guardrails.no_budget_increase, ["Old - Brand"]);
+        assert!(input.guardrails.lock_final_urls);
         assert!(events.iter().any(|e| matches!(e, Event::Step { name, detail } if name == "keep" && detail.contains("[campaigns]"))));
         assert!(
             events.iter().any(|e| matches!(e, Event::Step { detail, .. } if detail.contains("add \"app_installs\""))),
             "the kept formats skip the app the site links to"
+        );
+    }
+
+    #[tokio::test]
+    async fn force_drops_a_kept_cap_below_the_new_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = OLD_TOML.replace("max_account_daily = 9999.0", "max_account_daily = 10.0");
+        std::fs::write(dir.path().join("business.toml"), old).unwrap();
+        let mut c = cfg(&dir);
+        c.force = true;
+        let (r, events) = run(c, driver(json!({"init": [good_script()]}))).await;
+        assert_eq!(r.unwrap().exit_code, 0);
+        let input = load_input(&dir.path().join("business.toml"))
+            .expect("the old cap is below budget.daily 50: the file must still load");
+        assert_eq!(input.budget.daily, Cents(5000));
+        assert_eq!(input.guardrails.max_account_daily, None);
+        assert_eq!(input.guardrails.no_budget_increase, ["Old - Brand"]);
+        assert!(input.guardrails.lock_final_urls);
+        assert_eq!(
+            input.google_ads.customer_id, "123-456-7890",
+            "not all dropped"
+        );
+        assert_eq!(input.export.status, crate::input::ExportStatus::Enabled);
+        assert!(
+            events.iter().any(|e| matches!(e, Event::Step { name, detail } if name == "keep" && detail.contains("max_account_daily") && detail.contains("below"))),
+            "{events:?}"
         );
     }
 

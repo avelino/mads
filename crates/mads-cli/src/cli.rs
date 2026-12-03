@@ -139,6 +139,12 @@ pub struct OptimizeArgs {
     /// campaign is never touched.
     #[arg(long)]
     pub pause_outside_run: bool,
+    /// business.toml, or any TOML file with a `[guardrails]` table: the limits the plan may not
+    /// cross (a daily cap for the whole account, campaigns that get no budget raise, locked final
+    /// URLs and networks). It replaces the guardrails of the base run, which has the ones
+    /// business.toml had when it was generated. Without it they stay.
+    #[arg(long, value_name = "TOML")]
+    pub guardrails: Option<PathBuf>,
     #[command(flatten)]
     pub run: RunArgs,
 }

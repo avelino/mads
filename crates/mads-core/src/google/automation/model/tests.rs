@@ -72,6 +72,7 @@ pub(super) fn input() -> Input {
             labels: vec!["mads".into(), "search".into()],
             app_id: "com.vinellu.app".into(),
         },
+        guardrails: Default::default(),
     }
 }
 

@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    MissionTools, ToolOutput, ToolSpec,
+    MissionTools, ToolOutput, ToolSpec, guardrails,
     output::{cents_to_f64, parse_args, split},
     rules_summary,
     schema::schema_for,
@@ -15,7 +15,7 @@ use crate::{
         Account, BidStrategy, BrandKit, Campaign, CampaignKind, Cents, Intent, Issue,
         PlannedAdGroup, Rules, normalize,
     },
-    input::{AppStore, Budget, slugify},
+    input::{AppStore, Budget, page_key, slugify},
     perf::{AdGroupPerf, Live},
     workspace::Workspace,
 };
@@ -211,6 +211,9 @@ async fn get_business(t: &MissionTools) -> ToolOutput {
         result["required_formats"] = json!(ws.input.formats);
     }
     if let Some(live) = &ws.live {
+        if let Some(view) = guardrails::view(&ws.input, live) {
+            result["guardrails"] = view;
+        }
         let (account, performance) = super::live::business_view(live, b);
         result["live_account"] = account;
         result["performance"] = performance;
@@ -347,6 +350,7 @@ async fn set_account_plan(t: &MissionTools, a: SetAccountPlanArgs) -> ToolOutput
     if let Some(live) = &ws.live {
         check_live_groups(&campaigns, live, &mut issues);
         check_live_budgets(&campaigns, live, &ws.input.budget, &mut issues);
+        guardrails::check(&campaigns, live, &ws.input.guardrails, &mut issues);
         check_live_app_stores(&campaigns, live, &mut issues);
     }
     // `[campaigns] formats` is the advertiser's choice: E21 checks it, nothing else asks why.
@@ -459,7 +463,7 @@ fn build_campaign(
         ));
     }
     let app_store = app_store_of(ws, &c);
-    let planned = plan_ad_groups(ws, rules, c.kind, app_store, &c.ad_groups, &path, issues);
+    let planned = plan_ad_groups(ws, rules, &c, app_store, &path, issues);
     Campaign {
         app_store,
         kind: c.kind,
@@ -493,14 +497,16 @@ fn app_store_of(ws: &Workspace, c: &PlanCampaign) -> Option<AppStore> {
 fn plan_ad_groups(
     ws: &Workspace,
     rules: &Rules,
-    kind: CampaignKind,
+    c: &PlanCampaign,
     app_store: Option<AppStore>,
-    groups: &[PlanAdGroup],
     path: &str,
     issues: &mut Vec<Issue>,
 ) -> Vec<PlannedAdGroup> {
     let mut seen = std::collections::BTreeSet::new();
-    groups
+    // Set only with `lock_final_urls` on a live run: the campaign as the base run exported it.
+    let ran = guardrails::locked_campaign(ws.live.as_ref(), &ws.input.guardrails, &c.name);
+    let kind = c.kind;
+    c.ad_groups
         .iter()
         .enumerate()
         .map(|(j, g)| {
@@ -530,20 +536,30 @@ fn plan_ad_groups(
                 final_url: match (kind, ws.input.app_for(app_store)) {
                     // App ads link to the store page: the site and the focus do not apply.
                     (CampaignKind::AppInstalls, Some(app)) => app.store_url(),
-                    _ => resolve_url(ws, rules, g, &at, issues),
+                    _ => {
+                        let locked = ran.and_then(|r| guardrails::locked_url(r, &g.name));
+                        resolve_url(ws, rules, g, locked, &at, issues)
+                    }
                 },
             }
         })
         .collect()
 }
 
+/// The final URL of a planned group. `locked` is the URL the group ran with under
+/// `guardrails.lock_final_urls`: the group keeps it as written, and a plan that names another
+/// page is E43.
 fn resolve_url(
     ws: &Workspace,
     rules: &Rules,
     g: &PlanAdGroup,
+    locked: Option<&str>,
     at: &str,
     issues: &mut Vec<Issue>,
 ) -> String {
+    if let Some(ran) = locked {
+        return locked_final_url(rules, g, ran, at, issues);
+    }
     if !g.final_url.trim().is_empty() {
         rules.focus_url(issues, &format!("{at}.final_url"), &g.final_url);
         if !rules.url_allowed(&g.final_url) {
@@ -574,6 +590,34 @@ fn resolve_url(
         .unwrap_or_else(|| ws.input.business.url.clone());
     rules.focus_url(issues, &format!("{at}.final_url"), &url);
     url
+}
+
+/// E43: with the URLs locked, a group that ran keeps its final URL. An empty `final_url` or the
+/// same page keeps the text it ran with. It still has to pass E07 and the focus: the lock does
+/// not open a page the account no longer allows.
+fn locked_final_url(
+    rules: &Rules,
+    g: &PlanAdGroup,
+    ran: &str,
+    at: &str,
+    issues: &mut Vec<Issue>,
+) -> String {
+    let path = format!("{at}.final_url");
+    let asked = g.final_url.trim();
+    if !asked.is_empty() && page_key(asked) != page_key(ran) {
+        let msg = format!(
+            "'{}' ran on {ran} and guardrails.lock_final_urls keeps it: leave final_url empty or write {ran}",
+            g.name
+        );
+        issues.push(Issue::error("E43", &path, msg));
+        return ran.to_string();
+    }
+    rules.focus_url(issues, &path, ran);
+    if !rules.url_allowed(ran) {
+        let msg = format!("URL not allowed: {ran}");
+        issues.push(Issue::error("E07", &path, msg));
+    }
+    ran.to_string()
 }
 
 /// The marker a rationale carries when the plan skips image campaigns that were available.

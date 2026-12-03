@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 
 use super::{
     Account, AdGroup, AssetGroup, BrandKit, Campaign, CampaignKind, CsvFile, MAX_DESCRIPTIONS,
-    MAX_HEADLINES, MatchType, MergedRsa, Rsa, merge_rsa, normalize,
+    MAX_HEADLINES, MatchType, MergedRsa, Rsa, SEARCH_NETWORKS, merge_rsa, normalize,
 };
 use crate::{
     input::{App, AppGoal, Input},
@@ -575,7 +575,7 @@ impl Ctx<'_> {
             (CampaignKind::AppInstalls, Some(app)) => self.app_campaign(row, app),
             (CampaignKind::AppInstalls, None) => row,
             (CampaignKind::Search, _) => row
-                .set("Networks", "Google search")
+                .set("Networks", SEARCH_NETWORKS)
                 .set("Final URL suffix", suffix),
             _ => row.set("Final URL suffix", suffix),
         }
@@ -1129,6 +1129,40 @@ mod tests {
         pick: impl Fn(&BTreeMap<String, String>) -> bool,
     ) -> Option<&BTreeMap<String, String>> {
         rows.iter().find(|r| pick(r))
+    }
+
+    #[test]
+    fn locked_networks_keep_search_on_google_search_whatever_the_account_reports() {
+        use crate::perf::{Network, NetworkPerf};
+        let old = vec![search("Acme - Search", &[("plans", &["acme plans"])])];
+        let new = Account {
+            brand_kit: None,
+            campaigns: old.clone(),
+        };
+        let mut base = live(old, &[("Acme - Search", LiveStatus::Enabled)]);
+        base.performance.campaigns[0].networks = [Network::SearchPartners, Network::Display]
+            .map(|network| NetworkPerf {
+                network,
+                cost_share_pct: Some(40.0),
+                conversions_share_pct: None,
+                ctr_pct: None,
+            })
+            .to_vec();
+        let mut input = crate::testutil::input();
+        input.guardrails.lock_networks = true;
+        let file = export_editor_live(&input, &new, Some(&base)).unwrap();
+        let rows = read_editor(&file.bytes).unwrap();
+        let networks: Vec<&str> = rows
+            .iter()
+            .filter_map(|r| r.get("Networks").map(String::as_str))
+            .filter(|n| !n.is_empty())
+            .collect();
+        assert_eq!(networks, [SEARCH_NETWORKS], "{networks:?}");
+        assert!(
+            !networks
+                .iter()
+                .any(|n| n.contains("Partners") || n.contains("Display"))
+        );
     }
 
     #[test]

@@ -54,10 +54,11 @@ Before the agents see the numbers, code sorts the campaigns.
 - A campaign is thin when it has under 14 days or under 100 clicks and under 30 conversions. The agents get no verdict on thin data.
 - A campaign is stalled when it is enabled with no ads, or has no impression for 7 days. That is broken, not short of data, so it is not thin.
 
-Then three rules hold the agents back, whatever they want.
+Then four rules hold the agents back, whatever they want.
 
 - `E25` refuses to drop an ad group that had impressions, unless the plan says why. Editor matches by name, so a rename restarts its Quality Score.
 - `E27` refuses more budget for a stalled, untracked or over-target campaign.
+- With `[guardrails]`, `E41` refuses a plan that takes the account over its daily cap, campaigns outside the run included, `E42` refuses a raise for a campaign you listed, and `E43` refuses a changed final URL when URLs are locked.
 - `E28` refuses a higher bid in an untracked campaign, because more clicks that never register as conversions only cost more.
 
 Last, mads compares the live account with what the base run exported. A budget that moved by more than 20 percent, a changed bid strategy, a pause, a removal or a dropped campaign enabled again all become findings in the report. The reports cannot say who made the change, and the report says so.

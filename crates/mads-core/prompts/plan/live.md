@@ -23,6 +23,12 @@ Decide the budget of each campaign with the first line that fits. `live_rules` e
 5. `lost_to_budget_pct` high, or `budget_use_pct` at 90 or more, and it converts: give it more, taken from cuts and from `idle_budget`, the money the account leaves unspent every day. Steps of about 20 percent per run, or up to 40 percent when it has 30 conversions or more in the window: its cost per conversion is proven.
 6. `lost_to_rank_pct` high: it needs better bids or quality, not more budget.
 
+When `get_business` has `guardrails`, they are the advertiser's hard limits and a plan that crosses one is refused:
+
+- Split no more than `room_for_the_run` across the campaigns: the enabled campaigns outside the run keep what they spend and count against `max_account_daily` (`E41`). The cap beats a raise for `lost_to_budget_pct` or `budget_use_pct`.
+- A campaign in `no_budget_increase` keeps the `daily_budget` it shows or gets less (`E42`), whatever its numbers say.
+- With `lock_final_urls`, leave `final_url` empty for an ad group that already runs, or write the URL it runs with. Another page, even one of the site, is refused (`E43`).
+
 Move budget toward campaigns that bring customers at a lower cost and away from campaigns that spend without results.
 
 Ads:

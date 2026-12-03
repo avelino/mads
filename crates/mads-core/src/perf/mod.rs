@@ -18,7 +18,7 @@ pub use drift::{
 };
 pub use model::*;
 pub use networks::{DISPLAY_CTR_PCT, DISPLAY_MIN_CLICKS, Network, NetworkPerf};
-pub use outside::OUTSIDE_COST_SHARE_PCT;
+pub use outside::{OUTSIDE_COST_SHARE_PCT, no_budget_message};
 pub use table::{ReportKind, Table, Window, read_table};
 pub use target::{NO_RESULT_TARGETS, VsTarget, vs_target, vs_target_in_app};
 

@@ -1513,7 +1513,7 @@ fn editor_rows(run: &Path) -> Vec<EditorRow> {
 }
 
 #[test]
-fn optimize_replaces_a_search_ad_pins_a_winner_and_pauses_the_old_ad() {
+fn optimize_replaces_a_search_ad_pins_a_winner_and_tests_it_next_to_the_old_ad() {
     let p = Project::new(SITE);
     p.generate(&p.full_script(), &["--skip-url-check"])
         .success();
@@ -1569,14 +1569,11 @@ fn optimize_replaces_a_search_ad_pins_a_winner_and_pauses_the_old_ad() {
         .into_iter()
         .filter(|r| cell(r, "Ad Group") == "alamos" && cell(r, "Ad type") == "Responsive search ad")
         .collect();
-    assert_eq!(ads.len(), 2, "the new ad and the old one, paused: {ads:?}");
-    let old = ads.iter().find(|r| cell(r, "Status") == "Paused").unwrap();
-    assert_eq!(
-        cell(old, "Headline 2"),
-        "alamos",
-        "named by its old content"
-    );
-    let new_ad = ads.iter().find(|r| cell(r, "Status") == "Enabled").unwrap();
+    // The only Low text ran 40 impressions, under the floor: nothing judged the old ad bad, so
+    // the new one runs as a test and no row pauses the old one.
+    assert_eq!(ads.len(), 1, "only the new ad, enabled: {ads:?}");
+    let new_ad = &ads[0];
+    assert_eq!(cell(new_ad, "Status"), "Enabled");
     assert_eq!(cell(new_ad, "Headline 1"), "alamos malbec");
     assert_eq!(cell(new_ad, "Headline 1 position"), "1");
     assert_eq!(cell(new_ad, "Description 1 position"), "1");
@@ -1587,9 +1584,15 @@ fn optimize_replaces_a_search_ad_pins_a_winner_and_pauses_the_old_ad() {
         "pins reach the bulk file"
     );
     assert!(
-        bulk.contains("Paused"),
-        "the old ad is paused in the bulk file"
+        !bulk.contains("Paused"),
+        "the old ad keeps serving next to the new one: {bulk}"
     );
+    let report = fs::read_to_string(new.join("report.md")).unwrap();
+    assert!(
+        report.contains("alamos: the new ad runs next to the old one for 28 days, both enabled"),
+        "{report}"
+    );
+    assert!(!report.contains("old ad is paused"), "{report}");
 }
 
 #[test]

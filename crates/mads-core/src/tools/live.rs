@@ -16,10 +16,11 @@ use crate::{
     },
     input::Budget,
     perf::{
-        ASSET_JUDGE_IMPRESSIONS, AdFinding, AdGroupPerf, AdPerf, AssetLabel, AssetPerf,
-        CampaignPerf, DISPLAY_CTR_PCT, DRIFT_SOURCE, Drift, JUDGE_CONVERSIONS, KeywordPerf, Live,
-        Metrics, NO_ACTION_FOR_STORE, NO_RESULT_TARGETS, Performance, ReportKind, STALLED_DAYS,
-        Signal, THIN_CLICKS, THIN_DAYS, TermPerf, VsTarget, vs_target, vs_target_in_app,
+        AD_GAP_PCT, AD_JUDGE_CLICKS, AD_JUDGE_CONVERSIONS, AD_TEST_DAYS, ASSET_JUDGE_IMPRESSIONS,
+        AdFinding, AdGroupPerf, AdPerf, AssetLabel, AssetPerf, CampaignPerf, DISPLAY_CTR_PCT,
+        DRIFT_SOURCE, Drift, JUDGE_CONVERSIONS, KeywordPerf, Live, Metrics, NO_ACTION_FOR_STORE,
+        NO_RESULT_TARGETS, Performance, ReportKind, STALLED_DAYS, Signal, THIN_CLICKS, THIN_DAYS,
+        TermPerf, VsTarget, vs_target, vs_target_in_app,
     },
 };
 
@@ -144,7 +145,7 @@ fn report_rules(p: &Performance) -> Vec<String> {
     rules
 }
 
-/// How to read the ads of a group: Google rates each text, the old ad is paused at import.
+/// How to read the ads of a group: Google rates each text, a measured gap names the ad to rewrite.
 fn ad_rules(p: &Performance) -> Vec<String> {
     let rated = p
         .campaigns
@@ -155,7 +156,7 @@ fn ad_rules(p: &Performance) -> Vec<String> {
         return Vec::new();
     }
     vec![format!(
-        "ads: an ad group lists how many of its texts Google rates best, good, low, learning or pending, and the ad strength of its ads. Replace the worst and no more: no A/B. A text rated Low that ran (at least {ASSET_JUDGE_IMPRESSIONS} impressions, or any cost) is refused again if you repeat it (E40). A text rated Best or Good, or that converted, comes back if you drop it (W16): keep it, in the same position when it was pinned. Learning and pending texts have no verdict yet: leave them. An image campaign or App campaign asset group is read the same way, per asset. A thin campaign has counts and no findings: its ads are not judged. When this run rewrites the ad of a group, the import pauses the old ad."
+        "ads: an ad group lists how many of its texts Google rates best, good, low, learning or pending, and the ad strength of its ads. Ad strength is Google's grade of the ad, not a result: it is not a reason to rewrite. Rewrite an ad that `TrailingAd` names: an enabled ad with at least {AD_JUDGE_CLICKS} clicks whose conversion rate (with {AD_JUDGE_CONVERSIONS} conversions across it and the best ad of its group) or else click-through rate is {AD_GAP_PCT} percent or more below the best ad of its group. Replace the worst and no more. A text rated Low that ran (at least {ASSET_JUDGE_IMPRESSIONS} impressions, or any cost) is refused again if you repeat it (E40). A text rated Best or Good, or that converted, comes back if you drop it (W16): keep it, in the same position when it was pinned. Learning and pending texts have no verdict yet: leave them. An image campaign or App campaign asset group is read the same way, per asset. A thin campaign has counts and no findings: its ads are not judged. A Search rewrite runs as a test: the import adds the new ad enabled next to the old one and both serve for {AD_TEST_DAYS} days. The import pauses the old Search ad only when it ran texts rated Low. A group that already serves two or more ads gets the new ad alone and the import pauses the others. A `TrailingAd` on an ad this run did not export is paused by the import, so do not rewrite the group only for it. A rewrite of an App or Demand Gen ad still pauses the old ad."
     )]
 }
 

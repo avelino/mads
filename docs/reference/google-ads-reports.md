@@ -236,7 +236,7 @@ Needed to tell it apart: an ad column (`Ad status`, `Ad type`, `Ad ID`, `Status 
 | Ad ID | `Ad ID` | `Código do anúncio` | Text. |
 | Ad status | `Ad status` | `Status do anúncio` | Enabled, Paused or Removed. |
 | Ad type | `Ad type` | `Tipo de anúncio` | Text. |
-| Ad strength | `Ad strength` | `Qualidade do anúncio`, `Força do anúncio` | `Excellent`, `Good`, `Average`, `Poor` or `Pending`, and `Excelente`, `Boa`, `Média`, `Ruim` or `Pendente`. |
+| Ad strength | `Ad strength` | `Qualidade do anúncio`, `Força do anúncio` | `Excellent`, `Good`, `Average`, `Poor` or `Pending`, and `Excelente`, `Boa`, `Média`, `Ruim` or `Pendente`. Read and shown to the agents, never judged. |
 | Final URL | `Final URL` | `URL final` | Text. |
 | Headlines | `Headline 1` to `Headline 15` | `Título 1` to `Título 15` | One column per text. `--` is empty. |
 | Headline pins | `Headline 1 position` | `Posição do título 1` | The first digit of the cell, 1 to 3. |
@@ -244,7 +244,7 @@ Needed to tell it apart: an ad column (`Ad status`, `Ad type`, `Ad ID`, `Status 
 | Description pins | `Description 1 position` | `Posição da descrição 1` | The first digit of the cell. |
 | Numbers | | | The shared numbers. |
 
-An enabled ad with impressions and Poor or Average strength becomes a finding. The Ads report shows what each ad runs. The Assets report says which text is weak.
+An enabled ad that trails the best ad of its group becomes a finding, judged on its clicks, impressions and conversions. Ad strength is not read for it. The Ads report shows what each ad runs. The Assets report says which text is weak. The rule and its numbers are in [Optimize a live account](../how-to/optimize-a-live-account.md#7-read-what-the-reports-told-mads).
 
 The ad-level names (ad strength, ad ID, headline and description columns, position columns) are our best knowledge of Google's export. They were not checked against a real file.
 
@@ -268,7 +268,7 @@ These lines come before the missions start. They are printed in the order below 
 | `skipped: <file>: <reason>` | One line per refused file. |
 | `warning: the reports cover different dates, export them for the same dates` | The files do not share one date range. The cost that campaign rows have and search terms do not list (`hidden_terms_cost`) is not computed. |
 | `not in this run: <campaigns>` | Campaign names in the reports that the run does not have. |
-| `<campaign> / <group>: replace the assets rated Low: <texts>` | Assets of a group that Google rates Low after they ran. Also `<n> ads with Poor or Average ad strength` and `converts but no asset is rated Best, keep what converts`. Not printed for a thin campaign. |
+| `<campaign> / <group>: replace the assets rated Low: <texts>` | Assets of a group that Google rates Low after they ran. Also `<campaign> / <group>: ad <id> trails the best ad on conversion rate, <n>% against <n>%` (or `click-through rate`), and `converts but no asset is rated Best, keep what converts`. Not printed for a thin campaign. |
 | `missing reports, keywords kept as they ran: <kinds>` | A kind is missing. It lists only `Keywords` and `SearchTerms`. |
 
 A report counts as missing in these cases.

@@ -101,13 +101,14 @@ A campaign can run well with one weak text in it. The Assets report rates each t
 
 - **What counts as weak.** A text Google rates Low, after it ran. It needs 100 impressions or any cost. Before that it has no verdict. A text rated Learning or Pending has none either. The 100 impressions are a line mads draws, not a Google rule.
 - **What counts as proven.** A text rated Best or Good, or that converted.
-- **What happens.** The agent replaces the weak texts and keeps the proven ones. There is no A/B test. The worst goes, and the rest of the ad stays. This holds for Search ads, for the asset groups of image campaigns and for App campaigns.
+- **What trails.** An enabled ad with at least 100 clicks whose rate is 30 percent or more below the best ad of its group. Conversion rate is compared first, with 10 conversions across the two ads, then click-through rate. Ad strength is Google's grade of the ad, not a result, so it is not a reason to rewrite. These numbers are lines mads draws, not Google rules.
+- **What happens.** The agent replaces the weak texts and keeps the proven ones. The worst goes, and the rest of the ad stays. This holds for Search ads, for the asset groups of image campaigns and for App campaigns.
 - **Thin campaigns.** A campaign with too little data gets the counts and no findings. Its ads are not judged.
 - **Pins.** A text can be held at a position. A proven winner keeps the position it showed in.
 
 Two checks run in code when the agent saves an ad group that ran. `E40` refuses a Low text that comes back. `W16` puts back a proven text the new ad dropped, and says so. A text rated Low that also converted counts as Low: the rating wins, so `E40` refuses it and `W16` never restores it. The agent can also keep texts word for word with `keep_headlines` and `keep_descriptions`, so it writes only the replacements.
 
-The old ad is not edited in place. Editor adds the new ad next to it, so the file also has a `Paused` row for the old one. See [Editor file](../reference/editor-file.md#rows-added-by-an-optimize-run).
+The old ad is not edited in place. Editor adds the new ad next to it. A Search ad runs as a test: both stay enabled for 28 days, so a weak guess does not cost a working ad. The file pauses the old Search ad only when it ran texts rated Low. A group that already serves two or more ads gets the new ad alone and the file pauses the others, because tests left running would pile up past the three enabled ads Google allows. Mads cannot see when a test began, so you end it by hand. App and Demand Gen ads still pause the old one, and testing them is follow-up work. See [Editor file](../reference/editor-file.md#rows-added-by-an-optimize-run).
 
 ## Spend outside the run
 
@@ -139,7 +140,7 @@ A bid strategy changed outside mads is never overwritten. The import leaves it a
 
 ## What the new run does to the account
 
-Optimize rebuilds what the run lists and pauses what it drops. A campaign, ad group or keyword the new run dropped comes as a `Paused` row. An item the file does not name keeps serving. A new ad comes in next to the old one, so the file also pauses the old ad. A dropped negative stays in Google Ads. The reasons are in [Safe on a live account](safe-on-a-live-account.md), and the exact rows are in the [Editor file](../reference/editor-file.md) reference.
+Optimize rebuilds what the run lists and pauses what it drops. A campaign, ad group or keyword the new run dropped comes as a `Paused` row. An item the file does not name keeps serving. A new Search ad comes in next to the old one and both serve for a test, unless the old one ran texts rated Low, and then the file pauses it. A new App or Demand Gen ad pauses the old one. A dropped negative stays in Google Ads. The reasons are in [Safe on a live account](safe-on-a-live-account.md), and the exact rows are in the [Editor file](../reference/editor-file.md) reference.
 
 Image and app campaigns get the same live fields. A picture whose image id, ratio and prompt stay is reused from the old run and costs nothing. See [Image and app campaigns](image-campaigns.md).
 

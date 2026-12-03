@@ -75,6 +75,7 @@ pub fn campaign_mission(input: &Input, campaign: &Campaign) -> MissionSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::perf::{AD_GAP_PCT, AD_JUDGE_CLICKS, AD_JUDGE_CONVERSIONS, AD_TEST_DAYS};
     use crate::{
         google::{BidStrategy, Campaign, Cents, Intent},
         testutil,
@@ -198,19 +199,31 @@ mod tests {
             "rsa.headline_pins",
             "rsa.description_pins",
             "LowAssets",
-            "WeakAds",
+            "TrailingAd",
             "NoBestAsset",
             "E38",
             "E39",
             "E40",
             "W16",
-            "no A/B",
-            "pause the old ad",
+            "not a reason to rewrite",
+            "runs as a test",
+            "next to the old one",
             "ad numbers",
         ] {
             assert!(
                 m.system.contains(rule),
                 "campaign prompt misses rule: {rule}"
+            );
+        }
+        for number in [
+            format!("{AD_JUDGE_CLICKS} clicks"),
+            format!("{AD_JUDGE_CONVERSIONS} conversions"),
+            format!("{AD_GAP_PCT} percent"),
+            format!("{AD_TEST_DAYS} days"),
+        ] {
+            assert!(
+                m.system.contains(&number),
+                "campaign prompt and the ad constants drifted apart: {number}"
             );
         }
         let p = plan_mission(&full_input(), true);
@@ -247,7 +260,8 @@ mod tests {
             "in any order",
             "W15",
             "every item of the account",
-            "WeakAds",
+            "TrailingAd",
+            "not a reason to rewrite",
             "LowAssets",
             "ad numbers",
             "`guardrails`",

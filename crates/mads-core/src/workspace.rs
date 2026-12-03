@@ -145,6 +145,72 @@ mod tests {
     }
 
     #[test]
+    fn an_older_workspace_with_report_text_labels_loads_and_resaves_as_snake_case() {
+        use crate::perf::{AdGroupPerf, AssetLabel, AssetPerf, CampaignPerf, Performance};
+        let asset = |text: &str, label| AssetPerf {
+            text: text.into(),
+            kind: "Headline".into(),
+            label,
+            label_text: String::new(),
+            impressions: 10,
+            clicks: 0,
+            cost: Cents(0),
+            conversions: 0.0,
+            ctr_pct: None,
+            pinned: None,
+            status: None,
+        };
+        let performance = Performance {
+            campaigns: vec![CampaignPerf {
+                name: "Acme Search".into(),
+                ad_groups: vec![AdGroupPerf {
+                    name: "Acme Group".into(),
+                    assets: vec![
+                        asset("One", AssetLabel::Low),
+                        asset("Two", AssetLabel::Unknown),
+                    ],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut ws = Workspace::new(input());
+        ws.live = Some(Live {
+            baseline: Account::default(),
+            performance,
+        });
+        let mut value = serde_json::to_value(&ws).unwrap();
+        let assets = value
+            .pointer_mut("/live/performance/campaigns/0/ad_groups/0/assets")
+            .unwrap()
+            .as_array_mut()
+            .unwrap();
+        assets[0]["label"] = "Low".into();
+        assets[1]["label"] = "Not applicable".into();
+        let short = assets[1].as_object_mut().unwrap();
+        short.retain(|k, _| ["text", "kind", "label", "impressions"].contains(&k.as_str()));
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        let loaded = Workspace::load(&path).unwrap();
+        let labels: Vec<_> = loaded.live.as_ref().unwrap().performance.campaigns[0].ad_groups[0]
+            .assets
+            .iter()
+            .map(|a| a.label)
+            .collect();
+        assert_eq!(labels, [AssetLabel::Low, AssetLabel::Unknown]);
+
+        loaded.save(&path).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let assets = &saved["live"]["performance"]["campaigns"][0]["ad_groups"][0]["assets"];
+        assert_eq!(assets[0]["label"], "low");
+        assert_eq!(assets[1]["label"], "unknown");
+    }
+
+    #[test]
     fn load_rejects_unknown_schema_version() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("workspace.json");

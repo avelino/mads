@@ -94,7 +94,7 @@ Keyword,Add,Enabled,Vinellu - Rotulos - Search,rotulo-alamos,alamos harmoniza√ß√
 
 | Column | Value |
 |---|---|
-| `Keyword status` | `Enabled` |
+| `Keyword status` | `Enabled`, or `Paused` in an optimize run for a keyword the keywords report shows as paused |
 | `Keyword` | The keyword text |
 | `Type` | `Phrase match` or `Exact match` |
 

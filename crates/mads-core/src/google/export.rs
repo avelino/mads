@@ -1,6 +1,6 @@
 use super::{
     Account, AdGroup, BidStrategy, Campaign, Dropped, Keyword, MatchType, SEARCH_NETWORKS,
-    dropped_items, live_rsa, merge_rsa, merged_or_plain, normalize, paused_in_reports,
+    dropped_items, held_rsa, live_rsa, merge_rsa, merged_or_plain, normalize, paused_in_reports,
     position_columns,
 };
 use crate::input::Input;
@@ -182,6 +182,7 @@ pub fn export_csvs(
     let mut keywords = Sheet::new(KEYWORD_HEADER)?;
     let mut negatives = Sheet::new(NEGATIVE_HEADER)?;
     let mut ads: Vec<Vec<String>> = Vec::new();
+    let held = live.map(|l| held_rsa(l, account)).unwrap_or_default();
 
     for c in account.campaigns.iter().filter(|c| !c.kind.has_images()) {
         let suffix = input.export.url_suffix.replace("{mads_campaign}", &c.slug);
@@ -238,6 +239,9 @@ pub fn export_csvs(
                     &n.text,
                     match_label(n.match_type),
                 ])?;
+            }
+            if held.contains(&(normalize(&c.name), normalize(&ag.name))) {
+                continue;
             }
             ads.push(ad_row(
                 &c.name,
@@ -300,7 +304,8 @@ fn ads_sheet(rows: Vec<Vec<String>>) -> Result<CsvFile, ExportError> {
 /// Rows that pause the ads the live account serves and the new plan replaced and judged bad
 /// (`Dropped::Ad`). Importing the new ad adds it next to the old one, so the old one is named by
 /// the content it was exported with. A Search ad replaced as a test (`Dropped::AdTest`) gets no
-/// row: both serve.
+/// row: both serve. A rewrite held back (`Dropped::AdHeld`) gets none either, and `export_csvs`
+/// leaves its new ad out.
 fn paused_ads(live: Option<&Live>, account: &Account) -> Vec<Vec<String>> {
     let Some(live) = live else {
         return Vec::new();
@@ -750,10 +755,9 @@ mod tests {
         assert_eq!(lines[2][27], "https://acme.com/x");
     }
 
-    #[test]
-    fn a_group_serving_two_ads_pauses_the_other_one_by_the_content_the_report_gave() {
-        let (new, mut live) = replaced_in_live("Novo");
-        let ad = |id: &str, headline: &str, url: &str| crate::perf::AdPerf {
+    /// An enabled report ad with one headline, `(impressions, clicks)` of traffic.
+    fn serving_ad(id: &str, headline: &str, url: &str, traffic: (u64, u64)) -> crate::perf::AdPerf {
+        let mut ad = crate::perf::AdPerf {
             id: id.into(),
             status: Some(crate::perf::LiveStatus::Enabled),
             final_url: url.into(),
@@ -763,21 +767,47 @@ mod tests {
             }],
             ..Default::default()
         };
+        ad.metrics.impressions = traffic.0;
+        ad.metrics.clicks = traffic.1;
+        ad
+    }
+
+    fn serve_in_g1(live: &mut Live, ads: Vec<crate::perf::AdPerf>) {
         live.performance.campaigns[0].ad_groups = vec![crate::perf::AdGroupPerf {
             name: "g1".into(),
-            ads: vec![
-                ad("1", "H1", "https://acme.com/x"),
-                ad("2", "Outro", "https://acme.com/outro"),
-            ],
+            ads,
             ..Default::default()
         }];
+    }
+
+    #[test]
+    fn a_trailing_ad_is_paused_by_the_content_the_report_gave_and_the_rewrite_is_added() {
+        let (new, mut live) = replaced_in_live("Novo");
+        let ads = vec![
+            serving_ad("1", "H1", "https://acme.com/x", (1_000, 100)),
+            serving_ad("2", "Outro", "https://acme.com/outro", (2_500, 100)),
+        ];
+        serve_in_g1(&mut live, ads);
         let lines = ad_lines(&export_csvs(&input(), &new, Some(&live)).unwrap());
-        assert_eq!(lines.len(), 4, "header, new, old, other: {lines:?}");
+        assert_eq!(lines.len(), 3, "header, new, trailing one: {lines:?}");
         assert_eq!(&lines[1][..3], ["Ad", "Add", "Enabled"]);
         let other = lines.iter().find(|l| l[6] == "Outro").expect("other ad");
         assert_eq!(&other[..3], ["Ad", "Edit", "Paused"]);
         assert_eq!(other[27], "https://acme.com/outro");
         assert_eq!(lines.iter().filter(|l| l[2] == "Enabled").count(), 1);
+    }
+
+    #[test]
+    fn a_rewrite_with_no_finding_in_a_group_serving_three_ads_has_no_ad_row() {
+        let (new, mut live) = replaced_in_live("Novo");
+        let ads = vec![
+            serving_ad("1", "H1", "https://acme.com/x", (1_000, 10)),
+            serving_ad("2", "Dois", "https://acme.com/dois", (1_000, 10)),
+            serving_ad("3", "Tres", "https://acme.com/tres", (1_000, 10)),
+        ];
+        serve_in_g1(&mut live, ads);
+        let lines = ad_lines(&export_csvs(&input(), &new, Some(&live)).unwrap());
+        assert_eq!(lines.len(), 1, "only the header: {lines:?}");
     }
 
     #[test]

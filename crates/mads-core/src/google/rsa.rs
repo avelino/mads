@@ -4,6 +4,8 @@ use super::{BrandKit, Pin, Rsa, normalize};
 
 pub const MAX_HEADLINES: usize = 15;
 pub const MAX_DESCRIPTIONS: usize = 4;
+/// Google's limit of enabled responsive search ads in one ad group.
+pub const MAX_ENABLED_RSA: usize = 3;
 
 /// The ad as it is exported.
 #[derive(Debug, Clone, PartialEq)]

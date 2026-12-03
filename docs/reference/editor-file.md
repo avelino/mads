@@ -138,10 +138,10 @@ Editor never deletes on import, so a missing row would leave the old entity serv
 | Keyword dropped | Keyword row with `Status` `Paused` |
 | Asset group of a Performance Max campaign dropped | Asset group row with `Asset Group Status` `Paused` |
 | Asset group of another kind dropped | Ad group row with `Ad Group Status` `Paused` |
-| Responsive search ad replaced in a kept ad group, old ad ran texts rated Low | Ad row with `Status` `Paused` that repeats the old ad: `Final URL`, `Headline 1` to `Headline 15`, `Description 1` to `Description 4`, `Path 1`, `Path 2` and the old pins. Editor has no key for an ad in an import file, so the old content is the key. |
-| Responsive search ad replaced in a kept ad group, no Low text ran, at most one ad serving | The new ad as an `Enabled` ad row and nothing for the old one. Both serve for the 28 day test. A thin campaign has no findings, so it always gets this. |
-| Responsive search ad replaced in a kept group that serves two or more ads | The new ad as an `Enabled` ad row and a `Paused` row for every other live ad, named by the content the Ads report gave. A group never holds more than three enabled ads. |
-| A live ad that trails the best ad of its group and is not the ad the run exported | A `Paused` row for that ad and no new ad. |
+| Responsive search ad replaced in a kept ad group, old ad ran texts rated Low or a trailing finding names it | Ad row with `Status` `Paused` that repeats the old ad: `Final URL`, `Headline 1` to `Headline 15`, `Description 1` to `Description 4`, `Path 1`, `Path 2` and the old pins. Editor has no key for an ad in an import file, so the old content is the key. |
+| Responsive search ad replaced in a kept ad group, no finding, and the group has room for the new ad (it would hold at most three enabled ads) | The new ad as an `Enabled` ad row and nothing for the old ads. They serve with it for the 28 day test. A thin campaign has no findings, so it always gets this. |
+| Responsive search ad replaced in a kept group that already serves three ads, no finding | Nothing: no new ad row and no `Paused` row. The report says the rewrite was left out. |
+| A live ad that trails the best ad of its group and is not the ad the run exported | A `Paused` row for that ad, named by the content the Ads report gave. If the plan also rewrote the ad, the new ad comes in when the group has room for it once that ad is paused. |
 | App or Demand Gen ad replaced in a kept ad group | The `Paused` row, with the old headlines and descriptions. Demand Gen also repeats `Final URL` and `Business name`. |
 | Campaign outside the run | Campaign row with `Campaign Status` `Paused`, only with `--pause-outside-run`, only for the enabled ones the run flagged, never a removed one |
 

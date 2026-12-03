@@ -4,8 +4,8 @@ use std::fmt::Write as _;
 
 use crate::{
     google::{
-        Account, AdGroup, AssetGroup, Campaign, Dropped, Keyword, Pin, dropped_items,
-        gone_keywords, normalize, outside_to_pause, stray_in,
+        Account, AdGroup, AssetGroup, Campaign, Dropped, Keyword, MAX_ENABLED_RSA, Pin,
+        dropped_items, gone_keywords, normalize, outside_to_pause, stray_in,
     },
     perf::{
         AD_TEST_DAYS, DRIFT_SOURCE, Drift, JUDGE_CONVERSIONS, Live, LiveStatus, THIN_CLICKS,
@@ -148,6 +148,8 @@ enum OldAd {
     Paused,
     /// A Search ad replaced as a test: the same `Dropped::AdTest` the exporters write no row for.
     Tested,
+    /// A Search rewrite held back, `Dropped::AdHeld`: no exporter writes the new ad or a pause.
+    Held,
 }
 
 /// The groups whose ad the import replaces, keyed by campaign and group name, normalized, and
@@ -167,6 +169,7 @@ fn replaced_ads(live: &Live, account: &Account) -> Replaced {
             } => (campaign, group.name.as_str(), OldAd::Paused),
             Dropped::AssetAd { campaign, group } => (campaign, group.name.as_str(), OldAd::Paused),
             Dropped::AdTest { campaign, group } => (campaign, group.name.as_str(), OldAd::Tested),
+            Dropped::AdHeld { campaign, group } => (campaign, group.name.as_str(), OldAd::Held),
             Dropped::LiveAd {
                 campaign,
                 group,
@@ -349,6 +352,13 @@ fn group(o: &AdGroup, g: &AdGroup, comma: bool, gone: &[String], old_ad: OldAd) 
         ));
     }
     out.extend(negatives(&g.name, &o.negatives, &g.negatives));
+    if old_ad == OldAd::Held {
+        out.push(format!(
+            "{}: the new ad is left out of the files because the group already serves {MAX_ENABLED_RSA} ads and nothing has a finding, so no ad is added or paused for it",
+            g.name
+        ));
+        return out;
+    }
     out.extend(text_diff(
         &g.name,
         "headlines",
@@ -379,7 +389,7 @@ fn group(o: &AdGroup, g: &AdGroup, comma: bool, gone: &[String], old_ad: OldAd) 
             "{}: the new ad runs next to the old one for {AD_TEST_DAYS} days, both enabled. When the test should end, compare them in Google Ads and pause the weaker one by hand",
             g.name
         )),
-        OldAd::Kept => {}
+        OldAd::Kept | OldAd::Held => {}
     }
     out
 }
@@ -764,7 +774,26 @@ mod tests {
     }
 
     #[test]
-    fn a_group_serving_two_ads_names_the_live_ad_the_import_pauses() {
+    fn a_trailing_live_ad_is_named_and_the_rewrite_runs_as_a_test() {
+        use crate::perf::LiveStatus::Enabled;
+        let (mut live, acc) = replaced_ad_fixture();
+        let mut best = serving_ad("1", &["Keep", "Old low"], Enabled);
+        (best.metrics.impressions, best.metrics.clicks) = (1_000, 100);
+        let mut worse = serving_ad("2", &["Outro anuncio"], Enabled);
+        (worse.metrics.impressions, worse.metrics.clicks) = (2_500, 100);
+        with_report_ads(&mut live, vec![best, worse]);
+        let mut md = String::new();
+        changes(&mut md, &live, &acc, false);
+        assert!(
+            md.contains("tintos: the live ad `Outro anuncio` is paused by the import"),
+            "{md}"
+        );
+        assert!(md.contains("runs next to the old one"), "{md}");
+        assert!(!md.contains("old ad is paused"), "{md}");
+    }
+
+    #[test]
+    fn a_group_serving_two_ads_with_no_finding_runs_the_test_and_pauses_nothing() {
         use crate::perf::LiveStatus::Enabled;
         let (mut live, acc) = replaced_ad_fixture();
         with_report_ads(
@@ -776,15 +805,38 @@ mod tests {
         );
         let mut md = String::new();
         changes(&mut md, &live, &acc, false);
-        assert!(
-            md.contains("tintos: the old ad is paused by the import"),
-            "{md}"
+        assert!(md.contains("runs next to the old one"), "{md}");
+        assert!(!md.contains("old ad is paused"), "{md}");
+        assert!(!md.contains("the live ad"), "{md}");
+    }
+
+    #[test]
+    fn a_rewrite_held_back_in_a_group_serving_three_ads_says_so_in_one_line() {
+        use crate::perf::LiveStatus::Enabled;
+        let (mut live, acc) = replaced_ad_fixture();
+        with_report_ads(
+            &mut live,
+            vec![
+                serving_ad("1", &["Keep", "Old low"], Enabled),
+                serving_ad("2", &["Dois"], Enabled),
+                serving_ad("3", &["Tres"], Enabled),
+            ],
         );
-        assert!(
-            md.contains("tintos: the live ad `Outro anuncio` is paused by the import"),
-            "{md}"
+        let mut md = String::new();
+        changes(&mut md, &live, &acc, false);
+        let held = format!(
+            "tintos: the new ad is left out of the files because the group already serves {MAX_ENABLED_RSA} ads and nothing has a finding, so no ad is added or paused for it"
         );
-        assert!(!md.contains("runs next to the old one"), "{md}");
+        assert_eq!(md.matches(&held).count(), 1, "{md}");
+        for gone in [
+            "old ad is paused",
+            "the live ad",
+            "runs next to",
+            "headlines kept",
+            "pins",
+        ] {
+            assert!(!md.contains(gone), "{gone} in\n{md}");
+        }
     }
 
     #[test]

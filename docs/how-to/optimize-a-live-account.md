@@ -174,7 +174,7 @@ What it does with them.
 - It holds a proven winner in the position it showed. A headline pinned to position 1 takes the first slot, so `E36` is skipped for it.
 - It leaves texts rated Learning or Pending alone. They have no verdict yet.
 - A campaign with little data gets no ad findings.
-- A Search rewrite runs as a test. The new ad comes in enabled next to the old one and both serve for 28 days, so a weak guess does not cost you a working ad. The file pauses the old Search ad only when it ran texts Google rates Low, or when the group already serves two or more ads. In that case the new ad comes in alone and the file pauses the others, so a group never holds more than three enabled ads.
+- A Search rewrite runs as a test. The new ad comes in enabled next to the old one and both serve for 28 days, so a weak guess does not cost you a working ad. The file pauses an ad only for a finding: the old Search ad when it ran texts Google rates Low or trails the best ad of its group, and any other live ad that trails it. When the group already serves three ads and no ad has a finding, the new ad is left out of the files and nothing is paused, because Google allows three enabled ads in a group. The report says so in one line.
 - An App or Demand Gen ad whose texts change still replaces the old one: the file pauses it. Running those as a test is follow-up work.
 
 See the [Editor file](../reference/editor-file.md#rows-added-by-an-optimize-run).

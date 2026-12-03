@@ -7,7 +7,7 @@ use std::{
 };
 
 use crate::{
-    google::{Account, CampaignKind, Cents},
+    google::{Account, CampaignKind, Cents, restore_held_ads},
     images::EDITOR_DIR,
     input::{App, ExportStatus, Guardrails, Input},
     perf::{
@@ -100,6 +100,10 @@ pub fn prepare(
         .transpose()?;
     // The digest reads the store of each App campaign, so it starts from the account that names them.
     let mut account = old.account.clone();
+    // A rewrite the base run held back reached no file: the group still serves its old ad.
+    if let Some(l) = &old.live {
+        restore_held_ads(l, &mut account);
+    }
     name_app_stores(&mut account, &old.input);
     let mut performance = digest(&files, &account);
 
@@ -391,6 +395,84 @@ mod tests {
         assert_eq!(p.performance.reports.len(), 1);
         let old = Workspace::load(&base.join("workspace.json")).unwrap();
         assert!(old.live.is_none(), "the base run is not touched");
+    }
+
+    /// The base run rewrote the ad of "tintos" while the group served three ads, so no file
+    /// carried the rewrite: the account holds "Novo" and the live baseline "Velho".
+    fn hold_a_rewrite(base: &Path) {
+        use crate::{
+            google::{AdGroup, BrandKit, Rsa},
+            perf::{AdGroupPerf, AdPerf, AdText, CampaignPerf, LiveStatus},
+        };
+        let group = |headline: &str| AdGroup {
+            name: "tintos".into(),
+            main_keyword: String::new(),
+            default_cpc: Cents(100),
+            cpc_rationale: "r".into(),
+            final_url: "https://vinellu.com/a".into(),
+            keywords: Vec::new(),
+            negatives: Vec::new(),
+            rsa: Rsa {
+                headlines: vec![headline.into()],
+                descriptions: vec!["Desc".into()],
+                ..Default::default()
+            },
+        };
+        let ad = |id: &str, headline: &str| {
+            let mut ad = AdPerf {
+                id: id.into(),
+                status: Some(LiveStatus::Enabled),
+                headlines: vec![AdText {
+                    text: headline.into(),
+                    pin: None,
+                }],
+                ..Default::default()
+            };
+            (ad.metrics.impressions, ad.metrics.clicks) = (1_000, 10);
+            ad
+        };
+        let path = RunDir::open(base).unwrap().workspace_path();
+        let mut ws = Workspace::load(&path).unwrap();
+        let kit = BrandKit {
+            headlines: Vec::new(),
+            descriptions: Vec::new(),
+            differentiators: Vec::new(),
+        };
+        let mut baseline = ws.account.clone();
+        baseline.brand_kit = Some(kit.clone());
+        baseline.campaigns[0].ad_groups.push(group("Velho"));
+        ws.account.brand_kit = Some(kit);
+        ws.account.campaigns[0].ad_groups.push(group("Novo"));
+        ws.live = Some(Live {
+            baseline,
+            performance: Performance {
+                campaigns: vec![CampaignPerf {
+                    name: "Vinellu - Marca".into(),
+                    live_status: Some(LiveStatus::Enabled),
+                    ad_groups: vec![AdGroupPerf {
+                        name: "tintos".into(),
+                        ads: vec![ad("1", "Velho"), ad("2", "Dois"), ad("3", "Tres")],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        });
+        ws.save(&path).unwrap();
+    }
+
+    #[test]
+    fn a_rewrite_held_back_in_the_base_run_is_not_the_ad_the_next_run_starts_from() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = base_run(tmp.path(), MissionStatus::Finished);
+        hold_a_rewrite(&base);
+        let perf = reports(tmp.path(), &[("c.csv", REPORT)]);
+        let p = prepare(&base, &perf, &tmp.path().join("out"), &Overrides::default()).unwrap();
+        let ws = Workspace::load(&p.run_dir.join("workspace.json")).unwrap();
+        let headlines = &ws.account.campaigns[0].ad_groups[0].rsa.headlines;
+        assert_eq!(headlines, &vec!["Velho".to_string()], "the ad that serves");
+        assert_eq!(ws.account, ws.live.unwrap().baseline);
     }
 
     #[test]

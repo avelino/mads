@@ -100,6 +100,7 @@ pub(super) fn dropped(live: &Live, account: &Account, input: &Input, p: &mut Pac
             | Dropped::Keyword { .. }
             | Dropped::AssetGroup { .. }
             | Dropped::Ad { .. }
+            | Dropped::AdTest { .. }
             | Dropped::AssetAd { .. } => {}
         }
     }

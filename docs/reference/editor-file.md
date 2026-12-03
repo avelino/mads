@@ -138,8 +138,9 @@ Editor never deletes on import, so a missing row would leave the old entity serv
 | Keyword dropped | Keyword row with `Status` `Paused` |
 | Asset group of a Performance Max campaign dropped | Asset group row with `Asset Group Status` `Paused` |
 | Asset group of another kind dropped | Ad group row with `Ad Group Status` `Paused` |
-| Responsive search ad replaced in a kept ad group | Ad row with `Status` `Paused` that repeats the old ad: `Final URL`, `Headline 1` to `Headline 15`, `Description 1` to `Description 4`, `Path 1`, `Path 2` and the old pins. Editor has no key for an ad in an import file, so the old content is the key. |
-| App or Demand Gen ad replaced in a kept ad group | The same, with the old headlines and descriptions. Demand Gen also repeats `Final URL` and `Business name`. |
+| Responsive search ad replaced in a kept ad group, old ad ran texts rated Low | Ad row with `Status` `Paused` that repeats the old ad: `Final URL`, `Headline 1` to `Headline 15`, `Description 1` to `Description 4`, `Path 1`, `Path 2` and the old pins. Editor has no key for an ad in an import file, so the old content is the key. |
+| Responsive search ad replaced in a kept ad group, no Low text ran | The new ad as an `Enabled` ad row and nothing for the old one. Both serve for the 28 day test. A thin campaign has no findings, so it always gets this. |
+| App or Demand Gen ad replaced in a kept ad group | The `Paused` row, with the old headlines and descriptions. Demand Gen also repeats `Final URL` and `Business name`. |
 | Campaign outside the run | Campaign row with `Campaign Status` `Paused`, only with `--pause-outside-run`, only for the enabled ones the run flagged, never a removed one |
 
 Keyword baseline:

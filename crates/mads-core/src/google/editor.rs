@@ -19,7 +19,7 @@ use super::{
 use crate::{
     input::{App, AppGoal, Input},
     money::Cents,
-    perf::{Live, LiveStatus, ReportKind, ReportedMatch},
+    perf::{AdFinding, Live, LiveStatus, ReportKind, ReportedMatch},
 };
 
 /// Path of the file under the platform directory.
@@ -199,6 +199,13 @@ pub(crate) enum Dropped<'a> {
         campaign: &'a Campaign,
         group: &'a AdGroup,
         kit: Option<&'a BrandKit>,
+    },
+    /// The responsive search ad of a kept ad group that the new plan replaced, with no Low text
+    /// that ran: the new ad comes in enabled next to the old one and both serve for the test.
+    /// No row pauses the old ad, so no exporter writes one for this item.
+    AdTest {
+        campaign: &'a Campaign,
+        group: &'a AdGroup,
     },
     /// The same for the one ad of an App or Demand Gen ad group.
     AssetAd {
@@ -406,10 +413,17 @@ fn dropped_in<'a>(
         );
         let old_kit = live.baseline.brand_kit.as_ref();
         if new_kit.is_some_and(|k| replaced_rsa(g, old_kit, kept, k)) {
-            out.push(Dropped::Ad {
-                campaign: c,
-                group: g,
-                kit: old_kit,
+            out.push(if old_ad_ran_low_texts(live, old, g, old_kit) {
+                Dropped::Ad {
+                    campaign: c,
+                    group: g,
+                    kit: old_kit,
+                }
+            } else {
+                Dropped::AdTest {
+                    campaign: c,
+                    group: g,
+                }
             });
         }
     }
@@ -453,6 +467,33 @@ fn replaced_rsa(
         && (before != merge_rsa(&new.rsa, new_kit) || old.final_url != new.final_url)
 }
 
+/// The old ad carries a text Google rated Low after it ran: it is already judged bad, so the
+/// import pauses it. Any other replaced ad runs as a test next to the new one. A thin campaign
+/// has no findings, so its old ad is always tested.
+fn old_ad_ran_low_texts(
+    live: &Live,
+    campaign: &Campaign,
+    old: &AdGroup,
+    old_kit: Option<&BrandKit>,
+) -> bool {
+    let Some(perf) = live.performance.campaign(&campaign.name) else {
+        return false;
+    };
+    let ad = merged_or_plain(&old.rsa, old_kit);
+    let in_ad = |t: &String| {
+        let t = normalize(t);
+        ad.headlines
+            .iter()
+            .chain(&ad.descriptions)
+            .any(|a| normalize(a) == t)
+    };
+    perf.ad_groups
+        .iter()
+        .filter(|a| same_name(&a.name, &old.name))
+        .flat_map(|a| a.ad_findings(perf.thin))
+        .any(|f| matches!(f, AdFinding::LowAssets { texts } if texts.iter().any(in_ad)))
+}
+
 /// What an App or Demand Gen ad row of the file carries differs. Pictures are not in the file, so
 /// a change of pictures alone changes nothing Editor imports.
 fn replaced_asset_ad(kind: CampaignKind, old: &AssetGroup, new: &AssetGroup) -> bool {
@@ -492,39 +533,44 @@ impl Ctx<'_> {
         };
         let mut rows: Vec<Row> = dropped_items(live, new)
             .into_iter()
-            .map(|d| match d {
-                Dropped::Campaign { name } => Row::default()
-                    .set("Campaign", name)
-                    .set("Campaign Status", PAUSED),
-                Dropped::AdGroup { campaign, name } => self
-                    .under(campaign)
-                    .set("Ad Group", name)
-                    .set("Ad Group Status", PAUSED),
-                Dropped::Keyword {
-                    campaign,
-                    group,
-                    text,
-                    match_type,
-                } => self
-                    .keyword(campaign, group, text, match_type.label())
-                    .set("Status", PAUSED),
-                Dropped::AssetGroup { campaign, name }
-                    if campaign.kind == CampaignKind::PerformanceMax =>
-                {
-                    self.under(campaign)
-                        .set("Asset Group", name)
-                        .set("Asset Group Status", PAUSED)
-                }
-                Dropped::AssetGroup { campaign, name } => self
-                    .under(campaign)
-                    .set("Ad Group", name)
-                    .set("Ad Group Status", PAUSED),
-                Dropped::Ad {
-                    campaign,
-                    group,
-                    kit,
-                } => self.rsa_row(campaign, group, &merged_or_plain(&group.rsa, kit), PAUSED),
-                Dropped::AssetAd { campaign, group } => self.asset_ad_row(campaign, group, PAUSED),
+            .filter_map(|d| {
+                Some(match d {
+                    Dropped::Campaign { name } => Row::default()
+                        .set("Campaign", name)
+                        .set("Campaign Status", PAUSED),
+                    Dropped::AdGroup { campaign, name } => self
+                        .under(campaign)
+                        .set("Ad Group", name)
+                        .set("Ad Group Status", PAUSED),
+                    Dropped::Keyword {
+                        campaign,
+                        group,
+                        text,
+                        match_type,
+                    } => self
+                        .keyword(campaign, group, text, match_type.label())
+                        .set("Status", PAUSED),
+                    Dropped::AssetGroup { campaign, name }
+                        if campaign.kind == CampaignKind::PerformanceMax =>
+                    {
+                        self.under(campaign)
+                            .set("Asset Group", name)
+                            .set("Asset Group Status", PAUSED)
+                    }
+                    Dropped::AssetGroup { campaign, name } => self
+                        .under(campaign)
+                        .set("Ad Group", name)
+                        .set("Ad Group Status", PAUSED),
+                    Dropped::Ad {
+                        campaign,
+                        group,
+                        kit,
+                    } => self.rsa_row(campaign, group, &merged_or_plain(&group.rsa, kit), PAUSED),
+                    Dropped::AdTest { .. } => return None,
+                    Dropped::AssetAd { campaign, group } => {
+                        self.asset_ad_row(campaign, group, PAUSED)
+                    }
+                })
             })
             .collect();
         rows.extend(outside_to_pause(live, new).into_iter().map(|name| {
@@ -1871,6 +1917,31 @@ mod tests {
         base
     }
 
+    /// Texts of the old ad that Google rated Low after they ran, in the group "tintos".
+    fn with_low_texts(base: &mut Live, texts: &[&str]) {
+        let assets = texts
+            .iter()
+            .map(|t| crate::perf::AssetPerf {
+                text: (*t).into(),
+                kind: "Headline".into(),
+                label: crate::perf::AssetLabel::Low,
+                label_text: String::new(),
+                impressions: 500,
+                clicks: 0,
+                cost: Cents(0),
+                conversions: 0.0,
+                ctr_pct: None,
+                pinned: None,
+                status: None,
+            })
+            .collect();
+        base.performance.campaigns[0].ad_groups = vec![AdGroupPerf {
+            name: "tintos".into(),
+            assets,
+            ..Default::default()
+        }];
+    }
+
     fn header_of(file: &CsvFile) -> Vec<String> {
         let units: Vec<u16> = file.bytes[2..]
             .chunks(2)
@@ -1919,10 +1990,22 @@ mod tests {
     }
 
     #[test]
-    fn a_replaced_rsa_pauses_the_old_ad_by_its_content() {
+    fn a_replaced_rsa_with_no_low_texts_runs_as_a_test_and_pauses_nothing() {
         let old = with_ad(&["Velho um", "Velho dois"], &[]);
         let new = with_ad(&["Novo um", "Novo dois"], &[]);
         let rows = ad_rows(&account_with(new), &live_of(old));
+        assert_eq!(rows.len(), 1, "one RSA row, the new ad: {rows:?}");
+        assert_eq!(cell(&rows[0], "Status"), "Enabled");
+        assert_eq!(cell(&rows[0], "Headline 1"), "Novo um");
+    }
+
+    #[test]
+    fn a_replaced_rsa_whose_low_text_ran_pauses_the_old_ad_by_its_content() {
+        let old = with_ad(&["Velho um", "Velho dois"], &[]);
+        let new = with_ad(&["Novo um", "Novo dois"], &[]);
+        let mut base = live_of(old);
+        with_low_texts(&mut base, &["Velho um"]);
+        let rows = ad_rows(&account_with(new), &base);
         let paused: Vec<_> = rows
             .iter()
             .filter(|r| cell(r, "Status") == "Paused")
@@ -1945,6 +2028,27 @@ mod tests {
     }
 
     #[test]
+    fn a_low_text_of_another_ad_or_a_thin_campaign_does_not_pause_the_old_ad() {
+        let old = with_ad(&["Velho um", "Velho dois"], &[]);
+        let new = with_ad(&["Novo um", "Novo dois"], &[]);
+        let mut base = live_of(old.clone());
+        with_low_texts(&mut base, &["Texto de outro anuncio"]);
+        let rows = ad_rows(&account_with(new.clone()), &base);
+        assert!(
+            rows.iter().all(|r| cell(r, "Status") == "Enabled"),
+            "{rows:?}"
+        );
+        let mut thin = live_of(old);
+        with_low_texts(&mut thin, &["Velho um"]);
+        thin.performance.campaigns[0].thin = true;
+        let rows = ad_rows(&account_with(new), &thin);
+        assert!(
+            rows.iter().all(|r| cell(r, "Status") == "Enabled"),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
     fn an_rsa_that_did_not_change_is_not_paused() {
         let same = with_ad(&["Igual um", "Igual dois"], &[]);
         let rows = ad_rows(&account_with(same.clone()), &live_of(same));
@@ -1955,10 +2059,12 @@ mod tests {
     }
 
     #[test]
-    fn a_pin_alone_makes_a_new_ad_and_pauses_the_old_one() {
+    fn a_pin_alone_makes_a_new_ad_and_pauses_the_old_one_when_a_low_text_ran() {
         let old = with_ad(&["Um", "Winner"], &[]);
         let new = with_ad(&["Um", "Winner"], &[("Winner", 1)]);
-        let rows = ad_rows(&account_with(new), &live_of(old));
+        let mut base = live_of(old);
+        with_low_texts(&mut base, &["Um"]);
+        let rows = ad_rows(&account_with(new), &base);
         let paused: Vec<_> = rows
             .iter()
             .filter(|r| cell(r, "Status") == "Paused")
@@ -1975,7 +2081,9 @@ mod tests {
     fn the_old_ad_keeps_its_own_pins_in_the_paused_row() {
         let old = with_ad(&["Um", "Winner"], &[("Winner", 2)]);
         let new = with_ad(&["Outro", "Winner"], &[]);
-        let rows = ad_rows(&account_with(new), &live_of(old));
+        let mut base = live_of(old);
+        with_low_texts(&mut base, &["Um"]);
+        let rows = ad_rows(&account_with(new), &base);
         let p = rows.iter().find(|r| cell(r, "Status") == "Paused").unwrap();
         assert_eq!(cell(p, "Headline 2 position"), "2");
     }
@@ -1994,15 +2102,21 @@ mod tests {
     }
 
     #[test]
-    fn dropped_items_names_the_replaced_ad() {
+    fn dropped_items_names_the_replaced_ad_as_a_test_or_as_a_pause() {
         let old = with_ad(&["Velho"], &[]);
         let new = account_with(with_ad(&["Novo"], &[]));
-        let base = live_of(old);
-        let n = dropped_items(&base, &new)
-            .into_iter()
-            .filter(|d| matches!(d, Dropped::Ad { .. }))
-            .count();
-        assert_eq!(n, 1);
+        let mut base = live_of(old);
+        let count = |base: &Live, f: fn(&Dropped) -> bool| {
+            dropped_items(base, &new)
+                .into_iter()
+                .filter(|d| f(d))
+                .count()
+        };
+        let is_ad = |d: &Dropped| matches!(d, Dropped::Ad { .. });
+        let is_test = |d: &Dropped| matches!(d, Dropped::AdTest { .. });
+        assert_eq!((count(&base, is_ad), count(&base, is_test)), (0, 1));
+        with_low_texts(&mut base, &["Velho"]);
+        assert_eq!((count(&base, is_ad), count(&base, is_test)), (1, 0));
     }
 
     fn app_with(headlines: &[&str]) -> Campaign {

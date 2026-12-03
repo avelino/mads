@@ -150,6 +150,16 @@ drift since the last run (changed outside mads (by hand or by auto-applied recom
 
 The line `reports: 8 read (...)` is the date range. The drift lines are what changed in the account since the base run exported it. The reports cannot tell whether a person or an auto-applied recommendation did it.
 
+After those lines come the ad findings, one per line. A line like `<campaign> / <group>: ad <id> trails the best ad on conversion rate, 5% against 10%` names an ad to rewrite. mads names an ad only when the numbers say it trails:
+
+- The ad is enabled, has impressions and has at least 100 clicks. Fewer clicks and the rate moves by whole points with one click.
+- The best ad of its group has at least 100 clicks too. A group with one such ad gets no finding.
+- Conversion rate is compared first, over the two ads together at least 10 conversions. The ad trails when its rate is 30 percent or more below the best ad's rate. Below 10 conversions, one sale flips the result.
+- Click-through rate is compared when conversion rate does not name the ad. The same 30 percent applies.
+- An ad gets one finding, and the conversion rate one wins.
+
+Ad strength is not read. It is Google's grade of how the ad is built, not a result. Average and Good ads convert at the same order of rate, so a Poor or Average ad with good numbers stays. A campaign with little data gets no ad findings.
+
 If you see `error: no Google Ads report in <dir>`, the folder has no CSV mads knows. See [Exit codes and errors](../reference/exit-codes-and-errors.md).
 
 ### 8. Optimize the ads
@@ -158,12 +168,16 @@ If you see `error: no Google Ads report in <dir>`, the folder has no CSV mads kn
 
 What it does with them.
 
-- It replaces the texts Google rates Low after they ran, in Search ads, image campaigns and App campaigns. It does not run an A/B test. The worst text goes and the rest stays.
+- It replaces the texts Google rates Low after they ran, in Search ads, image campaigns and App campaigns. The worst text goes and the rest stays.
+- It rewrites a Search ad that trails the best ad of its group on a measured rate (see step 7). Ad strength is never a reason.
 - It keeps the texts Google rates Best or Good, or that converted. A new ad that drops one gets it back, with warning `W16`.
 - It holds a proven winner in the position it showed. A headline pinned to position 1 takes the first slot, so `E36` is skipped for it.
 - It leaves texts rated Learning or Pending alone. They have no verdict yet.
 - A campaign with little data gets no ad findings.
-- When a group gets a new ad, the file pauses the old one. See the [Editor file](../reference/editor-file.md#rows-added-by-an-optimize-run).
+- A Search rewrite runs as a test. The new ad comes in enabled next to the old one and both serve for 28 days, so a weak guess does not cost you a working ad. The file pauses the old Search ad only when it ran texts Google rates Low.
+- An App or Demand Gen ad whose texts change still replaces the old one: the file pauses it. Running those as a test is follow-up work.
+
+See the [Editor file](../reference/editor-file.md#rows-added-by-an-optimize-run).
 
 The terminal prints one line per finding, for example `Vinellu - Catalogo / alamos: replace the assets rated Low: alamos`. The rules and codes (`E38`, `E39`, `E40`, `W16`) are in [Validation rules](../reference/validation-rules.md).
 
@@ -203,7 +217,8 @@ Do not upload the files in `google-ads/bulk/`, on the web or in Editor. They wou
 
 Two things stay as they are after the import, so check them in the Editor preview.
 
-- A responsive search ad with new texts comes in next to the old one, and the file also carries a `Paused` row for the old one. Editor has no key for an ad in an import file, so the row names the old ad by its content. Check in the preview that the old ad shows as paused.
+- A responsive search ad with new texts comes in enabled next to the old one, and the old one stays enabled. After 28 days compare the two in Google Ads and pause the weaker by hand. When the old ad ran texts Google rates Low, the file also carries a `Paused` row for it. Editor has no key for an ad in an import file, so the row names the old ad by its content. Check in the preview that this old ad shows as paused.
+- An App or Demand Gen ad with new texts comes with a `Paused` row for the old ad.
 - A negative keyword the new run dropped stays in Google Ads. Remove it by hand.
 
 With `--layout drive-folders`, `optimize` writes the ads automation package instead of the Editor file. See [Use the automation package](use-the-automation-package.md).

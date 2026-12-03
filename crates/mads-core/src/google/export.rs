@@ -296,8 +296,10 @@ fn ads_sheet(rows: Vec<Vec<String>>) -> Result<CsvFile, ExportError> {
     sheet.finish("bulk/5-responsive-search-ads.csv")
 }
 
-/// Rows that pause the ads the live account serves and the new plan replaced. Importing the new
-/// ad adds it next to the old one, so the old one is named by the content it was exported with.
+/// Rows that pause the ads the live account serves and the new plan replaced and judged bad
+/// (`Dropped::Ad`). Importing the new ad adds it next to the old one, so the old one is named by
+/// the content it was exported with. A Search ad replaced as a test (`Dropped::AdTest`) gets no
+/// row: both serve.
 fn paused_ads(live: Option<&Live>, account: &Account) -> Vec<Vec<String>> {
     let Some(live) = live else {
         return Vec::new();
@@ -693,8 +695,34 @@ mod tests {
     }
 
     #[test]
-    fn a_replaced_ad_adds_a_row_that_pauses_the_old_one() {
+    fn a_replaced_ad_with_no_low_texts_adds_one_enabled_row_and_pauses_nothing() {
         let (new, live) = replaced_in_live("Novo");
+        let lines = ad_lines(&export_csvs(&input(), &new, Some(&live)).unwrap());
+        assert_eq!(lines.len(), 2, "header and the new ad: {lines:?}");
+        assert_eq!(&lines[1][..3], ["Ad", "Add", "Enabled"]);
+        assert_eq!(lines[1][6], "Novo");
+    }
+
+    #[test]
+    fn a_replaced_ad_whose_low_text_ran_adds_a_row_that_pauses_the_old_one() {
+        let (new, mut live) = replaced_in_live("Novo");
+        live.performance.campaigns[0].ad_groups = vec![crate::perf::AdGroupPerf {
+            name: "g1".into(),
+            assets: vec![crate::perf::AssetPerf {
+                text: "H1".into(),
+                kind: "Headline".into(),
+                label: crate::perf::AssetLabel::Low,
+                label_text: String::new(),
+                impressions: 500,
+                clicks: 0,
+                cost: crate::google::Cents(0),
+                conversions: 0.0,
+                ctr_pct: None,
+                pinned: None,
+                status: None,
+            }],
+            ..Default::default()
+        }];
         let lines = ad_lines(&export_csvs(&input(), &new, Some(&live)).unwrap());
         assert_eq!(lines.len(), 3, "header, the new ad, the paused old one");
         assert_eq!(&lines[1][..3], ["Ad", "Add", "Enabled"]);

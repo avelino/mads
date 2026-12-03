@@ -62,7 +62,7 @@ After you post, open the account in Google Ads. Every new campaign is paused. A 
 
 An optimize run leaves some things to you.
 
-- A responsive search ad with new texts comes in next to the old one. The file also has a `Paused` row for the old ad, so check in the preview that it shows as paused. A pinned headline or description needs the `... position` columns. If the preview ignores them, the pins did not apply.
+- A responsive search ad with new texts comes in enabled next to the old one, and the old one stays enabled for the 28 day test. When the old ad ran texts Google rates Low, the file also has a `Paused` row for it, so check in the preview that it shows as paused. An App or Demand Gen ad with new texts always gets that row. A pinned headline or description needs the `... position` columns. If the preview ignores them, the pins did not apply.
 - A negative keyword the new run dropped stays in the account. Remove it by hand.
 - A bid strategy you changed in Google Ads stays as it is. The strategy cell of the file is empty for that campaign.
 

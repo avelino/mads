@@ -101,7 +101,8 @@ Compares the new account with the account that ran. One block per campaign.
 | `**<name>**` with bullets | Budget, ad group, keyword, asset group and negative changes. |
 | `<group>: headlines kept <n>, removed <texts>, new <texts>` | The ad texts that changed. The same for `descriptions`, and for the long headlines of an asset group. |
 | `<group>: headline pins <text> at <n>` | The pins changed. `pins removed` when the new ad has none. The same for `description pins`. |
-| `<group>: the old ad is paused by the import` | The group got a new ad, so the file carries a `Paused` row for the old one. |
+| `<group>: the new ad runs next to the old one for <n> days, both enabled` | A Search group got a new ad and the old one ran no text rated Low. The file has no row for the old ad. |
+| `<group>: the old ad is paused by the import` | The group got a new ad and the file carries a `Paused` row for the old one: a Search ad that ran texts rated Low, or an App or Demand Gen ad. |
 | `**<name>** is paused in Google Ads and comes enabled` | The live campaign was paused and the import enables it. |
 | `**<name>**: dropped, paused by the Editor import.` | The plan no longer has it. |
 | `**<name>**: outside this run, paused by the import (--pause-outside-run).` | Written only with that flag. |

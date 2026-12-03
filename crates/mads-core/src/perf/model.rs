@@ -20,6 +20,18 @@ pub const JUDGE_CONVERSIONS: f64 = 30.0;
 pub const STALLED_DAYS: u32 = 7;
 /// A text rated Low with fewer impressions than this is not judged yet, unless it spent money.
 pub const ASSET_JUDGE_IMPRESSIONS: u64 = 100;
+/// An ad with fewer clicks than this is not compared with the others of its group: a rate over
+/// fewer than 100 clicks moves by whole points with one click.
+pub const AD_JUDGE_CLICKS: u64 = 100;
+/// Two ads are compared on conversion rate only when they have this many conversions together.
+/// Below 10 conversions, one sale more or less flips which ad looks better.
+pub const AD_JUDGE_CONVERSIONS: f64 = 10.0;
+/// An ad trails when its rate is at least this percent below the best ad's rate of the group.
+/// A smaller gap is inside what two copies of the same ad show by chance at these sample sizes.
+pub const AD_GAP_PCT: u32 = 30;
+/// Days a rewritten Search ad runs next to the old one before the two are compared. Four full
+/// weeks cover the weekly cycle of the traffic four times.
+pub const AD_TEST_DAYS: u32 = 28;
 /// Search terms kept per ad group, by cost. The rest are summed, not listed.
 pub const TERMS_PER_GROUP: usize = 30;
 
@@ -443,11 +455,48 @@ pub enum AdFinding {
     /// Texts (RSA headlines and descriptions, asset group or app ad assets) Google rates Low
     /// after they ran: the ones to replace.
     LowAssets { texts: Vec<String> },
-    /// Enabled ads with impressions that Google grades Poor or Average.
-    WeakAds { count: usize },
+    /// An enabled ad that trails the best ad of its group on a measured rate, with enough clicks
+    /// (and conversions, for CVR) to say so. Ad strength is not read: it is Google's grade of
+    /// the ad, not a result. `ad` is Google's ad id, or the first headline without one.
+    TrailingAd {
+        ad: String,
+        metric: AdMetric,
+        rate_pct: f64,
+        best_pct: f64,
+    },
     /// The group converts and Google rates assets, but none is Best: no text is proven to keep,
     /// so replace the Low ones only.
     NoBestAsset,
+}
+
+/// The rate a `TrailingAd` was judged on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdMetric {
+    /// Conversions over clicks.
+    Cvr,
+    /// Clicks over impressions.
+    Ctr,
+}
+
+impl AdMetric {
+    fn name(self) -> &'static str {
+        match self {
+            AdMetric::Cvr => "conversion rate",
+            AdMetric::Ctr => "click-through rate",
+        }
+    }
+}
+
+/// How a finding names an ad: its id, or the first headline when the report has no id column.
+fn ad_name(ad: &AdPerf) -> String {
+    if !ad.id.is_empty() {
+        return ad.id.clone();
+    }
+    ad.headlines
+        .first()
+        .map(|h| h.text.clone())
+        .unwrap_or_default()
 }
 
 impl AdFinding {
@@ -457,9 +506,15 @@ impl AdFinding {
             AdFinding::LowAssets { texts } => {
                 format!("{at}: replace the assets rated Low: {}", texts.join(", "))
             }
-            AdFinding::WeakAds { count } => {
-                format!("{at}: {count} ads with Poor or Average ad strength")
-            }
+            AdFinding::TrailingAd {
+                ad,
+                metric,
+                rate_pct,
+                best_pct,
+            } => format!(
+                "{at}: ad {ad} trails the best ad on {}, {rate_pct}% against {best_pct}%",
+                metric.name()
+            ),
             AdFinding::NoBestAsset => {
                 format!("{at}: converts but no asset is rated Best, keep what converts")
             }
@@ -482,12 +537,6 @@ impl AdGroupPerf {
             .filter(|a| a.impressions >= ASSET_JUDGE_IMPRESSIONS || a.cost.0 > 0)
             .map(|a| a.text.clone())
             .collect();
-        let weak = self
-            .ads
-            .iter()
-            .filter(|a| live(a.status) && a.metrics.impressions > 0)
-            .filter(|a| matches!(a.ad_strength, AdStrength::Poor | AdStrength::Average))
-            .count();
         let rated = self.assets.iter().any(|a| {
             matches!(
                 a.label,
@@ -501,11 +550,54 @@ impl AdGroupPerf {
         if !low.is_empty() {
             out.push(AdFinding::LowAssets { texts: low });
         }
-        if weak > 0 {
-            out.push(AdFinding::WeakAds { count: weak });
-        }
+        out.extend(self.trailing_ads());
         if no_best {
             out.push(AdFinding::NoBestAsset);
+        }
+        out
+    }
+
+    /// The enabled ads that trail the best one of the group. CVR is compared first and wins:
+    /// an ad is named once, for the first rate that shows the gap.
+    fn trailing_ads(&self) -> Vec<AdFinding> {
+        let judged: Vec<&AdPerf> = self
+            .ads
+            .iter()
+            .filter(|a| !matches!(a.status, Some(LiveStatus::Paused | LiveStatus::Removed)))
+            .filter(|a| a.metrics.impressions > 0 && a.metrics.clicks >= AD_JUDGE_CLICKS)
+            .collect();
+        if judged.len() < 2 {
+            return Vec::new();
+        }
+        let cvr = |a: &AdPerf| a.metrics.conversions / a.metrics.clicks as f64 * 100.0;
+        let ctr = |a: &AdPerf| a.metrics.clicks as f64 / a.metrics.impressions as f64 * 100.0;
+        let best = |rate: &dyn Fn(&AdPerf) -> f64| {
+            judged
+                .iter()
+                .copied()
+                .max_by(|a, b| rate(a).total_cmp(&rate(b)))
+        };
+        let (best_cvr, best_ctr) = (best(&cvr), best(&ctr));
+        let trails =
+            |rate: f64, top: f64| top > 0.0 && rate <= top * f64::from(100 - AD_GAP_PCT) / 100.0;
+        let round = |x: f64| (x * 100.0).round() / 100.0;
+        let mut out = Vec::new();
+        for ad in &judged {
+            let finding = |metric, rate: f64, top: f64| AdFinding::TrailingAd {
+                ad: ad_name(ad),
+                metric,
+                rate_pct: round(rate),
+                best_pct: round(top),
+            };
+            let by_cvr = best_cvr.filter(|b| {
+                ad.metrics.conversions + b.metrics.conversions >= AD_JUDGE_CONVERSIONS
+                    && trails(cvr(ad), cvr(b))
+            });
+            if let Some(b) = by_cvr {
+                out.push(finding(AdMetric::Cvr, cvr(ad), cvr(b)));
+            } else if let Some(b) = best_ctr.filter(|b| trails(ctr(ad), ctr(b))) {
+                out.push(finding(AdMetric::Ctr, ctr(ad), ctr(b)));
+            }
         }
         out
     }

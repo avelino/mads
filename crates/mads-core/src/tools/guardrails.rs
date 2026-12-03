@@ -10,10 +10,11 @@ use crate::{
     perf::{AdPerf, Live, LiveStatus, no_budget_message},
 };
 
-/// E41 and E42 of a plan on a live account.
+/// E41, E42 and E44 of a plan on a live account.
 pub(super) fn check(campaigns: &[Campaign], live: &Live, g: &Guardrails, issues: &mut Vec<Issue>) {
     account_cap(campaigns, live, g, issues);
     no_increase(campaigns, live, g, issues);
+    locked_budget(campaigns, live, g, issues);
 }
 
 /// E41: the run plus the enabled campaigns outside it stay under `max_account_daily`. The
@@ -88,10 +89,11 @@ fn ran<'a>(live: &'a Live, name: &str) -> Option<&'a Campaign> {
         .find(|c| normalize(&c.name) == key)
 }
 
-/// E42: a campaign of `no_budget_increase` keeps the budget it runs with or gets less.
+/// E42: a campaign of `no_budget_increase` keeps the budget it runs with or gets less. A campaign
+/// that `lock_budget` also lists is left to E44, so it gets one issue.
 fn no_increase(campaigns: &[Campaign], live: &Live, g: &Guardrails, issues: &mut Vec<Issue>) {
     for (i, c) in campaigns.iter().enumerate() {
-        if !g.blocks_increase(&c.name) {
+        if !g.blocks_increase(&c.name) || g.locks_budget(&c.name) {
             continue;
         }
         let Some(now) = current_budget(live, &c.name).filter(|now| c.daily_budget > *now) else {
@@ -104,6 +106,30 @@ fn no_increase(campaigns: &[Campaign], live: &Live, g: &Guardrails, issues: &mut
         );
         issues.push(Issue::error(
             "E42",
+            format!("campaigns[{i}].daily_budget"),
+            msg,
+        ));
+    }
+}
+
+/// E44: a campaign of `lock_budget` keeps the budget it runs with, up or down. One with no known
+/// budget is not checked. `budget.daily` is fixed for the run, so the rest of it goes to the
+/// other campaigns of the plan.
+fn locked_budget(campaigns: &[Campaign], live: &Live, g: &Guardrails, issues: &mut Vec<Issue>) {
+    for (i, c) in campaigns.iter().enumerate() {
+        if !g.locks_budget(&c.name) {
+            continue;
+        }
+        let Some(now) = current_budget(live, &c.name).filter(|now| c.daily_budget != *now) else {
+            continue;
+        };
+        let msg = format!(
+            "'{}' is in guardrails.lock_budget: leave its daily budget at {}, and split the rest of budget.daily among the other campaigns (if budget.daily cannot hold the locked budgets, rerun with a higher --daily-budget)",
+            c.name,
+            cents_to_f64(now)
+        );
+        issues.push(Issue::error(
+            "E44",
             format!("campaigns[{i}].daily_budget"),
             msg,
         ));
@@ -178,7 +204,7 @@ pub(super) fn view(input: &Input, live: &Live) -> Option<Value> {
         return None;
     }
     let mut out = json!({
-        "rule": "hard limits of the advertiser: a plan that crosses one is refused (E41, E42, E43)",
+        "rule": "hard limits of the advertiser: a plan that crosses one is refused (E41 to E44)",
         "lock_final_urls": g.lock_final_urls,
         "lock_networks": g.lock_networks,
     });
@@ -188,18 +214,23 @@ pub(super) fn view(input: &Input, live: &Live) -> Option<Value> {
         out["outside_daily"] = json!(cents_to_f64(outside));
         out["room_for_the_run"] = json!(cents_to_f64(Cents(cap.0.saturating_sub(outside.0))));
     }
-    if !g.no_budget_increase.is_empty() {
-        let listed: Vec<Value> = g
-            .no_budget_increase
-            .iter()
-            .map(|name| {
-                let now = current_budget(live, name);
-                json!({"name": name, "daily_budget": now.map(cents_to_f64)})
-            })
-            .collect();
-        out["no_budget_increase"] = json!(listed);
+    for (key, names) in [
+        ("no_budget_increase", &g.no_budget_increase),
+        ("lock_budget", &g.lock_budget),
+    ] {
+        if !names.is_empty() {
+            out[key] = json!(with_budgets(live, names));
+        }
     }
     Some(out)
+}
+
+/// Each listed campaign with the daily budget it runs with, null when no source knows it.
+fn with_budgets(live: &Live, names: &[String]) -> Vec<Value> {
+    names
+        .iter()
+        .map(|name| json!({"name": name, "daily_budget": current_budget(live, name).map(cents_to_f64)}))
+        .collect()
 }
 
 #[cfg(test)]

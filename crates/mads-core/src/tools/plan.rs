@@ -15,7 +15,7 @@ use crate::{
         Account, BidStrategy, BrandKit, Campaign, CampaignKind, Cents, Intent, Issue,
         PlannedAdGroup, Rules, normalize,
     },
-    input::{AppStore, Budget, page_key, slugify},
+    input::{AppStore, Input, page_key, slugify},
     perf::{AdGroupPerf, Live},
     workspace::Workspace,
 };
@@ -349,7 +349,7 @@ async fn set_account_plan(t: &MissionTools, a: SetAccountPlanArgs) -> ToolOutput
     check_slugs(&campaigns, &mut issues);
     if let Some(live) = &ws.live {
         check_live_groups(&campaigns, live, &mut issues);
-        check_live_budgets(&campaigns, live, &ws.input.budget, &mut issues);
+        check_live_budgets(&campaigns, live, &ws.input, &mut issues);
         guardrails::check(&campaigns, live, &ws.input.guardrails, &mut issues);
         check_live_app_stores(&campaigns, live, &mut issues);
     }
@@ -721,16 +721,14 @@ fn check_live_app_stores(campaigns: &[Campaign], live: &Live, issues: &mut Vec<I
 }
 
 /// E27: a campaign that is stalled or spends without conversions gets no more budget than it
-/// ran with. On a live account the plan kept 50 a day on a Demand Gen with no ads for 15 days and
+/// ran with. A campaign of `lock_budget` is left to E44: both limits could not hold at once. On a live account the plan kept 50 a day on a Demand Gen with no ads for 15 days and
 /// grew Search clicks nobody could measure, while the App campaign converted at its budget limit.
-fn check_live_budgets(
-    campaigns: &[Campaign],
-    live: &Live,
-    budget: &Budget,
-    issues: &mut Vec<Issue>,
-) {
+fn check_live_budgets(campaigns: &[Campaign], live: &Live, input: &Input, issues: &mut Vec<Issue>) {
     for (i, c) in campaigns.iter().enumerate() {
-        let Some((why, limit)) = super::live::budget_cap(live, budget, &c.name) else {
+        if input.guardrails.locks_budget(&c.name) {
+            continue;
+        }
+        let Some((why, limit)) = super::live::budget_cap(live, &input.budget, &c.name) else {
             continue;
         };
         if c.daily_budget > limit {

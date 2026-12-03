@@ -27,6 +27,7 @@ When `get_business` has `guardrails`, they are the advertiser's hard limits and 
 
 - Split no more than `room_for_the_run` across the campaigns: the enabled campaigns outside the run keep what they spend and count against `max_account_daily` (`E41`). The cap beats a raise for `lost_to_budget_pct` or `budget_use_pct`.
 - A campaign in `no_budget_increase` keeps the `daily_budget` it shows or gets less (`E42`), whatever its numbers say.
+- A campaign in `lock_budget` keeps exactly the `daily_budget` it shows (`E44`), even when its numbers ask for more or less. Split the rest of the budget among the other campaigns.
 - With `lock_final_urls`, leave `final_url` empty for an ad group that already runs, or write the URL it runs with. Another page, even one of the site, is refused (`E43`).
 
 Move budget toward campaigns that bring customers at a lower cost and away from campaigns that spend without results.

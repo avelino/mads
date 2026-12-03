@@ -130,6 +130,8 @@ struct RawGuardrails {
     #[serde(default)]
     no_budget_increase: Vec<String>,
     #[serde(default)]
+    lock_budget: Vec<String>,
+    #[serde(default)]
     lock_final_urls: bool,
     #[serde(default)]
     lock_networks: bool,
@@ -650,6 +652,9 @@ pub struct Guardrails {
     /// Campaigns that never get a daily budget above the one they run with.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub no_budget_increase: Vec<String>,
+    /// Campaigns whose daily budget never changes, up or down.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lock_budget: Vec<String>,
     /// A final URL a group ran with stays as it is.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lock_final_urls: bool,
@@ -667,6 +672,14 @@ impl Guardrails {
     pub fn blocks_increase(&self, name: &str) -> bool {
         let name = crate::google::normalize(name);
         self.no_budget_increase
+            .iter()
+            .any(|n| crate::google::normalize(n) == name)
+    }
+
+    /// True when `name` is in `lock_budget`, compared through `normalize`.
+    pub fn locks_budget(&self, name: &str) -> bool {
+        let name = crate::google::normalize(name);
+        self.lock_budget
             .iter()
             .any(|n| crate::google::normalize(n) == name)
     }
@@ -941,22 +954,29 @@ fn check_guardrails(raw: RawGuardrails, daily: Cents) -> Result<Guardrails, Inpu
             Ok(cap)
         })
         .transpose()?;
-    check_list("guardrails.no_budget_increase", &raw.no_budget_increase)?;
-    let mut seen = Vec::new();
-    for (i, name) in raw.no_budget_increase.iter().enumerate() {
-        let folded = crate::google::normalize(name);
-        if seen.contains(&folded) {
-            let key = format!("guardrails.no_budget_increase[{i}]");
-            return Err(invalid(&key, "repeats another campaign"));
-        }
-        seen.push(folded);
-    }
+    check_campaign_names("guardrails.no_budget_increase", &raw.no_budget_increase)?;
+    check_campaign_names("guardrails.lock_budget", &raw.lock_budget)?;
     Ok(Guardrails {
         max_account_daily,
         no_budget_increase: raw.no_budget_increase,
+        lock_budget: raw.lock_budget,
         lock_final_urls: raw.lock_final_urls,
         lock_networks: raw.lock_networks,
     })
+}
+
+/// A list of campaign names: none empty or too long, none repeated once folded by `normalize`.
+fn check_campaign_names(key: &str, names: &[String]) -> Result<(), InputError> {
+    check_list(key, names)?;
+    let mut seen = Vec::new();
+    for (i, name) in names.iter().enumerate() {
+        let folded = crate::google::normalize(name);
+        if seen.contains(&folded) {
+            return Err(invalid(&format!("{key}[{i}]"), "repeats another campaign"));
+        }
+        seen.push(folded);
+    }
+    Ok(())
 }
 
 fn check_google_ads(raw: RawGoogleAds) -> Result<GoogleAds, InputError> {
@@ -1354,17 +1374,35 @@ currency = "BRL"
     }
 
     #[test]
-    fn guardrails_are_optional_and_parse_all_four_keys() {
+    fn guardrails_are_optional_and_parse_all_keys() {
         assert!(parse_input_toml(MINIMAL).unwrap().guardrails.is_empty());
         let toml = format!(
-            "{MINIMAL}\n[guardrails]\nmax_account_daily = 120.5\nno_budget_increase = [\"Acme - Brand\"]\nlock_final_urls = true\nlock_networks = true\n"
+            "{MINIMAL}\n[guardrails]\nmax_account_daily = 120.5\nno_budget_increase = [\"Acme - Brand\"]\nlock_budget = [\"Acme - Search\"]\nlock_final_urls = true\nlock_networks = true\n"
         );
         let g = parse_input_toml(&toml).unwrap().guardrails;
         assert_eq!(g.max_account_daily, Some(Cents(12050)));
         assert_eq!(g.no_budget_increase, vec!["Acme - Brand"]);
+        assert_eq!(g.lock_budget, vec!["Acme - Search"]);
         assert!(g.lock_final_urls && g.lock_networks);
         assert!(g.blocks_increase("  acme -  BRAND "));
         assert!(!g.blocks_increase("Acme - Search"));
+        assert!(g.locks_budget("  acme -  SEARCH "));
+        assert!(!g.locks_budget("Acme - Brand"));
+    }
+
+    #[test]
+    fn guardrails_reject_empty_and_repeated_locked_names() {
+        let twice = format!("{MINIMAL}\n[guardrails]\nlock_budget = [\"Brand\", \" brand \"]\n");
+        assert_eq!(err_key(&twice), "guardrails.lock_budget[1]");
+        let blank = format!("{MINIMAL}\n[guardrails]\nlock_budget = [\"  \"]\n");
+        assert_eq!(err_key(&blank), "guardrails.lock_budget[0]");
+        let empty = format!("{MINIMAL}\n[guardrails]\nno_budget_increase = [\"\"]\n");
+        assert_eq!(err_key(&empty), "guardrails.no_budget_increase[0]");
+        let both = format!(
+            "{MINIMAL}\n[guardrails]\nno_budget_increase = [\"Brand\"]\nlock_budget = [\"Brand\"]\n"
+        );
+        let g = parse_input_toml(&both).unwrap().guardrails;
+        assert!(g.blocks_increase("Brand") && g.locks_budget("Brand"));
     }
 
     #[test]
@@ -1394,10 +1432,10 @@ currency = "BRL"
 
     #[test]
     fn parse_guardrails_toml_reads_only_its_table() {
-        let text =
-            "[unrelated]\nx = 1\n[guardrails]\nlock_final_urls = true\nmax_account_daily = 90\n";
+        let text = "[unrelated]\nx = 1\n[guardrails]\nlock_final_urls = true\nlock_budget = [\"Brand\"]\nmax_account_daily = 90\n";
         let g = parse_guardrails_toml(text, Cents(5000)).unwrap();
         assert!(g.lock_final_urls);
+        assert_eq!(g.lock_budget, vec!["Brand"]);
         assert_eq!(g.max_account_daily, Some(Cents(9000)));
         let low = parse_guardrails_toml("[guardrails]\nmax_account_daily = 10\n", Cents(5000));
         assert!(matches!(low, Err(InputError::Invalid { .. })));

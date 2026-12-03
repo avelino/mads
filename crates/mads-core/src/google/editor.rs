@@ -325,6 +325,40 @@ fn live_keywords<'a>(
         .collect()
 }
 
+/// The keywords report lists `k` as paused in this ad group and no enabled row for the same
+/// keyword: the account does not serve it, and an import must not turn it back on. Like
+/// `live_keywords`, a paused keyword is skipped there and gets no repeated Paused row.
+pub(crate) fn paused_in_reports(
+    live: &Live,
+    campaign: &str,
+    group: &str,
+    k: &super::Keyword,
+) -> bool {
+    if !has_keyword_report(live) {
+        return false;
+    }
+    let Some(perf) = live.performance.campaign(campaign) else {
+        return false;
+    };
+    let m = ReportedMatch::from(k.match_type);
+    let mut statuses = perf
+        .ad_groups
+        .iter()
+        .filter(|a| same_name(&a.name, group))
+        .flat_map(|a| &a.keywords)
+        .filter(|r| r.match_type == Some(m) && same_name(&r.text, &k.text))
+        .map(|r| r.live_status);
+    let (mut paused, mut served) = (false, false);
+    for status in statuses.by_ref() {
+        match status {
+            Some(LiveStatus::Paused) => paused = true,
+            None | Some(LiveStatus::Enabled) => served = true,
+            _ => {}
+        }
+    }
+    paused && !served
+}
+
 /// Live keywords of a kept ad group that the new plan does not carry with the same text and match
 /// type, once each.
 pub(crate) fn gone_keywords<'a>(
@@ -611,7 +645,14 @@ impl Ctx<'_> {
     fn search_group(&self, c: &Campaign, ag: &AdGroup, out: &mut Vec<Row>) {
         out.push(self.group_row(c, &ag.name, money(ag.default_cpc)));
         for k in &ag.keywords {
-            out.push(self.keyword(c, ag, &k.text, criterion(k.match_type, false)));
+            let mut row = self.keyword(c, ag, &k.text, criterion(k.match_type, false));
+            if self
+                .live
+                .is_some_and(|l| paused_in_reports(l, &c.name, &ag.name, k))
+            {
+                row = row.set("Status", PAUSED);
+            }
+            out.push(row);
         }
         for n in &ag.negatives {
             let already_at_campaign = c
@@ -1491,6 +1532,88 @@ mod tests {
             paused_keywords(&new, &base),
             [("merlot".to_string(), "Phrase".to_string())],
             "the baseline spelling is used, a paused or removed keyword gets no row"
+        );
+    }
+
+    /// `(keyword, criterion type, status)` of every keyword row of the Editor file, sorted.
+    fn keyword_status(new: &Account, base: &Live) -> Vec<(String, String, String)> {
+        let file = export_editor_live(&crate::testutil::input(), new, Some(base)).unwrap();
+        let get = |r: &BTreeMap<String, String>, k: &str| r.get(k).cloned().unwrap_or_default();
+        let mut out: Vec<_> = read_editor(&file.bytes)
+            .unwrap()
+            .iter()
+            .filter(|r| {
+                !get(r, "Keyword").is_empty() && !get(r, "Criterion Type").contains("Negative")
+            })
+            .map(|r| {
+                (
+                    get(r, "Keyword"),
+                    get(r, "Criterion Type"),
+                    get(r, "Status"),
+                )
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn a_keyword_paused_in_the_report_is_not_reenabled_by_the_plan() {
+        let (new, mut base) = kept_group_setup();
+        with_keyword_report(
+            &mut base,
+            "tintos",
+            vec![
+                kperf("malbec", ReportedMatch::Phrase, Some(LiveStatus::Paused)),
+                kperf("malbec", ReportedMatch::Exact, Some(LiveStatus::Enabled)),
+                kperf("merlot", ReportedMatch::Phrase, Some(LiveStatus::Enabled)),
+            ],
+        );
+        let rows = keyword_status(&new, &base);
+        let status = |kind: &str| {
+            rows.iter()
+                .filter(|(k, c, _)| k == "malbec" && c == kind)
+                .map(|(_, _, s)| s.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(status("Phrase"), ["Paused"], "{rows:?}");
+        assert_eq!(status("Exact"), ["Enabled"], "{rows:?}");
+    }
+
+    #[test]
+    fn a_keyword_paused_in_the_report_and_dropped_gets_no_pause_row() {
+        let (new, mut base) = kept_group_setup();
+        with_keyword_report(
+            &mut base,
+            "tintos",
+            vec![
+                kperf("malbec", ReportedMatch::Phrase, Some(LiveStatus::Enabled)),
+                kperf("malbec", ReportedMatch::Exact, Some(LiveStatus::Enabled)),
+                kperf("merlot", ReportedMatch::Phrase, Some(LiveStatus::Paused)),
+            ],
+        );
+        assert!(paused_keywords(&new, &base).is_empty());
+        assert!(
+            !dropped_items(&base, &new)
+                .iter()
+                .any(|d| matches!(d, Dropped::Keyword { .. }))
+        );
+    }
+
+    #[test]
+    fn an_enabled_keyword_the_plan_drops_gets_one_paused_row() {
+        let (new, mut base) = kept_group_setup();
+        with_keyword_report(
+            &mut base,
+            "tintos",
+            vec![
+                kperf("Merlot", ReportedMatch::Phrase, Some(LiveStatus::Enabled)),
+                kperf("merlot", ReportedMatch::Phrase, Some(LiveStatus::Enabled)),
+            ],
+        );
+        assert_eq!(
+            paused_keywords(&new, &base),
+            [("merlot".to_string(), "Phrase".to_string())]
         );
     }
 

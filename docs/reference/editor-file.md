@@ -124,7 +124,7 @@ Demand Gen ads also set `Final URL` and `Business name`. App ads set neither.
 | Campaign the plan keeps that the account has Enabled or Paused | `Enabled` |
 | Any other status in the account | `export.status` |
 
-A paused live campaign the plan keeps comes back `Enabled`. The plan leaves out what should stay off, so a kept campaign is one worth the money. Ad groups, keywords, ads and asset groups of the plan are `Enabled`.
+A paused live campaign the plan keeps comes back `Enabled`. The plan leaves out what should stay off, so a kept campaign is one worth the money. Ad groups, keywords, ads and asset groups of the plan are `Enabled`, except a keyword the keywords report shows as paused (same ad group, text and match type, and no enabled row for it): it is written `Paused`, so the import does not turn it back on.
 
 ## Rows added by an optimize run
 
@@ -144,7 +144,7 @@ Editor never deletes on import, so a missing row would leave the old entity serv
 
 Keyword baseline:
 
-- With a keywords report, it is the enabled keywords the report lists, of any match type, Broad included. A keyword the report shows as paused or removed gets no row.
+- With a keywords report, it is the enabled keywords the report lists, of any match type, Broad included. A keyword the report shows as paused or removed gets no Paused row, so a paused keyword is never paused twice.
 - Without one, it is the base run's keywords.
 
 A dropped ad group hides its keywords, so pausing the group is enough.

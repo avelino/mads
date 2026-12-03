@@ -909,15 +909,19 @@ pub fn parse_input_toml(text: &str) -> Result<InputFile, InputError> {
 }
 
 /// Reads only the `[guardrails]` table of a TOML file and ignores the rest. `daily` is the
-/// plan's budget: the cap cannot sit below it.
+/// plan's budget: the cap cannot sit below it. A file with no `[guardrails]` table is an error
+/// (a typo such as `[guardrail]` would otherwise wipe the limits of the base run); an empty table
+/// is valid and means no limits.
 pub fn parse_guardrails_toml(text: &str, daily: Cents) -> Result<Guardrails, InputError> {
     #[derive(Deserialize)]
     struct Only {
-        #[serde(default)]
-        guardrails: RawGuardrails,
+        guardrails: Option<RawGuardrails>,
     }
     let only: Only = toml::from_str(text).map_err(|e| InputError::Parse(e.to_string()))?;
-    check_guardrails(only.guardrails, daily)
+    let raw = only
+        .guardrails
+        .ok_or_else(|| InputError::Parse("no [guardrails] table".into()))?;
+    check_guardrails(raw, daily)
 }
 
 fn check_guardrails(raw: RawGuardrails, daily: Cents) -> Result<Guardrails, InputError> {
@@ -1395,9 +1399,29 @@ currency = "BRL"
         let g = parse_guardrails_toml(text, Cents(5000)).unwrap();
         assert!(g.lock_final_urls);
         assert_eq!(g.max_account_daily, Some(Cents(9000)));
-        assert!(parse_guardrails_toml("", Cents(5000)).unwrap().is_empty());
         let low = parse_guardrails_toml("[guardrails]\nmax_account_daily = 10\n", Cents(5000));
         assert!(matches!(low, Err(InputError::Invalid { .. })));
+    }
+
+    #[test]
+    fn parse_guardrails_toml_needs_the_table() {
+        for text in [
+            "",
+            "[unrelated]\nx = 1\n",
+            "[guardrail]\nmax_account_daily = 90\n",
+        ] {
+            let err = parse_guardrails_toml(text, Cents(5000)).unwrap_err();
+            assert!(
+                matches!(&err, InputError::Parse(m) if m == "no [guardrails] table"),
+                "{text:?} gave {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_guardrails_toml_takes_an_empty_table_as_no_limits() {
+        let g = parse_guardrails_toml("[guardrails]\n", Cents(5000)).unwrap();
+        assert!(g.is_empty());
     }
 
     #[test]

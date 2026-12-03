@@ -502,9 +502,33 @@ impl InitState {
         apps
     }
 
-    /// Carries hand-written parts of an earlier business.toml into the new one.
-    pub fn keep(&mut self, kept: KeptByHand) {
+    /// Carries hand-written parts of an earlier business.toml into the new one. A kept
+    /// `guardrails.max_account_daily` below the new `budget.daily` would make the file invalid:
+    /// that one key is dropped and the note says so. The rest of the table stays.
+    pub fn keep(&mut self, mut kept: KeptByHand) -> Option<String> {
+        let note = self.drop_cap_below_budget(&mut kept);
         self.kept = kept;
+        note
+    }
+
+    fn drop_cap_below_budget(&self, kept: &mut KeptByHand) -> Option<String> {
+        let table = kept.guardrails.as_mut()?.as_table_mut()?;
+        let cap = match table.get("max_account_daily")? {
+            toml::Value::Float(f) => *f,
+            toml::Value::Integer(i) => *i as f64,
+            _ => return None,
+        };
+        if Cents::from_f64(cap).is_some_and(|c| c >= self.daily) {
+            return None;
+        }
+        table.remove("max_account_daily");
+        if table.is_empty() {
+            kept.guardrails = None;
+        }
+        Some(format!(
+            "dropped guardrails.max_account_daily ({cap}) from the old business.toml: it is below the new budget.daily ({})",
+            self.daily.format_budget(false)
+        ))
     }
 
     pub fn require_focus(&mut self) {

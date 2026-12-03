@@ -2694,6 +2694,59 @@ async fn outside_campaigns_paused_by_the_import_leave_the_cap_total_e41() {
     assert!(!out.is_error, "{}", out.content);
 }
 
+#[tokio::test]
+async fn an_outside_campaign_with_no_budget_fails_the_cap_e41() {
+    let ws = acme_live(cap(7500)).await;
+    ws.lock().await.live.as_mut().unwrap().performance.outside[0].budget = None;
+    let before = ws.lock().await.account.clone();
+    let out = plan_tools(&ws)
+        .await
+        .call("set_account_plan", acme_plan(30.0, 20.0))
+        .await;
+    assert_eq!(error_codes(&out), ["E41"], "{}", out.content);
+    let text = out.content.to_string();
+    assert!(text.contains("Acme - Legacy"), "{text}");
+    assert!(text.contains("--pause-outside-run"), "{text}");
+    assert_eq!(
+        ws.lock().await.account,
+        before,
+        "a refused call changes nothing"
+    );
+
+    // No cap, nothing to count: the same plan is accepted.
+    let open = acme_live(Default::default()).await;
+    open.lock().await.live.as_mut().unwrap().performance.outside[0].budget = None;
+    let out = plan_tools(&open)
+        .await
+        .call("set_account_plan", acme_plan(30.0, 20.0))
+        .await;
+    assert!(!out.is_error, "{}", out.content);
+}
+
+#[tokio::test]
+async fn a_plan_campaign_named_like_an_outside_one_counts_once_e41() {
+    use crate::perf::LiveStatus;
+    let ws = acme_live(cap(7500)).await;
+    {
+        let mut guard = ws.lock().await;
+        guard.input.budget.daily = crate::money::Cents(7500);
+        let outside = &mut guard.live.as_mut().unwrap().performance.outside;
+        outside.push(acme_outside("acme - legacy", LiveStatus::Enabled, 25.0));
+    }
+    let mut plan = acme_plan(30.0, 20.0);
+    plan["campaigns"].as_array_mut().unwrap().push(json!(
+        {"name": "Acme - Legacy", "intent": "generic", "daily_budget": 25.0,
+         "bid_strategy": {"type": "manual_cpc"}, "rationale": "takes over the old campaign",
+         "ad_groups": [{"name": "legacy", "theme": "acme legacy", "entity_ids": []}]}
+    ));
+    let out = plan_tools(&ws).await.call("set_account_plan", plan).await;
+    assert!(
+        !out.is_error,
+        "75 in the plan and nothing outside: {}",
+        out.content
+    );
+}
+
 fn no_raise(names: &[&str]) -> crate::input::Guardrails {
     crate::input::Guardrails {
         no_budget_increase: names.iter().map(|n| (*n).to_string()).collect(),
@@ -2799,6 +2852,119 @@ async fn a_plan_that_changes_a_locked_final_url_is_refused_e43() {
         "without the lock the page may change: {}",
         out.content
     );
+}
+
+fn acme_rsa_args() -> Value {
+    json!({
+        "name": "plans", "default_cpc": 1.5, "cpc_rationale": "what it ran with",
+        "keywords": {"variants": ["acme plans"], "modifiers": ["pricing"], "exact_heads": true},
+        "negatives": [{"text": "jobs", "match": "phrase"}],
+        "rsa": {"headlines": ["acme plans", "acme plans online", "acme plans pricing", "Compare before you buy", "Start in minutes"],
+                "descriptions": ["See every plan and pick the right one"], "path1": "plans", "path2": ""}
+    })
+}
+
+/// The ad the Search mission builds for `plans` after the plan kept (or did not keep) its URL.
+async fn acme_built_url(guardrails: crate::input::Guardrails) -> String {
+    let ws = acme_live(guardrails).await;
+    let out = plan_tools(&ws)
+        .await
+        .call("set_account_plan", acme_plan(30.0, 20.0))
+        .await;
+    assert!(!out.is_error, "{}", out.content);
+    let t = campaign_tools(&ws, "acme-search").await;
+    t.call("get_ad_group_performance", json!({"ad_group": "plans"}))
+        .await;
+    let out = t.call("upsert_ad_group", acme_rsa_args()).await;
+    assert!(!out.is_error, "{}", out.content);
+    let guard = ws.lock().await;
+    guard.account.campaigns[0].ad_groups[0].final_url.clone()
+}
+
+#[tokio::test]
+async fn a_locked_final_url_survives_upsert_ad_group_e43() {
+    assert_eq!(
+        acme_built_url(lock_urls()).await,
+        "https://example.com/plans",
+        "the replacement ad keeps the page the group ran with"
+    );
+    assert_eq!(
+        acme_built_url(Default::default()).await,
+        "https://example.com",
+        "without the lock the plan picks the page"
+    );
+}
+
+/// Acme's live account with its Search campaign turned into a Demand Gen one whose asset group
+/// `plans` ran on `/plans`.
+async fn acme_demand_gen_live() -> SharedWorkspace {
+    use crate::google::{AssetGroup, BidStrategy, CampaignKind};
+    let ws = acme_live(lock_urls()).await;
+    {
+        let mut guard = ws.lock().await;
+        guard.input.logo = Some("/tmp/logo.png".into());
+        guard.input.business.conversion_tracking = true;
+        let ran = &mut guard.live.as_mut().unwrap().baseline.campaigns[0];
+        ran.kind = CampaignKind::DemandGen;
+        ran.bid_strategy = BidStrategy::MaximizeClicks { max_cpc: None };
+        ran.ad_groups.clear();
+        ran.asset_groups = vec![AssetGroup {
+            name: "plans".into(),
+            final_url: "https://example.com/plans".into(),
+            business_name: "Acme".into(),
+            headlines: texts("Old title", 5),
+            long_headlines: Vec::new(),
+            descriptions: vec!["Every Acme plan in one page".into()],
+            search_themes: Vec::new(),
+            images: Vec::new(),
+        }];
+    }
+    ws
+}
+
+fn demand_gen_plan() -> Value {
+    let mut plan = acme_plan(30.0, 20.0);
+    plan["campaigns"][0]["kind"] = json!("demand_gen");
+    plan["campaigns"][0]["bid_strategy"] = json!({"type": "maximize_clicks"});
+    plan
+}
+
+#[tokio::test]
+async fn a_locked_final_url_holds_for_a_demand_gen_asset_group_e43() {
+    let ws = acme_demand_gen_live().await;
+    let plan_t = MissionTools::new(ws.clone(), MissionKind::Plan, image_settings(), None)
+        .await
+        .unwrap();
+    let before = ws.lock().await.account.clone();
+    let moved = with_url(demand_gen_plan(), "https://example.com/pricing");
+    let out = plan_t.call("set_account_plan", moved).await;
+    assert_eq!(error_codes(&out), ["E43"], "{}", out.content);
+    assert_eq!(
+        ws.lock().await.account,
+        before,
+        "a refused plan changes nothing"
+    );
+
+    let out = plan_t.call("set_account_plan", demand_gen_plan()).await;
+    assert!(!out.is_error, "{}", out.content);
+    let kind = MissionKind::Campaign {
+        slug: "acme-search".into(),
+    };
+    let t = MissionTools::new(ws.clone(), kind, image_settings(), None)
+        .await
+        .unwrap();
+    t.call("get_ad_group_performance", json!({"ad_group": "plans"}))
+        .await;
+    let args = json!({"name": "plans", "business_name": "Acme",
+        "headlines": texts("New title", 5),
+        "long_headlines": [],
+        "descriptions": ["Every Acme plan in one page", "Compare plans and start today"],
+        "search_themes": []});
+    let out = t.call("upsert_asset_group", args).await;
+    assert!(!out.is_error, "{}", out.content);
+    let guard = ws.lock().await;
+    let group = &guard.account.campaigns[0].asset_groups[0];
+    assert_eq!(group.final_url, "https://example.com/plans");
 }
 
 #[tokio::test]

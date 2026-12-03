@@ -86,7 +86,8 @@ pub async fn run(args: OptimizeArgs, format: Format) -> anyhow::Result<i32> {
 }
 
 /// The `[guardrails]` table of a TOML file. A file that cannot be read or is not valid stops the
-/// command before anything is written: a limit that was not read must not be skipped.
+/// command before anything is written: a limit that was not read must not be skipped. A file with
+/// no `[guardrails]` table stops it too; an empty table means no limits.
 fn read_guardrails(file: &Path, daily: Cents) -> Result<Guardrails, CliError> {
     let fail = |message: String| CliError { code: 2, message };
     let text = std::fs::read_to_string(file)

@@ -7,7 +7,7 @@ use super::output::cents_to_f64;
 use crate::{
     google::{Campaign, Cents, Issue, normalize},
     input::{Guardrails, Input},
-    perf::Live,
+    perf::{Live, no_budget_message},
 };
 
 /// E41 and E42 of a plan on a live account.
@@ -18,13 +18,19 @@ pub(super) fn check(campaigns: &[Campaign], live: &Live, g: &Guardrails, issues:
 
 /// E41: the run plus the enabled campaigns outside it stay under `max_account_daily`. The
 /// campaigns outside keep the budget they have: the plan cannot lower them, so the whole raise
-/// is paid by the plan.
+/// is paid by the plan. An enabled campaign outside with no budget in the reports is a spend
+/// nobody can count, so it fails the check instead of counting as 0.
 fn account_cap(campaigns: &[Campaign], live: &Live, g: &Guardrails, issues: &mut Vec<Issue>) {
     let Some(cap) = g.max_account_daily else {
         return;
     };
+    let (outside, unknown) = outside_spend(campaigns, live);
+    if !unknown.is_empty() {
+        let msg = no_budget_message(&unknown.join(", "));
+        issues.push(Issue::error("E41", "campaigns", msg));
+        return;
+    }
     let run: u64 = campaigns.iter().map(|c| c.daily_budget.0).sum();
-    let outside = live.performance.outside_enabled_daily();
     let total = Cents(run + outside.0);
     if total > cap {
         let msg = format!(
@@ -37,6 +43,21 @@ fn account_cap(campaigns: &[Campaign], live: &Live, g: &Guardrails, issues: &mut
         );
         issues.push(Issue::error("E41", "campaigns", msg));
     }
+}
+
+/// What the running campaigns outside the run spend a day, and the names of the ones with no
+/// budget. A campaign the plan names again is the plan's: it counts once, there.
+fn outside_spend(campaigns: &[Campaign], live: &Live) -> (Cents, Vec<String>) {
+    let planned: Vec<String> = campaigns.iter().map(|c| normalize(&c.name)).collect();
+    let (mut sum, mut unknown) = (Cents(0), Vec::new());
+    let own = |name: &str| planned.contains(&normalize(name));
+    for o in live.performance.outside_running().filter(|o| !own(&o.name)) {
+        match o.budget {
+            Some(b) => sum = Cents(sum.0 + (b * 100.0).round() as u64),
+            None => unknown.push(o.name.clone()),
+        }
+    }
+    (sum, unknown)
 }
 
 /// What a campaign runs with now: the budget the campaigns report reads, else the one the base

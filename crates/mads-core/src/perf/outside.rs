@@ -54,6 +54,14 @@ fn is_blind(c: &CampaignPerf, share: Option<f64>) -> bool {
         && (m.clicks >= THIN_CLICKS || share.is_some_and(|s| s > OUTSIDE_COST_SHARE_PCT))
 }
 
+/// Why a capped account cannot be checked: `names` run outside the run and no report gives their
+/// budget.
+pub fn no_budget_message(names: &str) -> String {
+    format!(
+        "guardrails.max_account_daily is set and these enabled campaigns outside the run have no daily budget in the reports: {names}: export a campaigns report with the budget column, or pass --pause-outside-run to pause them"
+    )
+}
+
 impl Performance {
     /// Campaigns outside the run that spend without converting.
     pub fn outside_blind(&self) -> Vec<&OutsideCampaign> {
@@ -74,7 +82,17 @@ impl Performance {
     /// that undercounts is worse than one that asks.
     pub fn outside_enabled_daily(&self) -> Cents {
         let cents = self
-            .outside
+            .outside_running()
+            .filter_map(|o| o.budget)
+            .map(|b| (b * 100.0).round() as u64)
+            .sum();
+        Cents(cents)
+    }
+
+    /// The campaigns outside the run that still spend after the import: not paused, not removed
+    /// and not paused by `--pause-outside-run`. A campaign with no status is running.
+    pub fn outside_running(&self) -> impl Iterator<Item = &OutsideCampaign> {
+        self.outside
             .iter()
             .filter(|o| {
                 !matches!(
@@ -83,10 +101,15 @@ impl Performance {
                 )
             })
             .filter(|o| !self.is_paused_outside(&o.name))
-            .filter_map(|o| o.budget)
-            .map(|b| (b * 100.0).round() as u64)
-            .sum();
-        Cents(cents)
+    }
+
+    /// Names of the running campaigns outside the run whose reports give no daily budget: what
+    /// they spend is unknown, so a cap on the account cannot be checked.
+    pub fn outside_without_budget(&self) -> Vec<&str> {
+        self.outside_running()
+            .filter(|o| o.budget.is_none())
+            .map(|o| o.name.as_str())
+            .collect()
     }
 
     /// The campaigns outside the run that spend without converting, and what happens to them.
@@ -258,5 +281,34 @@ mod tests {
         assert_eq!(p.outside_enabled_daily(), Cents(3550 + 4000));
         p.pause_outside_run = vec!["acme - flagged".into()];
         assert_eq!(p.outside_enabled_daily(), Cents(3550));
+    }
+
+    #[test]
+    fn outside_without_budget_names_the_running_campaigns_with_no_budget() {
+        let at = |name: &str, status: Option<LiveStatus>, budget: Option<f64>| {
+            let mut c = campaign(name, LiveStatus::Enabled, 0.0, 0, 0.0);
+            c.live_status = status;
+            c.budget = budget;
+            c
+        };
+        let rows = vec![
+            at("Acme - Legacy", Some(LiveStatus::Enabled), Some(25.0)),
+            at("Acme - No budget", Some(LiveStatus::Enabled), None),
+            at("Acme - Unknown", None, None),
+            at("Acme - Paused", Some(LiveStatus::Paused), None),
+            at("Acme - Removed", Some(LiveStatus::Removed), None),
+        ];
+        let mut p = Performance {
+            outside: summarize(rows, &[]),
+            ..Default::default()
+        };
+        assert_eq!(
+            p.outside_without_budget(),
+            ["Acme - No budget", "Acme - Unknown"]
+        );
+        p.pause_outside_run = vec!["acme - no budget".into()];
+        assert_eq!(p.outside_without_budget(), ["Acme - Unknown"]);
+        let running: Vec<&str> = p.outside_running().map(|o| o.name.as_str()).collect();
+        assert_eq!(running, ["Acme - Legacy", "Acme - Unknown"]);
     }
 }

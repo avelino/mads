@@ -42,6 +42,8 @@ pub enum OptimizeError {
         cap: String,
         room: String,
     },
+    #[error("{}", crate::perf::no_budget_message(names))]
+    OutsideNoBudget { names: String },
     #[error("cannot read app events {0}: {1}")]
     AppEvents(String, String),
     #[error(transparent)]
@@ -172,6 +174,12 @@ fn check_account_cap(input: &Input, performance: &Performance) -> Result<(), Opt
     let Some(cap) = input.guardrails.max_account_daily else {
         return Ok(());
     };
+    let unknown = performance.outside_without_budget();
+    if !unknown.is_empty() {
+        return Err(OptimizeError::OutsideNoBudget {
+            names: unknown.join(", "),
+        });
+    }
     let (run, outside) = (input.budget.daily, performance.outside_enabled_daily());
     let total = Cents(run.0 + outside.0);
     if total <= cap {
@@ -807,6 +815,58 @@ mod tests {
         assert!(prepare(&base, &perf, &tmp.path().join("a"), &smaller).is_ok());
         let paused = with_cap(Some(capped(6000)), None, true);
         assert!(prepare(&base, &perf, &tmp.path().join("b"), &paused).is_ok());
+    }
+
+    /// `OUTSIDE_REPORT` with the budget of `Antiga` (or of `Antiga pausada`) left empty.
+    fn no_budget_report(paused_one: bool) -> String {
+        let row = if paused_one {
+            "Pausada,Antiga pausada,"
+        } else {
+            "Ativada,Antiga,"
+        };
+        OUTSIDE_REPORT.replace(&format!("{row}\"50,00\""), row)
+    }
+
+    #[test]
+    fn an_enabled_outside_campaign_with_no_budget_stops_a_capped_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = base_run(tmp.path(), MissionStatus::Finished);
+        let perf = reports(tmp.path(), &[("c.csv", &no_budget_report(false))]);
+        let out = tmp.path().join("new");
+        let err = prepare(
+            &base,
+            &perf,
+            &out,
+            &with_cap(Some(capped(100_000)), None, false),
+        )
+        .err()
+        .unwrap();
+        assert!(
+            matches!(err, OptimizeError::OutsideNoBudget { .. }),
+            "{err}"
+        );
+        let text = err.to_string();
+        assert!(text.contains("Antiga"), "{text}");
+        assert!(text.contains("budget column"), "{text}");
+        assert!(text.contains("--pause-outside-run"), "{text}");
+        assert!(!out.exists(), "no run directory");
+    }
+
+    #[test]
+    fn no_budget_is_fine_with_no_cap_for_a_paused_campaign_or_one_the_flag_pauses() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = base_run(tmp.path(), MissionStatus::Finished);
+        let blind = reports(tmp.path(), &[("c.csv", &no_budget_report(false))]);
+        let uncapped = with_cap(None, None, false);
+        assert!(prepare(&base, &blind, &tmp.path().join("a"), &uncapped).is_ok());
+
+        let tmp2 = tempfile::tempdir().unwrap();
+        let paused_one = reports(tmp2.path(), &[("c.csv", &no_budget_report(true))]);
+        let capped_run = with_cap(Some(capped(100_000)), None, false);
+        assert!(prepare(&base, &paused_one, &tmp.path().join("b"), &capped_run).is_ok());
+
+        let pause = with_cap(Some(capped(100_000)), None, true);
+        assert!(prepare(&base, &blind, &tmp.path().join("c"), &pause).is_ok());
     }
 
     #[test]

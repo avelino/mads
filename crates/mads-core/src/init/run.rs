@@ -361,7 +361,12 @@ fn keep_hand_written(business: &Path, draft: &mut InitState, events: &EventSink)
             detail: format!("from the old business.toml: {}", names.join(", ")),
         });
     }
-    draft.keep(kept);
+    if let Some(detail) = draft.keep(kept) {
+        events.emit(Event::Step {
+            name: "keep".into(),
+            detail,
+        });
+    }
 }
 
 /// The transcript folder with no file of an older init: a new run must not append to the last one.
@@ -687,6 +692,32 @@ mod tests {
         assert!(
             events.iter().any(|e| matches!(e, Event::Step { detail, .. } if detail.contains("add \"app_installs\""))),
             "the kept formats skip the app the site links to"
+        );
+    }
+
+    #[tokio::test]
+    async fn force_drops_a_kept_cap_below_the_new_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = OLD_TOML.replace("max_account_daily = 9999.0", "max_account_daily = 10.0");
+        std::fs::write(dir.path().join("business.toml"), old).unwrap();
+        let mut c = cfg(&dir);
+        c.force = true;
+        let (r, events) = run(c, driver(json!({"init": [good_script()]}))).await;
+        assert_eq!(r.unwrap().exit_code, 0);
+        let input = load_input(&dir.path().join("business.toml"))
+            .expect("the old cap is below budget.daily 50: the file must still load");
+        assert_eq!(input.budget.daily, Cents(5000));
+        assert_eq!(input.guardrails.max_account_daily, None);
+        assert_eq!(input.guardrails.no_budget_increase, ["Old - Brand"]);
+        assert!(input.guardrails.lock_final_urls);
+        assert_eq!(
+            input.google_ads.customer_id, "123-456-7890",
+            "not all dropped"
+        );
+        assert_eq!(input.export.status, crate::input::ExportStatus::Enabled);
+        assert!(
+            events.iter().any(|e| matches!(e, Event::Step { name, detail } if name == "keep" && detail.contains("max_account_daily") && detail.contains("below"))),
+            "{events:?}"
         );
     }
 

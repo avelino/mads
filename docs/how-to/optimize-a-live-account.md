@@ -58,6 +58,7 @@ mads optimize out/<run-id> --reports perf/2026-11-03 --provider anthropic --mode
 | `--target-cps <n>` | The most you pay for one in-app action. |
 | `--app-events <CSV>` | Your analytics counts, see step 4. |
 | `--pause-outside-run` | See step 5. |
+| `--guardrails <TOML>` | The limits of step 6. |
 
 The full list and the rules for each value are in the [CLI reference](../reference/cli.md#mads-optimize).
 
@@ -100,7 +101,30 @@ mads optimize out/<run-id> --reports perf/2026-11-03 --pause-outside-run --provi
 
 Read the finding in the terminal before you import. The rule that flags a campaign is in [How optimize decides](../explanation/how-optimize-decides.md#spend-outside-the-run).
 
-### 6. Read what the reports told mads
+### 6. Set account guardrails (optional)
+
+The plan splits the budget and picks the pages, and a prompt alone does not hold it to your limits. Guardrails do: the plan is refused when it crosses one and has to change. Put a `[guardrails]` table in `business.toml`, or in any TOML file, and pass it.
+
+```toml
+[guardrails]
+max_account_daily = 120.00
+no_budget_increase = ["Acme - Brand"]
+lock_final_urls = true
+lock_networks = true
+```
+
+```bash
+mads optimize out/<run-id> --reports perf/2026-11-03 --guardrails guardrails.toml --provider anthropic --model <model-id>
+```
+
+- `max_account_daily` caps the whole account, the enabled campaigns outside the run included. A raise that would go over it is refused (`E41`), even for a campaign that lost impression share to budget. When `budget.daily` and the campaigns outside the run already pass the cap, `optimize` exits `1` before it creates a run and says which `--daily-budget` fits, or that `--pause-outside-run` frees the money.
+- `no_budget_increase` names the campaigns that never get a higher daily budget than they run with (`E42`).
+- `lock_final_urls` means the optimizer never rewrites a final URL. New and replacement ads keep the one the group ran with, and a plan that names another page is refused (`E43`).
+- `lock_networks` keeps Search campaigns on Google search, without Search Partners or Display.
+
+The file replaces the guardrails of the base run. Without `--guardrails` the base run's stay, and they are the ones `business.toml` had when it generated that run. The keys are in the [business.toml reference](../reference/business-toml.md#guardrails).
+
+### 7. Read what the reports told mads
 
 Before any mission starts, `optimize` prints what it read to stderr. Read it. A wrong date range or a skipped file shows up here, before the tokens are spent.
 
@@ -128,7 +152,7 @@ The line `reports: 8 read (...)` is the date range. The drift lines are what cha
 
 If you see `error: no Google Ads report in <dir>`, the folder has no CSV mads knows. See [Exit codes and errors](../reference/exit-codes-and-errors.md).
 
-### 7. Optimize the ads
+### 8. Optimize the ads
 
 `optimize` rewrites ads too, not only campaigns. It needs the Assets report and, for Search, the Ads report. See [Export Google Ads reports](export-google-ads-reports.md).
 
@@ -143,7 +167,7 @@ What it does with them.
 
 The terminal prints one line per finding, for example `Vinellu - Catalogo / alamos: replace the assets rated Low: alamos`. The rules and codes (`E38`, `E39`, `E40`, `W16`) are in [Validation rules](../reference/validation-rules.md).
 
-### 8. Read the Changes section
+### 9. Read the Changes section
 
 Open `report.md` in the new run and read `Changes` before you import. It lists, per campaign, what differs from the account that ran. The other sections are in [report.md](../reference/report-md.md).
 
@@ -171,7 +195,7 @@ Two things to look for.
 - A plan that did nothing. The plan mission can finish on the account copied from the base run, with the live budgets, even when its `set_account_plan` call was refused. This happens with `E25`, when the plan drops an ad group that had impressions and the campaign rationale has no `Drop <group>: <reason>` line. The run still exits `0`. If every campaign reads `no change` or only shows budget moves, the plan was not applied. Open `transcripts/plan.jsonl` in the run directory to see the refusal, then run `optimize` again.
 - Rows you did not expect. A dropped campaign, ad group or keyword comes as a `Paused` row. A campaign the plan keeps comes enabled. What each row does is in [Google Ads Editor file](../reference/editor-file.md#rows-added-by-an-optimize-run).
 
-### 9. Import the new Editor file
+### 10. Import the new Editor file
 
 Import `google-ads/editor/account.csv` from the new run with Google Ads Editor. See [Import into Google Ads Editor](import-into-google-ads-editor.md).
 

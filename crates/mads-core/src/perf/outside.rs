@@ -1,6 +1,8 @@
 //! Campaigns of the reports that the run does not manage, and the ones among them that spend
 //! without converting.
 
+use crate::money::Cents;
+
 use super::model::{CampaignPerf, LiveStatus, Metrics, OutsideCampaign, Performance, THIN_CLICKS};
 
 /// An enabled campaign outside the run that spent more than this share of the account cost
@@ -64,6 +66,27 @@ impl Performance {
         self.pause_outside_run
             .iter()
             .any(|n| crate::google::normalize(n) == key)
+    }
+
+    /// What the campaigns outside the run still spend a day, from the budget of the latest day
+    /// the campaigns report reads. Paused and removed campaigns, and the ones
+    /// `--pause-outside-run` pauses, count nothing. A campaign with no status counts: a cap
+    /// that undercounts is worse than one that asks.
+    pub fn outside_enabled_daily(&self) -> Cents {
+        let cents = self
+            .outside
+            .iter()
+            .filter(|o| {
+                !matches!(
+                    o.live_status,
+                    Some(LiveStatus::Paused | LiveStatus::Removed)
+                )
+            })
+            .filter(|o| !self.is_paused_outside(&o.name))
+            .filter_map(|o| o.budget)
+            .map(|b| (b * 100.0).round() as u64)
+            .sum();
+        Cents(cents)
     }
 
     /// The campaigns outside the run that spend without converting, and what happens to them.
@@ -210,5 +233,30 @@ mod tests {
         assert!(p.is_paused_outside("old"));
         p.outside.clear();
         assert!(p.outside_lines().is_empty());
+    }
+
+    #[test]
+    fn outside_enabled_daily_counts_what_still_runs() {
+        let at = |name: &str, status: Option<LiveStatus>, budget: Option<f64>| {
+            let mut c = campaign(name, LiveStatus::Enabled, 0.0, 0, 0.0);
+            c.live_status = status;
+            c.budget = budget;
+            c
+        };
+        let rows = vec![
+            at("Acme - Legacy", Some(LiveStatus::Enabled), Some(25.0)),
+            at("Acme - Unknown", None, Some(10.5)),
+            at("Acme - Paused", Some(LiveStatus::Paused), Some(100.0)),
+            at("Acme - Removed", Some(LiveStatus::Removed), Some(100.0)),
+            at("Acme - No budget", Some(LiveStatus::Enabled), None),
+            at("Acme - Flagged", Some(LiveStatus::Enabled), Some(40.0)),
+        ];
+        let mut p = Performance {
+            outside: summarize(rows, &[]),
+            ..Default::default()
+        };
+        assert_eq!(p.outside_enabled_daily(), Cents(3550 + 4000));
+        p.pause_outside_run = vec!["acme - flagged".into()];
+        assert_eq!(p.outside_enabled_daily(), Cents(3550));
     }
 }

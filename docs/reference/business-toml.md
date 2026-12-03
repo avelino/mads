@@ -20,6 +20,7 @@ Unknown keys are rejected in every table. A bad file exits with code `2` and the
 | `[budget]` | yes | no |
 | `[export]` | no | no |
 | `[google_ads]` | no | no |
+| `[guardrails]` | no | no |
 | `[catalog]` | no | no |
 | `[research]` | no | no |
 | `[brand]` | no | no |
@@ -93,6 +94,27 @@ The whole table is optional. The automation package reads it. See [Automation pa
 | `devices` | string | empty | 1 to 80 characters when set. Written as given, for example `Mobile;Desktop;Tablet`. |
 | `labels` | string array | `[]` | Each entry 1 to 80 characters, trimmed, with no `;`. Joined with `;` into the Label column. |
 | `app_id` | string | empty | A Google Play package such as `com.example.app`, or a numeric App Store id. Without it the package has no `Structure/S8. App Extension.xlsx`. |
+
+## [guardrails]
+
+The whole table is optional. These are limits that `mads optimize` enforces in validation: a plan that crosses one is refused and has to change. `mads generate` and `mads init` do not use them. See [Validation rules](validation-rules.md) for `E41`, `E42` and `E43`.
+
+| Key | Type | Default | Rule and effect |
+|---|---|---|---|
+| `max_account_daily` | number | none | Money key, and at least `budget.daily`. The most the whole account may spend a day: the plan plus the enabled campaigns outside the run, at the budget the campaigns report shows. A campaign with no status in the report counts. Over it, `E41`. `mads optimize` also stops before it creates a run when `budget.daily` alone leaves no room. |
+| `no_budget_increase` | string array | `[]` | Campaign names. Each entry 1 to 80 characters, and two entries that match after `normalize` are an error. A listed campaign gets no more daily budget than it runs with: the live budget when the campaigns report has one, otherwise the one the base run exported. A name that no campaign has protects nothing. Over it, `E42`. |
+| `lock_final_urls` | bool | `false` | The optimizer never rewrites a final URL. A group that ran keeps the URL it ran with, in new ads and in replacement ads, and a plan that writes another page, even another page of the site, gets `E43`. Groups that never ran are free. |
+| `lock_networks` | bool | `false` | Search campaigns stay on Google search, without Search Partners or Display. The export writes `Google search` for every Search campaign whatever the account reports, so this key states the rule and the plan has no network field to check. |
+
+The table is read from the base run. A `[guardrails]` added to `business.toml` after `mads generate` is not seen by `mads optimize <run>`: pass the file with `--guardrails`, which replaces the table of the base run.
+
+```toml
+[guardrails]
+max_account_daily = 120.00
+no_budget_increase = ["Acme - Brand"]
+lock_final_urls = true
+lock_networks = true
+```
 
 ## [catalog]
 
@@ -275,7 +297,7 @@ URLs compare after normalization. The scheme and host are lowercased, the defaul
 | Kept | Where |
 |---|---|
 | `max_cpc`, `target_cpa`, `target_cpi`, `target_cpa_in_app` | `[budget]` |
-| The whole table | `[export]`, `[campaigns]`, `[google_ads]` |
+| The whole table | `[export]`, `[campaigns]`, `[google_ads]`, `[guardrails]` |
 | Apps | `[app]` or `[[app]]` |
 
 ## Complete example
@@ -353,6 +375,9 @@ budget.max_cpc: must be greater than 0 with at most 2 decimals
 google_ads.customer_id: use 10 digits or 123-456-7890
 google_ads.customer_id: 000-000-0000 is a placeholder: leave customer_id empty or set the real account id
 google_ads.app_id: Google Play takes a package name such as com.example.app, the App Store a numeric id
+guardrails.max_account_daily: must be greater than 0 with at most 2 decimals
+guardrails.max_account_daily: must be at least budget.daily (50)
+guardrails.no_budget_increase[1]: repeats another campaign
 app.store: one app per store: a second app of the same store cannot have its own campaign
 app.id: Google Play takes a package name such as com.example.app, the App Store a numeric id
 ```

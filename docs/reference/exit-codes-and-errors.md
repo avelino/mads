@@ -101,6 +101,8 @@ An invalid `--app` value is exit `2` and prints the `app.*` message from [busine
 | `cannot read reports folder <dir>: <reason>` | `optimize` |
 | `no Google Ads report in <dir>: export search terms, keywords or campaigns as CSV (<details>)` | `optimize`. The details list each CSV with the reason it was skipped, or `no .csv file`. |
 | `cannot read app events <file>: <reason>` | `optimize --app-events` |
+| `the account would spend <total> a day (...) and guardrails.max_account_daily is <cap>: pass --daily-budget <room> or less, or --pause-outside-run ...` | `optimize`, exit `1`. |
+| `--guardrails <file>: <key>: <message>` and `cannot read --guardrails <file>: <reason>` | `optimize --guardrails`, exit `2`. |
 
 No run directory is created for any of the `optimize` errors. The report types mads recognizes and the reasons for skipping a file are in [Google Ads reports](google-ads-reports.md).
 

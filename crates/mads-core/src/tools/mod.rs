@@ -1,4 +1,5 @@
 mod campaign;
+mod guardrails;
 mod image_campaign;
 mod live;
 mod output;

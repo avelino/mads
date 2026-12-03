@@ -33,6 +33,7 @@ fn reference_input() -> Input {
         strategy: None,
         apps: Vec::new(),
         google_ads: Default::default(),
+        guardrails: Default::default(),
         catalog: vec![],
     }
 }

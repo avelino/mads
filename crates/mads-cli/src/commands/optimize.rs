@@ -1,6 +1,8 @@
+use std::path::Path;
+
 use mads_core::{
     google::Cents,
-    input::apps_from_specs,
+    input::{Guardrails, apps_from_specs, parse_guardrails_toml},
     optimize::{Overrides, prepare},
     perf::{DRIFT_SOURCE, Performance},
     run::saved_layout,
@@ -38,6 +40,11 @@ pub async fn run(args: OptimizeArgs, format: Format) -> anyhow::Result<i32> {
             code: 2,
             message: e.to_string(),
         })?;
+    let guardrails = args
+        .guardrails
+        .as_deref()
+        .map(|file| read_guardrails(file, daily.unwrap_or(base.input.budget.daily)))
+        .transpose()?;
     let drivers = drivers_for(&args.run, &base.input).await?;
     let prepared = prepare(
         &args.run_dir,
@@ -52,6 +59,7 @@ pub async fn run(args: OptimizeArgs, format: Format) -> anyhow::Result<i32> {
             target_cpa_in_app,
             app_events: args.app_events,
             pause_outside_run: args.pause_outside_run,
+            guardrails,
         },
     )
     .map_err(|e| CliError {
@@ -75,6 +83,16 @@ pub async fn run(args: OptimizeArgs, format: Format) -> anyhow::Result<i32> {
         format,
     )
     .await
+}
+
+/// The `[guardrails]` table of a TOML file. A file that cannot be read or is not valid stops the
+/// command before anything is written: a limit that was not read must not be skipped.
+fn read_guardrails(file: &Path, daily: Cents) -> Result<Guardrails, CliError> {
+    let fail = |message: String| CliError { code: 2, message };
+    let text = std::fs::read_to_string(file)
+        .map_err(|e| fail(format!("cannot read --guardrails {}: {e}", file.display())))?;
+    parse_guardrails_toml(&text, daily)
+        .map_err(|e| fail(format!("--guardrails {}: {e}", file.display())))
 }
 
 /// One line per thing the reports told, before the missions start.

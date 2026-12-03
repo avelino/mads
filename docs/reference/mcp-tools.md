@@ -121,6 +121,8 @@ The `reason` of `image_campaigns` and `app_campaigns` is one of these.
 | `demand_gen` | `maximize_clicks`, `maximize_conversions` | none |
 | `app_installs` | `maximize_conversions` | `[app]` in `business.toml` |
 
+In a `mads optimize` run with `[guardrails]`, `get_business` has a `guardrails` key: `max_account_daily`, `outside_daily` (what the enabled campaigns outside the run spend), `room_for_the_run` (the cap minus `outside_daily`), `no_budget_increase` (each name with the `daily_budget` it runs with), `lock_final_urls`, `lock_networks` and a `rule` line. Keys the table does not set are left out.
+
 In a `mads optimize` run, `live_account.campaigns` lists each campaign as it ran with `name`, `kind`, `intent`, `daily_budget`, `bid_strategy` and `ad_groups` (names). `performance` has these keys.
 
 | Key | Content |
@@ -219,7 +221,7 @@ Result.
 {"campaigns": [{"name": "Vinellu - Marca", "slug": "vinellu-marca", "ad_groups": 1}]}
 ```
 
-Codes: `E01`, `E06`, `E07`, `E10`, `E12`, `E13`, `E17`, `E18`, `E21`, `E22`, `E24`, `E25`, `E27`, `E30`, `E31`, `E33`, `UNSUPPORTED`, `NO_IMAGE_REASON`, `NO_APP_REASON`. Warning `W14`. `E25`, `E27` and `E31` apply only in `mads optimize`. With a strategy, `E33` becomes `W14` in `mads optimize`, and the plan is stored.
+Codes: `E01`, `E06`, `E07`, `E10`, `E12`, `E13`, `E17`, `E18`, `E21`, `E22`, `E24`, `E25`, `E27`, `E30`, `E31`, `E33`, `E41`, `E42`, `E43`, `UNSUPPORTED`, `NO_IMAGE_REASON`, `NO_APP_REASON`. Warning `W14`. `E25`, `E27`, `E31`, `E41`, `E42` and `E43` apply only in `mads optimize`, and `E41` to `E43` only when `[guardrails]` sets them. With a strategy, `E33` becomes `W14` in `mads optimize`, and the plan is stored.
 
 ### finish
 

@@ -144,10 +144,11 @@ pub struct KeptByHand {
     campaigns: Option<toml::Value>,
     apps: Vec<crate::input::App>,
     google_ads: Option<toml::Value>,
+    guardrails: Option<toml::Value>,
 }
 
 impl KeptByHand {
-    /// Reads `[export]`, `[campaigns]`, `[google_ads]` and `budget.max_cpc`, `target_cpa`, `target_cpi`, `target_cpa_in_app` from an earlier file. Unparsable text keeps nothing.
+    /// Reads `[export]`, `[campaigns]`, `[google_ads]`, `[guardrails]` and `budget.max_cpc`, `target_cpa`, `target_cpi`, `target_cpa_in_app` from an earlier file. Unparsable text keeps nothing.
     pub fn from_toml(text: &str) -> Self {
         let Ok(old) = text.parse::<toml::Table>() else {
             return Self::default();
@@ -164,6 +165,7 @@ impl KeptByHand {
             campaigns: old.get("campaigns").cloned(),
             apps: old.get("app").map(kept_apps).unwrap_or_default(),
             google_ads: old.get("google_ads").cloned(),
+            guardrails: old.get("guardrails").cloned(),
         }
     }
 
@@ -178,6 +180,7 @@ impl KeptByHand {
             ("[campaigns]", self.campaigns.is_some()),
             ("[app]", !self.apps.is_empty()),
             ("[google_ads]", self.google_ads.is_some()),
+            ("[guardrails]", self.guardrails.is_some()),
         ]
         .into_iter()
         .filter_map(|(n, kept)| kept.then_some(n))
@@ -244,6 +247,8 @@ struct OutFile<'a> {
     campaigns: Option<&'a toml::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     google_ads: Option<&'a toml::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    guardrails: Option<&'a toml::Value>,
 }
 
 /// The files `init` writes. `csv` and `research` are absent when there is nothing to put in them.
@@ -713,6 +718,7 @@ impl InitState {
             export: kept.export.as_ref().filter(|_| complete),
             campaigns: kept.campaigns.as_ref().filter(|_| complete),
             google_ads: kept.google_ads.as_ref().filter(|_| complete),
+            guardrails: kept.guardrails.as_ref().filter(|_| complete),
         };
         toml::to_string(&file).map_err(|e| e.to_string())
     }

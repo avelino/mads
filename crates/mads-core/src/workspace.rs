@@ -86,6 +86,7 @@ mod tests {
             strategy: None,
             apps: Vec::new(),
             google_ads: Default::default(),
+            guardrails: Default::default(),
             business: Business {
                 name: "Acme".into(),
                 url: "https://acme.com".into(),

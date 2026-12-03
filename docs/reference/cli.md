@@ -152,6 +152,7 @@ Starts a new run from a finished one and runs every mission again. The base run 
 | `--target-cps <TARGET_CPS>` | the base run's, else none | The most you pay for one in-app action, such as a sign-up. With `--app-events`, App campaigns are judged by it in place of `--target-cpi`. Same validation as `--target-cpa`. |
 | `--app-events <CSV>` | none | CSV from your product analytics with the columns `date`, `store` (`google_play` or `app_store`), `installs` and `in_app_actions`. |
 | `--pause-outside-run` | off | Writes a `Paused` row for each enabled campaign outside the run that has no conversion while the account converts, and has 100 clicks or more or over 10 percent of the account cost. A removed campaign is never touched. Without it, campaigns outside the run are left as they are. |
+| `--guardrails <TOML>` | the base run's | A TOML file with a `[guardrails]` table, `business.toml` included. It replaces the guardrails of the base run. See [business.toml](business-toml.md#guardrails). A file that cannot be read, or whose table is not valid, exits `2`. |
 
 It also takes the [run flags](#mads-generate) and the [agent flags](#agent-flags). It has no `[BUSINESS]` and no `--resume`.
 
@@ -163,6 +164,7 @@ It also takes the [run flags](#mads-generate) and the [agent flags](#agent-flags
 - the run has unfinished missions
 - the reports folder holds no report mads knows
 - the `--app-events` file cannot be read
+- the plan budget plus the enabled campaigns outside the run is over `guardrails.max_account_daily` (`--pause-outside-run` and `--daily-budget` count)
 
 The base run is read before the flags are checked, so a bad `--daily-budget` or `--target-*` with an unreadable base run exits `1`, not `2`. After the run directory exists, `optimize` prints a summary of the reports to stderr, just before the missions start.
 

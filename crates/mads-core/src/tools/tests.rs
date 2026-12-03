@@ -2519,3 +2519,329 @@ async fn an_app_asset_group_gets_back_a_best_text_it_dropped_w16() {
     assert!(issues.iter().any(|i| i.code == "W16"), "{issues:?}");
     assert!(g.headlines.iter().any(|h| h == "Titulo numero 1"));
 }
+
+// ---- optimize: account guardrails (E41, E42, E43) ----
+
+fn acme_ran(name: &str, budget: u64, group: &str, url: &str) -> crate::google::Campaign {
+    use crate::google::{AdGroup, BidStrategy, Campaign, CampaignKind, Intent, PlannedAdGroup};
+    use crate::money::Cents;
+    Campaign {
+        name: name.into(),
+        slug: crate::input::slugify(name),
+        kind: CampaignKind::Search,
+        app_store: None,
+        intent: Intent::Generic,
+        daily_budget: Cents(budget),
+        bid_strategy: BidStrategy::ManualCpc,
+        rationale: "ran".into(),
+        planned_ad_groups: vec![PlannedAdGroup {
+            name: group.into(),
+            theme: group.into(),
+            entity_ids: Vec::new(),
+            final_url: url.into(),
+        }],
+        ad_groups: vec![AdGroup {
+            name: group.into(),
+            main_keyword: String::new(),
+            default_cpc: Cents(100),
+            cpc_rationale: "ran".into(),
+            final_url: url.into(),
+            keywords: Vec::new(),
+            negatives: Vec::new(),
+            rsa: Default::default(),
+        }],
+        asset_groups: Vec::new(),
+        negatives: Vec::new(),
+        assets: None,
+    }
+}
+
+fn acme_outside(
+    name: &str,
+    status: crate::perf::LiveStatus,
+    budget: f64,
+) -> crate::perf::OutsideCampaign {
+    crate::perf::OutsideCampaign {
+        name: name.into(),
+        live_status: Some(status),
+        budget: Some(budget),
+        metrics: Default::default(),
+        cost_share_pct: None,
+        spends_blind: false,
+    }
+}
+
+/// A live account of Acme: 30 on Search and 20 on Brand in the run, 25 on an enabled campaign
+/// outside it, and a paused one that spends nothing.
+async fn acme_live(guardrails: crate::input::Guardrails) -> SharedWorkspace {
+    use crate::perf::{CampaignPerf, Live, LiveStatus, Performance};
+    let mut input = testutil::input();
+    input.business.name = "Acme".into();
+    input.business.url = "https://example.com".into();
+    input.business.brand_terms = vec!["acme".into()];
+    input.business.pages = ["plans", "pricing"]
+        .iter()
+        .map(|p| crate::input::Page {
+            name: (*p).into(),
+            url: format!("https://example.com/{p}"),
+        })
+        .collect();
+    input.catalog.clear();
+    input.guardrails = guardrails;
+    let mut ws = Workspace::new(input);
+    let baseline = crate::google::Account {
+        brand_kit: None,
+        campaigns: vec![
+            acme_ran("Acme - Search", 3000, "plans", "https://example.com/plans"),
+            acme_ran("Acme - Brand", 2000, "brand", "https://example.com"),
+        ],
+    };
+    let perf = |name: &str, budget: f64| CampaignPerf {
+        name: name.into(),
+        live_status: Some(LiveStatus::Enabled),
+        budget: Some(budget),
+        ..Default::default()
+    };
+    let performance = Performance {
+        campaigns: vec![perf("Acme - Search", 30.0), perf("Acme - Brand", 20.0)],
+        outside: vec![
+            acme_outside("Acme - Legacy", LiveStatus::Enabled, 25.0),
+            acme_outside("Acme - Old", LiveStatus::Paused, 100.0),
+        ],
+        ..Default::default()
+    };
+    ws.live = Some(Live {
+        baseline,
+        performance,
+    });
+    Arc::new(Mutex::new(ws))
+}
+
+fn acme_plan(search: f64, brand: f64) -> Value {
+    json!({"campaigns": [
+        {"name": "Acme - Search", "intent": "generic", "daily_budget": search,
+         "bid_strategy": {"type": "manual_cpc"}, "rationale": "keeps what ran",
+         "ad_groups": [{"name": "plans", "theme": "acme plans", "entity_ids": []}]},
+        {"name": "Acme - Brand", "intent": "brand", "daily_budget": brand,
+         "bid_strategy": {"type": "manual_cpc"}, "rationale": "protects the brand",
+         "ad_groups": [{"name": "brand", "theme": "acme", "entity_ids": []}]}
+    ]})
+}
+
+fn cap(cents: u64) -> crate::input::Guardrails {
+    crate::input::Guardrails {
+        max_account_daily: Some(crate::money::Cents(cents)),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn the_account_cap_counts_enabled_campaigns_outside_the_run_e41() {
+    // 50 in the run and 25 outside: the paused 100 spends nothing.
+    let ws = acme_live(cap(7500)).await;
+    let out = plan_tools(&ws)
+        .await
+        .call("set_account_plan", acme_plan(30.0, 20.0))
+        .await;
+    assert!(!out.is_error, "at the cap is accepted: {}", out.content);
+
+    let ws = acme_live(cap(7499)).await;
+    let before = ws.lock().await.account.clone();
+    let out = plan_tools(&ws)
+        .await
+        .call("set_account_plan", acme_plan(30.0, 20.0))
+        .await;
+    assert_eq!(error_codes(&out), ["E41"], "{}", out.content);
+    assert!(out.content.to_string().contains("74.99"), "{}", out.content);
+    assert_eq!(
+        ws.lock().await.account,
+        before,
+        "a refused call changes nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_raise_that_breaks_the_cap_is_refused_even_when_the_campaign_lost_to_budget_e41() {
+    let ws = acme_live(cap(7500)).await;
+    {
+        let mut guard = ws.lock().await;
+        let live = guard.live.as_mut().unwrap();
+        live.performance.campaigns[0].lost_to_budget_pct = Some(40.0);
+    }
+    // Search 30 to 36 (20 percent) and the run to 56: the account would spend 81.
+    ws.lock().await.input.budget.daily = crate::money::Cents(5600);
+    let out = plan_tools(&ws)
+        .await
+        .call("set_account_plan", acme_plan(36.0, 20.0))
+        .await;
+    assert_eq!(error_codes(&out), ["E41"], "{}", out.content);
+}
+
+#[tokio::test]
+async fn outside_campaigns_paused_by_the_import_leave_the_cap_total_e41() {
+    let ws = acme_live(cap(5000)).await;
+    ws.lock()
+        .await
+        .live
+        .as_mut()
+        .unwrap()
+        .performance
+        .pause_outside_run = vec!["acme - legacy".into()];
+    let out = plan_tools(&ws)
+        .await
+        .call("set_account_plan", acme_plan(30.0, 20.0))
+        .await;
+    assert!(!out.is_error, "{}", out.content);
+}
+
+fn no_raise(names: &[&str]) -> crate::input::Guardrails {
+    crate::input::Guardrails {
+        no_budget_increase: names.iter().map(|n| (*n).to_string()).collect(),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn a_listed_campaign_gets_no_budget_raise_e42() {
+    let ws = acme_live(no_raise(&["ACME - brand"])).await;
+    let t = plan_tools(&ws).await;
+    let before = ws.lock().await.account.clone();
+    let out = t.call("set_account_plan", acme_plan(25.0, 25.0)).await;
+    assert_eq!(error_codes(&out), ["E42"], "{}", out.content);
+    assert!(out.content.to_string().contains("20"), "{}", out.content);
+    assert_eq!(ws.lock().await.account, before);
+
+    for (search, brand) in [(30.0, 20.0), (35.0, 15.0)] {
+        let out = t.call("set_account_plan", acme_plan(search, brand)).await;
+        assert!(!out.is_error, "flat or lower: {}", out.content);
+    }
+}
+
+#[tokio::test]
+async fn the_live_budget_is_what_a_listed_campaign_runs_with_e42() {
+    let ws = acme_live(no_raise(&["Acme - Brand"])).await;
+    // Someone cut it to 18 in Google Ads after the base run exported 20.
+    ws.lock().await.live.as_mut().unwrap().performance.campaigns[1].budget = Some(18.0);
+    let t = plan_tools(&ws).await;
+    let out = t.call("set_account_plan", acme_plan(32.0, 18.0)).await;
+    assert!(!out.is_error, "{}", out.content);
+    let out = t.call("set_account_plan", acme_plan(30.0, 20.0)).await;
+    assert_eq!(error_codes(&out), ["E42"], "{}", out.content);
+}
+
+fn lock_urls() -> crate::input::Guardrails {
+    crate::input::Guardrails {
+        lock_final_urls: true,
+        ..Default::default()
+    }
+}
+
+fn with_url(mut plan: Value, url: &str) -> Value {
+    plan["campaigns"][0]["ad_groups"][0]["final_url"] = json!(url);
+    plan
+}
+
+async fn first_group_url(ws: &SharedWorkspace) -> String {
+    let guard = ws.lock().await;
+    guard.account.campaigns[0].planned_ad_groups[0]
+        .final_url
+        .clone()
+}
+
+#[tokio::test]
+async fn a_locked_final_url_stays_as_the_group_ran_with_it_e43() {
+    let ws = acme_live(lock_urls()).await;
+    let t = plan_tools(&ws).await;
+    let out = t.call("set_account_plan", acme_plan(30.0, 20.0)).await;
+    assert!(!out.is_error, "{}", out.content);
+    assert_eq!(first_group_url(&ws).await, "https://example.com/plans");
+
+    let same = with_url(acme_plan(30.0, 20.0), "https://example.com/plans/");
+    let out = t.call("set_account_plan", same).await;
+    assert!(!out.is_error, "the same page: {}", out.content);
+    assert_eq!(
+        first_group_url(&ws).await,
+        "https://example.com/plans",
+        "the text it ran with, not the spelling the plan wrote"
+    );
+}
+
+#[tokio::test]
+async fn a_plan_that_changes_a_locked_final_url_is_refused_e43() {
+    let ws = acme_live(lock_urls()).await;
+    let t = plan_tools(&ws).await;
+    t.call("set_account_plan", acme_plan(30.0, 20.0)).await;
+    let before = ws.lock().await.account.clone();
+    // Another page of the same site, allowed everywhere else.
+    let moved = with_url(acme_plan(30.0, 20.0), "https://example.com/pricing");
+    let out = t.call("set_account_plan", moved.clone()).await;
+    assert_eq!(error_codes(&out), ["E43"], "{}", out.content);
+    assert!(
+        out.content
+            .to_string()
+            .contains("https://example.com/plans"),
+        "{}",
+        out.content
+    );
+    assert_eq!(
+        ws.lock().await.account,
+        before,
+        "a refused call changes nothing"
+    );
+
+    let open = acme_live(Default::default()).await;
+    let out = plan_tools(&open)
+        .await
+        .call("set_account_plan", moved)
+        .await;
+    assert!(
+        !out.is_error,
+        "without the lock the page may change: {}",
+        out.content
+    );
+}
+
+#[tokio::test]
+async fn a_group_that_never_ran_is_free_to_pick_its_page_with_the_lock_on() {
+    let ws = acme_live(lock_urls()).await;
+    let mut plan = acme_plan(30.0, 20.0);
+    plan["campaigns"][0]["ad_groups"][0]["name"] = json!("pricing");
+    let out = plan_tools(&ws)
+        .await
+        .call(
+            "set_account_plan",
+            with_url(plan, "https://example.com/pricing"),
+        )
+        .await;
+    assert!(!out.is_error, "{}", out.content);
+}
+
+#[tokio::test]
+async fn get_business_gives_the_room_the_guardrails_leave_the_run() {
+    let ws = acme_live(crate::input::Guardrails {
+        max_account_daily: Some(crate::money::Cents(7500)),
+        no_budget_increase: vec!["Acme - Brand".into()],
+        lock_final_urls: true,
+        ..Default::default()
+    })
+    .await;
+    let out = plan_tools(&ws).await.call("get_business", json!({})).await;
+    let g = &out.content["result"]["guardrails"];
+    assert_eq!(g["max_account_daily"], 75.0, "{g}");
+    assert_eq!(
+        g["outside_daily"], 25.0,
+        "the paused campaign spends nothing"
+    );
+    assert_eq!(g["room_for_the_run"], 50.0);
+    assert_eq!(g["no_budget_increase"][0]["name"], "Acme - Brand");
+    assert_eq!(g["no_budget_increase"][0]["daily_budget"], 20.0);
+    assert_eq!(g["lock_final_urls"], true);
+    assert!(g["rule"].as_str().unwrap().contains("E41"), "{g}");
+
+    let plain = acme_live(Default::default()).await;
+    let out = plan_tools(&plain)
+        .await
+        .call("get_business", json!({}))
+        .await;
+    assert!(out.content["result"].get("guardrails").is_none());
+}

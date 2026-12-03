@@ -21,6 +21,7 @@ pub fn input() -> Input {
         strategy: None,
         apps: Vec::new(),
         google_ads: Default::default(),
+        guardrails: Default::default(),
         business: Business {
             name: "Vinellu".into(),
             url: "https://vinellu.com".into(),

@@ -74,6 +74,7 @@ fn input(google_ads: GoogleAds) -> Input {
         strategy: None,
         apps: Vec::new(),
         google_ads,
+        guardrails: Default::default(),
     }
 }
 

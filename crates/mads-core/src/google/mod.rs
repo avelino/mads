@@ -8,6 +8,11 @@ mod rsa;
 mod rules;
 mod text;
 
+/// What the Networks column says for a Search campaign: Google search alone, no Search Partners
+/// and no Display. Every Search export writes it, whatever the live account reports, so
+/// `guardrails.lock_networks` holds by construction.
+pub const SEARCH_NETWORKS: &str = "Google search";
+
 pub use automation::{
     AutomationExport, ExportLayout, automation_warnings, export_automation, folder_name,
     image_campaign_gaps,

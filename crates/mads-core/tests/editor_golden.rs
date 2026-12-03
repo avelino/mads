@@ -44,6 +44,7 @@ fn input() -> Input {
         strategy: None,
         apps: vec![App::installs(AppStore::GooglePlay, "com.vinellu.app")],
         google_ads: Default::default(),
+        guardrails: Default::default(),
     }
 }
 

@@ -450,7 +450,7 @@ The rest of that paragraph, cut here, says that campaigns the plan keeps arrive 
 
 After the import, do these by hand.
 
-- A new responsive search ad comes in enabled next to the old one and both serve for 28 days. The file pauses the old one only when it ran texts Google rates Low, or when the group already serves two or more ads. Check in the preview which of the two cases you have.
+- A new responsive search ad comes in enabled next to the old one and both serve for 28 days. The file pauses an ad only for a finding: the old one when it ran texts Google rates Low or trails the best ad of its group, and any other live ad that trails it. A group that already serves three ads and has no finding gets no new ad, and the report says so. Check in the preview which case you have.
 - A negative keyword the new run dropped stays in Google Ads. Remove it yourself.
 - A bid strategy you changed in Google Ads stays as it is. The import leaves it empty, so the ad group CPCs only count under Manual CPC.
 

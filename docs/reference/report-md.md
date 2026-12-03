@@ -102,8 +102,9 @@ Compares the new account with the account that ran. One block per campaign.
 | `<group>: headlines kept <n>, removed <texts>, new <texts>` | The ad texts that changed. The same for `descriptions`, and for the long headlines of an asset group. |
 | `<group>: headline pins <text> at <n>` | The pins changed. `pins removed` when the new ad has none. The same for `description pins`. |
 | `<group>: the new ad runs next to the old one for <n> days, both enabled. When the test should end, ...` | A Search group got a new ad and the old one ran no text rated Low. The file has no row for the old ad. The line tells you to pause the weaker ad by hand. |
+| `<group>: the new ad is left out of the files because the group already serves 3 ads and nothing has a finding, ...` | A Search ad was rewritten in a group that serves three ads, and no ad has a finding. The files carry no new ad and no `Paused` row for the group. |
 | `<group>: the live ad <headline> is paused by the import, ...` | The Ads report shows a live ad that is not the one this run exported, and the file carries a `Paused` row for it. |
-| `<group>: the old ad is paused by the import` | The group got a new ad and the file carries a `Paused` row for the old one: a Search ad that ran texts rated Low, or an App or Demand Gen ad. |
+| `<group>: the old ad is paused by the import` | The group got a new ad and the file carries a `Paused` row for the old one: a Search ad that ran texts rated Low or trails the best ad of its group, or an App or Demand Gen ad. |
 | `**<name>** is paused in Google Ads and comes enabled` | The live campaign was paused and the import enables it. |
 | `**<name>**: dropped, paused by the Editor import.` | The plan no longer has it. |
 | `**<name>**: outside this run, paused by the import (--pause-outside-run).` | Written only with that flag. |

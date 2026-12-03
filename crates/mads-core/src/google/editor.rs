@@ -14,7 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     Account, AdGroup, AssetGroup, BrandKit, Campaign, CampaignKind, CsvFile, MAX_DESCRIPTIONS,
-    MAX_HEADLINES, MatchType, MergedRsa, Rsa, SEARCH_NETWORKS, merge_rsa, normalize,
+    MAX_ENABLED_RSA, MAX_HEADLINES, MatchType, MergedRsa, Rsa, SEARCH_NETWORKS, merge_rsa,
+    normalize,
 };
 use crate::{
     input::{App, AppGoal, Input},
@@ -146,6 +147,8 @@ struct Ctx<'a> {
     kit: Option<&'a BrandKit>,
     status: &'static str,
     live: Option<&'a Live>,
+    /// Groups, as normalized (campaign, ad group), whose rewritten ad is left out of the file.
+    held: Vec<(String, String)>,
 }
 
 /// The reports show the campaign in the account and not removed. A campaign of the baseline that
@@ -210,10 +213,16 @@ pub(crate) enum Dropped<'a> {
         campaign: &'a Campaign,
         group: &'a AdGroup,
     },
+    /// The responsive search ad of a kept ad group that the new plan replaced, with no finding
+    /// on any ad of the group, in a group that would hold more than `MAX_ENABLED_RSA` enabled
+    /// ads with the new one. The new ad is left out of the files and nothing is paused.
+    AdHeld {
+        campaign: &'a Campaign,
+        group: &'a AdGroup,
+    },
     /// An ad the report shows serving in a kept Search ad group that is not the ad the baseline
-    /// exported, and that the import pauses: the group already serves two or more ads and the
-    /// new one comes in alone (so a group never holds a fourth enabled ad), or this ad trails
-    /// the best one. Its content comes from the report, and so does its final URL.
+    /// exported, and that the import pauses because it trails the best one. Its content comes
+    /// from the report, and so does its final URL.
     LiveAd {
         campaign: &'a Campaign,
         group: &'a AdGroup,
@@ -224,6 +233,42 @@ pub(crate) enum Dropped<'a> {
         campaign: &'a Campaign,
         group: &'a AssetGroup,
     },
+}
+
+/// The groups whose rewritten ad the files leave out (`Dropped::AdHeld`), as normalized
+/// (campaign, ad group) names.
+pub(crate) fn held_rsa(live: &Live, new: &Account) -> Vec<(String, String)> {
+    dropped_items(live, new)
+        .into_iter()
+        .filter_map(|d| match d {
+            Dropped::AdHeld { campaign, group } => {
+                Some((normalize(&campaign.name), normalize(&group.name)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Puts the ad the baseline exported back into every held group. `workspace.json` keeps the
+/// rewrite that no file carried, and a later plan that leaves the group alone would export it as
+/// a fourth enabled ad.
+pub(crate) fn restore_held_ads(live: &Live, account: &mut Account) {
+    let held = held_rsa(live, account);
+    for c in &mut account.campaigns {
+        let Some(base) = baseline_campaign(live, &c.name) else {
+            continue;
+        };
+        for g in &mut c.ad_groups {
+            let key = (normalize(&c.name), normalize(&g.name));
+            let Some(b) = base.ad_groups.iter().find(|b| same_name(&b.name, &g.name)) else {
+                continue;
+            };
+            if held.contains(&key) {
+                g.rsa = b.rsa.clone();
+                g.final_url = b.final_url.clone();
+            }
+        }
+    }
 }
 
 /// The single owner of "what did the new plan drop": every live campaign, ad group, keyword and
@@ -456,13 +501,77 @@ fn is_exported(ad: &AdPerf, exported: &MergedRsa) -> bool {
         && (ad.descriptions.is_empty() || texts(&ad.descriptions) == own(&exported.descriptions))
 }
 
+/// What the report shows of the ads of a kept Search group, read once.
+struct GroupAds<'a> {
+    /// The ads that serve, one per ad.
+    serving: Vec<&'a AdPerf>,
+    exported: MergedRsa,
+    /// The ads a `TrailingAd` finding names.
+    trailing: Vec<String>,
+    /// The exported ad is in the report and none of its rows serves.
+    exported_paused: bool,
+}
+
+impl<'a> GroupAds<'a> {
+    fn new(report: Option<&'a AdGroupPerf>, thin: Option<bool>, exported: MergedRsa) -> Self {
+        let serving: Vec<&AdPerf> = report
+            .map(AdGroupPerf::serving_ads)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(ad, _)| ad)
+            .collect();
+        let trailing = report
+            .zip(thin)
+            .map(|(r, thin)| r.ad_findings(thin))
+            .into_iter()
+            .flatten()
+            .filter_map(|f| match f {
+                AdFinding::TrailingAd { ad, .. } => Some(ad),
+                _ => None,
+            })
+            .collect();
+        let serves = serving.iter().any(|a| is_exported(a, &exported));
+        let exported_paused =
+            !serves && report.is_some_and(|r| r.ads.iter().any(|a| is_exported(a, &exported)));
+        GroupAds {
+            serving,
+            exported,
+            trailing,
+            exported_paused,
+        }
+    }
+
+    fn trails(&self, ad: &AdPerf) -> bool {
+        ad_name(ad).is_some_and(|n| self.trailing.contains(&n))
+    }
+
+    fn exported_serves(&self) -> bool {
+        self.serving.iter().any(|a| is_exported(a, &self.exported))
+    }
+
+    fn exported_trails(&self) -> bool {
+        self.serving
+            .iter()
+            .any(|a| is_exported(a, &self.exported) && self.trails(a))
+    }
+
+    /// The serving ads that are not the exported one and that a `TrailingAd` names: the import
+    /// pauses them. An ad with no headline in the report cannot be named by content.
+    fn paused_others(&self) -> impl Iterator<Item = &'a AdPerf> + '_ {
+        self.serving.iter().copied().filter(|a| {
+            !is_exported(a, &self.exported) && !a.headlines.is_empty() && self.trails(a)
+        })
+    }
+}
+
 /// The ads of a kept Search group that the import touches. `replaced` is the new ad differing
 /// from the exported one. Nothing is touched without an ads report for the group.
 ///
-/// A replaced ad runs as a test (`AdTest`) only when it is the one live ad. A group that already
-/// serves two or more, or whose old ad ran Low texts, gets the new ad alone: the old ad (`Ad`)
-/// and the other serving ones (`LiveAd`) are paused, so no group holds more than three enabled
-/// ads. A `TrailingAd` on an ad that is not the exported one pauses that ad and adds none.
+/// An enabled ad is paused only for a finding: the old ad when its texts ran Low (`Ad`) or a
+/// `TrailingAd` names it, and any other serving ad a `TrailingAd` names (`LiveAd`). A rewrite
+/// with no finding runs as a test (`AdTest`) next to the live ads, unless the group would then
+/// hold more than `MAX_ENABLED_RSA` enabled ads: it is then held back (`AdHeld`), no ad is added
+/// and none is paused.
 fn search_ad_drops<'a>(
     live: &'a Live,
     old: &'a Campaign,
@@ -472,67 +581,49 @@ fn search_ad_drops<'a>(
     let kit = live.baseline.brand_kit.as_ref();
     let perf = live.performance.campaign(&old.name);
     let report = perf.and_then(|p| p.ad_groups.iter().find(|a| same_name(&a.name, &g.name)));
-    let exported = merged_or_plain(&g.rsa, kit);
-    let serving = report.map(AdGroupPerf::serving_ads).unwrap_or_default();
-    let other = |ad: &AdPerf| !is_exported(ad, &exported) && !ad.headlines.is_empty();
-    let trailing: Vec<String> = report
-        .zip(perf)
-        .map(|(r, p)| r.ad_findings(p.thin))
-        .into_iter()
-        .flatten()
-        .filter_map(|f| match f {
-            AdFinding::TrailingAd { ad, .. } => Some(ad),
-            _ => None,
-        })
-        .collect();
+    let ads = GroupAds::new(report, perf.map(|p| p.thin), merged_or_plain(&g.rsa, kit));
     let mut out = Vec::new();
-    let live_ad = |ad: &'a AdPerf| Dropped::LiveAd {
+    if replaced {
+        let ran_low = old_ad_ran_low_texts(live, old, g, kit);
+        out.extend(rewrite_drop(&ads, ran_low, (c, g), kit));
+    }
+    out.extend(ads.paused_others().map(|ad| Dropped::LiveAd {
         campaign: c,
         group: g,
         ad,
-    };
-    if replaced {
-        let ran_low = old_ad_ran_low_texts(live, old, g, kit);
-        let exported_serves = serving.iter().any(|(a, _)| is_exported(a, &exported));
-        let exported_paused = !exported_serves
-            && report.is_some_and(|r| r.ads.iter().any(|a| is_exported(a, &exported)));
-        let unknown = serving.iter().all(|(a, _)| a.headlines.is_empty());
-        let group = Dropped::Ad {
+    }));
+    out
+}
+
+/// What the import does with a rewritten ad. The old ad is paused only for a finding on it. The
+/// new ad is added only when the group, minus the ads this import pauses, has room for it.
+fn rewrite_drop<'a>(
+    ads: &GroupAds,
+    ran_low: bool,
+    (c, g): (&'a Campaign, &'a AdGroup),
+    kit: Option<&'a BrandKit>,
+) -> Option<Dropped<'a>> {
+    let finding = ran_low || ads.exported_trails();
+    let freed = usize::from(finding && ads.exported_serves()) + ads.paused_others().count();
+    if ads.serving.len() + 1 - freed > MAX_ENABLED_RSA {
+        Some(Dropped::AdHeld {
+            campaign: c,
+            group: g,
+        })
+    } else if finding {
+        Some(Dropped::Ad {
             campaign: c,
             group: g,
             kit,
-        };
-        if ran_low {
-            out.push(group);
-        } else if serving.len() >= 2 {
-            if exported_serves || unknown {
-                out.push(group);
-            }
-        } else if !exported_paused {
-            out.push(Dropped::AdTest {
-                campaign: c,
-                group: g,
-            });
-        }
-        if ran_low || serving.len() >= 2 {
-            out.extend(
-                serving
-                    .iter()
-                    .filter(|(a, _)| other(a))
-                    .map(|(a, _)| live_ad(a)),
-            );
-        }
+        })
+    } else if !ads.exported_paused {
+        Some(Dropped::AdTest {
+            campaign: c,
+            group: g,
+        })
+    } else {
+        None
     }
-    for (ad, _) in &serving {
-        let named = ad_name(ad).is_some_and(|n| trailing.contains(&n));
-        let pushed = out
-            .iter()
-            .any(|d| matches!(d, Dropped::LiveAd { ad: p, .. } if std::ptr::eq(*p, *ad)));
-        if named && other(ad) && !pushed {
-            out.push(live_ad(ad));
-        }
-    }
-    out
 }
 
 /// A report ad as the file would write it, to name the ad by its content.
@@ -677,7 +768,7 @@ impl Ctx<'_> {
                         &merged_or_plain(&group.rsa, kit),
                         PAUSED,
                     ),
-                    Dropped::AdTest { .. } => return None,
+                    Dropped::AdTest { .. } | Dropped::AdHeld { .. } => return None,
                     Dropped::LiveAd {
                         campaign,
                         group,
@@ -836,6 +927,10 @@ impl Ctx<'_> {
         let Some(kit) = self.kit else {
             return;
         };
+        let key = (normalize(&c.name), normalize(&ag.name));
+        if self.held.contains(&key) {
+            return;
+        }
         out.push(self.rsa_row(c, ag, &ag.final_url, &merge_rsa(&ag.rsa, kit), ACTIVE));
     }
 
@@ -977,6 +1072,7 @@ pub fn export_editor_live(
         kit: account.brand_kit.as_ref(),
         status: input.export.status.as_str(),
         live,
+        held: live.map(|l| held_rsa(l, account)).unwrap_or_default(),
     };
     let mut cols = editor_columns();
     if ctx.has_in_app_goal(account) {
@@ -2284,50 +2380,19 @@ mod tests {
         }];
     }
 
+    /// Low texts in the group "tintos", keeping the ads `put_ads` set.
+    fn with_low_assets(base: &mut Live, texts: &[&str]) {
+        let ads = std::mem::take(&mut base.performance.campaigns[0].ad_groups[0].ads);
+        with_low_texts(base, texts);
+        base.performance.campaigns[0].ad_groups[0].ads = ads;
+    }
+
     fn status_count(rows: &[BTreeMap<String, String>], status: &str) -> usize {
         rows.iter().filter(|r| cell(r, "Status") == status).count()
     }
 
     #[test]
-    fn a_group_serving_two_ads_is_rewritten_alone_and_the_others_are_paused() {
-        let old = with_ad(&["Velho"], &[]);
-        let new = account_with(with_ad(&["Novo"], &[]));
-        let mut base = live_of(old);
-        let ads = vec![
-            report_ad(&base, "1", None, LiveStatus::Enabled, (1_000, 10)),
-            report_ad(
-                &base,
-                "2",
-                Some(&["Outro"]),
-                LiveStatus::Enabled,
-                (1_000, 10),
-            ),
-        ];
-        put_ads(&mut base, ads);
-        let is_test = |d: &Dropped| matches!(d, Dropped::AdTest { .. });
-        assert_eq!(
-            dropped_items(&base, &new)
-                .iter()
-                .filter(|d| is_test(d))
-                .count(),
-            0
-        );
-        let rows = ad_rows(&new, &base);
-        assert_eq!(status_count(&rows, "Enabled"), 1, "{rows:?}");
-        let paused: Vec<String> = rows
-            .iter()
-            .filter(|r| cell(r, "Status") == "Paused")
-            .map(|r| cell(r, "Headline 1"))
-            .collect();
-        assert_eq!(paused.len(), 2, "{rows:?}");
-        assert!(
-            paused.contains(&"Velho".to_string()) && paused.contains(&"Outro".to_string()),
-            "{paused:?}"
-        );
-    }
-
-    #[test]
-    fn a_group_serving_three_ads_never_gets_a_fourth_enabled() {
+    fn a_rewrite_with_no_finding_in_a_group_serving_three_ads_adds_and_pauses_nothing() {
         let old = with_ad(&["Velho"], &[]);
         let new = account_with(with_ad(&["Novo"], &[]));
         let mut base = live_of(old);
@@ -2349,9 +2414,136 @@ mod tests {
             ),
         ];
         put_ads(&mut base, ads);
+        let items = dropped_items(&base, &new);
+        let held = items
+            .iter()
+            .filter(|d| matches!(d, Dropped::AdHeld { .. }))
+            .count();
+        assert_eq!(held, 1, "{items:?}");
+        assert!(
+            items.iter().all(|d| !matches!(
+                d,
+                Dropped::Ad { .. } | Dropped::LiveAd { .. } | Dropped::AdTest { .. }
+            )),
+            "{items:?}"
+        );
         let rows = ad_rows(&new, &base);
-        assert_eq!(status_count(&rows, "Enabled"), 1, "{rows:?}");
-        assert_eq!(status_count(&rows, "Paused"), 3, "{rows:?}");
+        assert!(rows.is_empty(), "no ad row, new or paused: {rows:?}");
+    }
+
+    #[test]
+    fn a_group_serving_two_ads_runs_the_rewrite_as_a_test_and_pauses_nothing() {
+        let old = with_ad(&["Velho"], &[]);
+        let new = account_with(with_ad(&["Novo"], &[]));
+        let mut base = live_of(old);
+        let ads = vec![
+            report_ad(&base, "1", None, LiveStatus::Enabled, (1_000, 10)),
+            report_ad(
+                &base,
+                "2",
+                Some(&["Outro"]),
+                LiveStatus::Enabled,
+                (1_000, 10),
+            ),
+        ];
+        put_ads(&mut base, ads);
+        let is_test = |d: &Dropped| matches!(d, Dropped::AdTest { .. });
+        assert_eq!(
+            dropped_items(&base, &new)
+                .iter()
+                .filter(|d| is_test(d))
+                .count(),
+            1
+        );
+        let rows = ad_rows(&new, &base);
+        assert_eq!(
+            (
+                status_count(&rows, "Enabled"),
+                status_count(&rows, "Paused")
+            ),
+            (1, 0),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_group_serving_three_ads_never_gets_a_fourth_enabled() {
+        let old = with_ad(&["Velho"], &[]);
+        let new = account_with(with_ad(&["Novo"], &[]));
+        let mut base = live_of(old);
+        let ads = three_ads(&base);
+        put_ads(&mut base, ads);
+        let rows = ad_rows(&new, &base);
+        assert_eq!(status_count(&rows, "Enabled"), 0, "{rows:?}");
+        assert_eq!(status_count(&rows, "Paused"), 0, "{rows:?}");
+    }
+
+    /// The exported ad and two others, all enabled with the same rates.
+    fn three_ads(base: &Live) -> Vec<crate::perf::AdPerf> {
+        vec![
+            report_ad(base, "1", None, LiveStatus::Enabled, (1_000, 10)),
+            report_ad(base, "2", Some(&["Dois"]), LiveStatus::Enabled, (1_000, 10)),
+            report_ad(base, "3", Some(&["Tres"]), LiveStatus::Enabled, (1_000, 10)),
+        ]
+    }
+
+    #[test]
+    fn a_low_text_that_ran_still_pauses_the_old_ad_in_a_group_serving_three() {
+        let old = with_ad(&["Velho"], &[]);
+        let new = account_with(with_ad(&["Novo"], &[]));
+        let mut base = live_of(old);
+        let ads = three_ads(&base);
+        put_ads(&mut base, ads);
+        with_low_assets(&mut base, &["Velho"]);
+        let rows = ad_rows(&new, &base);
+        let paused: Vec<String> = rows
+            .iter()
+            .filter(|r| cell(r, "Status") == "Paused")
+            .map(|r| cell(r, "Headline 1"))
+            .collect();
+        assert_eq!(paused, vec!["Velho".to_string()], "{rows:?}");
+        let enabled = rows
+            .iter()
+            .find(|r| cell(r, "Status") == "Enabled")
+            .unwrap();
+        assert_eq!(cell(enabled, "Headline 1"), "Novo");
+    }
+
+    #[test]
+    fn a_trailing_ad_in_a_group_serving_three_is_paused_and_the_rewrite_runs_as_a_test() {
+        let old = with_ad(&["Velho"], &[]);
+        let new = account_with(with_ad(&["Novo"], &[]));
+        let mut base = live_of(old);
+        let ads = vec![
+            report_ad(&base, "1", None, LiveStatus::Enabled, (1_000, 100)),
+            report_ad(
+                &base,
+                "2",
+                Some(&["Dois"]),
+                LiveStatus::Enabled,
+                (1_000, 100),
+            ),
+            report_ad(
+                &base,
+                "3",
+                Some(&["Tres"]),
+                LiveStatus::Enabled,
+                (2_500, 100),
+            ),
+        ];
+        put_ads(&mut base, ads);
+        let rows = ad_rows(&new, &base);
+        let paused: Vec<String> = rows
+            .iter()
+            .filter(|r| cell(r, "Status") == "Paused")
+            .map(|r| cell(r, "Headline 1"))
+            .collect();
+        assert_eq!(paused, vec!["Tres".to_string()], "{rows:?}");
+        let enabled = rows
+            .iter()
+            .find(|r| cell(r, "Status") == "Enabled")
+            .unwrap();
+        assert_eq!(cell(enabled, "Headline 1"), "Novo");
     }
 
     #[test]

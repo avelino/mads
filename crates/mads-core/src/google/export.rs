@@ -1,6 +1,7 @@
 use super::{
     Account, AdGroup, BidStrategy, Campaign, Dropped, Keyword, MatchType, SEARCH_NETWORKS,
-    dropped_items, merge_rsa, merged_or_plain, normalize, paused_in_reports, position_columns,
+    dropped_items, live_rsa, merge_rsa, merged_or_plain, normalize, paused_in_reports,
+    position_columns,
 };
 use crate::input::Input;
 use crate::perf::Live;
@@ -240,7 +241,7 @@ pub fn export_csvs(
             }
             ads.push(ad_row(
                 &c.name,
-                ag,
+                (&ag.name, &ag.final_url),
                 "Add",
                 "Enabled",
                 &merge_rsa(&ag.rsa, kit),
@@ -313,7 +314,21 @@ fn paused_ads(live: Option<&Live>, account: &Account) -> Vec<Vec<String>> {
                 kit,
             } if !campaign.kind.has_images() => {
                 let ad = merged_or_plain(&group.rsa, kit);
-                Some(ad_row(&campaign.name, group, "Edit", "Paused", &ad))
+                let at = (&group.name, &group.final_url);
+                Some(ad_row(&campaign.name, at, "Edit", "Paused", &ad))
+            }
+            Dropped::LiveAd {
+                campaign,
+                group,
+                ad,
+            } if !campaign.kind.has_images() => {
+                let url = if ad.final_url.is_empty() {
+                    &group.final_url
+                } else {
+                    &ad.final_url
+                };
+                let at = (&group.name, url);
+                Some(ad_row(&campaign.name, at, "Edit", "Paused", &live_rsa(ad)))
             }
             _ => None,
         })
@@ -322,7 +337,7 @@ fn paused_ads(live: Option<&Live>, account: &Account) -> Vec<Vec<String>> {
 
 fn ad_row(
     campaign: &str,
-    ag: &AdGroup,
+    (group, url): (&String, &String),
     action: &str,
     status: &str,
     ad: &super::MergedRsa,
@@ -332,7 +347,7 @@ fn ad_row(
         action,
         status,
         campaign,
-        &ag.name,
+        group,
         "Responsive search ad",
     ]
     .map(String::from)
@@ -341,7 +356,7 @@ fn ad_row(
     row.extend((0..4).map(|i| ad.descriptions.get(i).cloned().unwrap_or_default()));
     row.push(ad.path1.clone().unwrap_or_default());
     row.push(ad.path2.clone().unwrap_or_default());
-    row.push(ag.final_url.clone());
+    row.push(url.clone());
     let position = |p: Option<&Option<u8>>| {
         p.copied()
             .flatten()
@@ -733,6 +748,36 @@ mod tests {
         );
         assert_eq!(lines[2][6], "H1", "named by the old headlines");
         assert_eq!(lines[2][27], "https://acme.com/x");
+    }
+
+    #[test]
+    fn a_group_serving_two_ads_pauses_the_other_one_by_the_content_the_report_gave() {
+        let (new, mut live) = replaced_in_live("Novo");
+        let ad = |id: &str, headline: &str, url: &str| crate::perf::AdPerf {
+            id: id.into(),
+            status: Some(crate::perf::LiveStatus::Enabled),
+            final_url: url.into(),
+            headlines: vec![crate::perf::AdText {
+                text: headline.into(),
+                pin: Some(1),
+            }],
+            ..Default::default()
+        };
+        live.performance.campaigns[0].ad_groups = vec![crate::perf::AdGroupPerf {
+            name: "g1".into(),
+            ads: vec![
+                ad("1", "H1", "https://acme.com/x"),
+                ad("2", "Outro", "https://acme.com/outro"),
+            ],
+            ..Default::default()
+        }];
+        let lines = ad_lines(&export_csvs(&input(), &new, Some(&live)).unwrap());
+        assert_eq!(lines.len(), 4, "header, new, old, other: {lines:?}");
+        assert_eq!(&lines[1][..3], ["Ad", "Add", "Enabled"]);
+        let other = lines.iter().find(|l| l[6] == "Outro").expect("other ad");
+        assert_eq!(&other[..3], ["Ad", "Edit", "Paused"]);
+        assert_eq!(other[27], "https://acme.com/outro");
+        assert_eq!(lines.iter().filter(|l| l[2] == "Enabled").count(), 1);
     }
 
     #[test]

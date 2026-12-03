@@ -174,7 +174,7 @@ What it does with them.
 - It holds a proven winner in the position it showed. A headline pinned to position 1 takes the first slot, so `E36` is skipped for it.
 - It leaves texts rated Learning or Pending alone. They have no verdict yet.
 - A campaign with little data gets no ad findings.
-- A Search rewrite runs as a test. The new ad comes in enabled next to the old one and both serve for 28 days, so a weak guess does not cost you a working ad. The file pauses the old Search ad only when it ran texts Google rates Low.
+- A Search rewrite runs as a test. The new ad comes in enabled next to the old one and both serve for 28 days, so a weak guess does not cost you a working ad. The file pauses the old Search ad only when it ran texts Google rates Low, or when the group already serves two or more ads. In that case the new ad comes in alone and the file pauses the others, so a group never holds more than three enabled ads.
 - An App or Demand Gen ad whose texts change still replaces the old one: the file pauses it. Running those as a test is follow-up work.
 
 See the [Editor file](../reference/editor-file.md#rows-added-by-an-optimize-run).
@@ -217,7 +217,7 @@ Do not upload the files in `google-ads/bulk/`, on the web or in Editor. They wou
 
 Two things stay as they are after the import, so check them in the Editor preview.
 
-- A responsive search ad with new texts comes in enabled next to the old one, and the old one stays enabled. After 28 days compare the two in Google Ads and pause the weaker by hand. When the old ad ran texts Google rates Low, the file also carries a `Paused` row for it. Editor has no key for an ad in an import file, so the row names the old ad by its content. Check in the preview that this old ad shows as paused.
+- A responsive search ad with new texts comes in enabled next to the old one, and the old one stays enabled. After 28 days compare the two in Google Ads and pause the weaker by hand. Mads cannot see when a test began, so it does not end one for you. When the old ad ran texts Google rates Low, the file also carries a `Paused` row for it. Editor has no key for an ad in an import file, so the row names the old ad by its content. Check in the preview that this old ad shows as paused.
 - An App or Demand Gen ad with new texts comes with a `Paused` row for the old ad.
 - A negative keyword the new run dropped stays in Google Ads. Remove it by hand.
 

@@ -108,7 +108,7 @@ A campaign can run well with one weak text in it. The Assets report rates each t
 
 Two checks run in code when the agent saves an ad group that ran. `E40` refuses a Low text that comes back. `W16` puts back a proven text the new ad dropped, and says so. A text rated Low that also converted counts as Low: the rating wins, so `E40` refuses it and `W16` never restores it. The agent can also keep texts word for word with `keep_headlines` and `keep_descriptions`, so it writes only the replacements.
 
-The old ad is not edited in place. Editor adds the new ad next to it. A Search ad runs as a test: both stay enabled for 28 days, so a weak guess does not cost a working ad. The file pauses the old Search ad only when it ran texts rated Low. App and Demand Gen ads still pause the old one, and testing them is follow-up work. See [Editor file](../reference/editor-file.md#rows-added-by-an-optimize-run).
+The old ad is not edited in place. Editor adds the new ad next to it. A Search ad runs as a test: both stay enabled for 28 days, so a weak guess does not cost a working ad. The file pauses the old Search ad only when it ran texts rated Low. A group that already serves two or more ads gets the new ad alone and the file pauses the others, because tests left running would pile up past the three enabled ads Google allows. Mads cannot see when a test began, so you end it by hand. App and Demand Gen ads still pause the old one, and testing them is follow-up work. See [Editor file](../reference/editor-file.md#rows-added-by-an-optimize-run).
 
 ## Spend outside the run
 

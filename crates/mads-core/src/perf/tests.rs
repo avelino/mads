@@ -1369,3 +1369,153 @@ fn ad_strength_loads_from_report_text_and_saves_snake_case() {
         "average"
     );
 }
+
+#[test]
+fn an_ad_that_leads_on_cvr_is_not_named_on_ctr() {
+    // A leads on CVR (10% against 5%) and trails on CTR (10% against 20%). Both are over the
+    // click floor and the pair has 30 conversions: only the CVR trailer is named.
+    let g = group_with(
+        Vec::new(),
+        vec![
+            ad_with("A", AdStrength::Good, 2_000, 200, 20.0),
+            ad_with("B", AdStrength::Good, 1_000, 200, 10.0),
+        ],
+        30.0,
+    );
+    assert_eq!(
+        trailing(&g),
+        vec![AdFinding::TrailingAd {
+            ad: "B".into(),
+            metric: AdMetric::Cvr,
+            rate_pct: 5.0,
+            best_pct: 10.0,
+        }]
+    );
+}
+
+#[test]
+fn an_exact_thirty_percent_gap_trails() {
+    // 7 against 10 conversions on 100 clicks is exactly 30 percent below.
+    let g = group_with(
+        Vec::new(),
+        vec![
+            ad_with("1", AdStrength::Good, 1_000, 100, 7.0),
+            ad_with("2", AdStrength::Good, 1_000, 100, 10.0),
+        ],
+        17.0,
+    );
+    assert_eq!(
+        trailing(&g),
+        vec![AdFinding::TrailingAd {
+            ad: "1".into(),
+            metric: AdMetric::Cvr,
+            rate_pct: 7.0,
+            best_pct: 10.0,
+        }]
+    );
+    // Just inside the gap is not named.
+    let g = group_with(
+        Vec::new(),
+        vec![
+            ad_with("1", AdStrength::Good, 1_000, 100, 8.0),
+            ad_with("2", AdStrength::Good, 1_000, 100, 10.0),
+        ],
+        18.0,
+    );
+    assert!(trailing(&g).is_empty(), "{:?}", g.ad_findings(false));
+}
+
+#[test]
+fn the_cvr_best_is_picked_among_ads_over_the_conversion_floor() {
+    // CTR is equal. A (2 of 100) has the top CVR but cannot be compared: 2 + 7 is under the
+    // floor. B (7 of 400) is the best that can: against C (4 of 400) 11 conversions are enough.
+    let g = group_with(
+        Vec::new(),
+        vec![
+            ad_with("A", AdStrength::Good, 1_000, 100, 2.0),
+            ad_with("B", AdStrength::Good, 4_000, 400, 7.0),
+            ad_with("C", AdStrength::Good, 4_000, 400, 4.0),
+        ],
+        13.0,
+    );
+    assert_eq!(
+        trailing(&g),
+        vec![AdFinding::TrailingAd {
+            ad: "C".into(),
+            metric: AdMetric::Cvr,
+            rate_pct: 1.0,
+            best_pct: 1.75,
+        }]
+    );
+}
+
+#[test]
+fn an_ad_with_no_id_and_no_headline_gets_no_finding() {
+    let mut nameless = ad_with("", AdStrength::Good, 2_500, 150, 0.0);
+    nameless.id.clear();
+    let g = group_with(
+        Vec::new(),
+        vec![nameless, ad_with("2", AdStrength::Good, 1_000, 100, 0.0)],
+        0.0,
+    );
+    let found = g.ad_findings(false);
+    assert!(
+        found.iter().all(|f| !matches!(
+            f,
+            AdFinding::TrailingAd { ad, .. } if ad.is_empty()
+        )),
+        "{found:?}"
+    );
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
+fn rows_of_the_same_ad_id_are_one_ad() {
+    // Two segments of one ad: 100 clicks over 1000 and over 2500 impressions. Taken apart the
+    // ad trails itself on CTR. Taken together it is alone and has nothing to trail.
+    let g = group_with(
+        Vec::new(),
+        vec![
+            ad_with("1", AdStrength::Good, 1_000, 100, 0.0),
+            ad_with("1", AdStrength::Good, 2_500, 100, 0.0),
+        ],
+        0.0,
+    );
+    assert!(trailing(&g).is_empty(), "{:?}", g.ad_findings(false));
+    // Two rows of 60 clicks add up to one judged ad (120 clicks) that has another to trail.
+    let g = group_with(
+        Vec::new(),
+        vec![
+            ad_with("1", AdStrength::Good, 1_000, 60, 0.0),
+            ad_with("1", AdStrength::Good, 1_000, 60, 0.0),
+            ad_with("2", AdStrength::Good, 1_000, 200, 0.0),
+        ],
+        0.0,
+    );
+    assert_eq!(
+        trailing(&g),
+        vec![AdFinding::TrailingAd {
+            ad: "1".into(),
+            metric: AdMetric::Ctr,
+            rate_pct: 6.0,
+            best_pct: 20.0,
+        }]
+    );
+}
+
+#[test]
+fn an_ad_without_an_id_is_one_ad_by_its_creative() {
+    let text = |t: &str| AdText {
+        text: t.into(),
+        pin: None,
+    };
+    let row = |impressions: u64, clicks: u64| {
+        let mut a = ad_with("", AdStrength::Good, impressions, clicks, 0.0);
+        a.id.clear();
+        a.headlines = vec![text("Vinho tinto")];
+        a.final_url = "https://x.com".into();
+        a
+    };
+    let g = group_with(Vec::new(), vec![row(1_000, 100), row(2_500, 100)], 0.0);
+    assert!(trailing(&g).is_empty(), "{:?}", g.ad_findings(false));
+}

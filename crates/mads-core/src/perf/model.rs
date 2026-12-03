@@ -9,7 +9,7 @@ use super::{
     networks::NetworkPerf,
     table::{ReportKind, Window},
 };
-use crate::google::{Account, Cents, MatchType};
+use crate::google::{Account, Cents, MatchType, normalize};
 
 /// Below this many days or clicks a campaign's numbers are noise: agents fix structure only.
 pub const THIN_DAYS: u32 = 14;
@@ -489,14 +489,44 @@ impl AdMetric {
 }
 
 /// How a finding names an ad: its id, or the first headline when the report has no id column.
-fn ad_name(ad: &AdPerf) -> String {
+/// None when the report gives neither: such an ad is compared but never named.
+pub(crate) fn ad_name(ad: &AdPerf) -> Option<String> {
     if !ad.id.is_empty() {
-        return ad.id.clone();
+        return Some(ad.id.clone());
     }
     ad.headlines
         .first()
         .map(|h| h.text.clone())
-        .unwrap_or_default()
+        .filter(|t| !t.trim().is_empty())
+}
+
+/// What makes two report rows one ad: the id, or the creative when the report has no id.
+fn ad_key(ad: &AdPerf) -> String {
+    if !ad.id.is_empty() {
+        return format!("id:{}", ad.id);
+    }
+    let texts = |v: &[AdText]| {
+        v.iter()
+            .map(|t| normalize(&t.text))
+            .collect::<Vec<_>>()
+            .join("\u{1f}")
+    };
+    format!(
+        "creative:{}\u{1e}{}\u{1e}{}",
+        texts(&ad.headlines),
+        texts(&ad.descriptions),
+        ad.final_url.trim().to_lowercase()
+    )
+}
+
+/// The ad trails when its rate is at least `AD_GAP_PCT` percent under the top one. The small
+/// slack keeps an exact gap, such as 7 against 10, from being missed by floating point.
+fn trails(rate: f64, top: f64) -> bool {
+    top > 0.0 && rate <= top * f64::from(100 - AD_GAP_PCT) / 100.0 + 1e-9
+}
+
+fn round2(x: f64) -> f64 {
+    (x * 100.0).round() / 100.0
 }
 
 impl AdFinding {
@@ -557,46 +587,71 @@ impl AdGroupPerf {
         out
     }
 
-    /// The enabled ads that trail the best one of the group. CVR is compared first and wins:
-    /// an ad is named once, for the first rate that shows the gap.
-    fn trailing_ads(&self) -> Vec<AdFinding> {
-        let judged: Vec<&AdPerf> = self
+    /// The ads that serve, one per ad: rows of one ad id (or of one creative when the report
+    /// has no id) are summed, so an ad is never compared with itself. The first row stands for
+    /// the ad. An ad serves when any of its rows is not paused or removed.
+    pub(crate) fn serving_ads(&self) -> Vec<(&AdPerf, Metrics)> {
+        let mut out: Vec<(String, &AdPerf, Metrics)> = Vec::new();
+        for ad in self
             .ads
             .iter()
             .filter(|a| !matches!(a.status, Some(LiveStatus::Paused | LiveStatus::Removed)))
-            .filter(|a| a.metrics.impressions > 0 && a.metrics.clicks >= AD_JUDGE_CLICKS)
+        {
+            let key = ad_key(ad);
+            match out.iter_mut().find(|(k, _, _)| *k == key) {
+                Some((_, _, m)) => m.add(&ad.metrics),
+                None => out.push((key, ad, ad.metrics.clone())),
+            }
+        }
+        out.into_iter().map(|(_, ad, m)| (ad, m)).collect()
+    }
+
+    /// The enabled ads that trail the best one of the group. Conversion rate is compared when
+    /// the conversions of the pair reach `AD_JUDGE_CONVERSIONS`, and then only on it: an ad that
+    /// leads on conversion rate is not named for a lower click-through rate. Otherwise the
+    /// click-through rate decides. An ad is named once.
+    fn trailing_ads(&self) -> Vec<AdFinding> {
+        let serving = self.serving_ads();
+        let judged: Vec<(&AdPerf, &Metrics)> = serving
+            .iter()
+            .filter(|(_, m)| m.impressions > 0 && m.clicks >= AD_JUDGE_CLICKS)
+            .map(|(a, m)| (*a, m))
             .collect();
         if judged.len() < 2 {
             return Vec::new();
         }
-        let cvr = |a: &AdPerf| a.metrics.conversions / a.metrics.clicks as f64 * 100.0;
-        let ctr = |a: &AdPerf| a.metrics.clicks as f64 / a.metrics.impressions as f64 * 100.0;
-        let best = |rate: &dyn Fn(&AdPerf) -> f64| {
-            judged
-                .iter()
-                .copied()
-                .max_by(|a, b| rate(a).total_cmp(&rate(b)))
-        };
-        let (best_cvr, best_ctr) = (best(&cvr), best(&ctr));
-        let trails =
-            |rate: f64, top: f64| top > 0.0 && rate <= top * f64::from(100 - AD_GAP_PCT) / 100.0;
-        let round = |x: f64| (x * 100.0).round() / 100.0;
+        let cvr = |m: &Metrics| m.conversions / m.clicks as f64 * 100.0;
+        let ctr = |m: &Metrics| m.clicks as f64 / m.impressions as f64 * 100.0;
+        let enough =
+            |a: &Metrics, b: &Metrics| a.conversions + b.conversions >= AD_JUDGE_CONVERSIONS;
+        // The CVR best is picked among the ads that have a partner to be compared with.
+        let best_cvr = (0..judged.len())
+            .filter(|&i| (0..judged.len()).any(|j| j != i && enough(judged[i].1, judged[j].1)))
+            .max_by(|&i, &j| cvr(judged[i].1).total_cmp(&cvr(judged[j].1)));
+        let best_ctr = judged
+            .iter()
+            .map(|(_, m)| *m)
+            .max_by(|a, b| ctr(a).total_cmp(&ctr(b)));
         let mut out = Vec::new();
-        for ad in &judged {
+        for (i, (ad, m)) in judged.iter().enumerate() {
+            let Some(name) = ad_name(ad) else { continue };
             let finding = |metric, rate: f64, top: f64| AdFinding::TrailingAd {
-                ad: ad_name(ad),
+                ad: name.clone(),
                 metric,
-                rate_pct: round(rate),
-                best_pct: round(top),
+                rate_pct: round2(rate),
+                best_pct: round2(top),
             };
-            let by_cvr = best_cvr.filter(|b| {
-                ad.metrics.conversions + b.metrics.conversions >= AD_JUDGE_CONVERSIONS
-                    && trails(cvr(ad), cvr(b))
-            });
-            if let Some(b) = by_cvr {
-                out.push(finding(AdMetric::Cvr, cvr(ad), cvr(b)));
-            } else if let Some(b) = best_ctr.filter(|b| trails(ctr(ad), ctr(b))) {
-                out.push(finding(AdMetric::Ctr, ctr(ad), ctr(b)));
+            let eligible = best_cvr.filter(|&b| b == i || enough(m, judged[b].1));
+            match eligible.map(|b| judged[b].1) {
+                Some(b) if trails(cvr(m), cvr(b)) => {
+                    out.push(finding(AdMetric::Cvr, cvr(m), cvr(b)))
+                }
+                Some(_) => {}
+                None => {
+                    if let Some(b) = best_ctr.filter(|b| trails(ctr(m), ctr(b))) {
+                        out.push(finding(AdMetric::Ctr, ctr(m), ctr(b)));
+                    }
+                }
             }
         }
         out

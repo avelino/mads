@@ -150,34 +150,64 @@ enum OldAd {
     Tested,
 }
 
-/// The groups whose ad the import replaces, keyed by campaign and group name, normalized.
-type Replaced = Vec<(String, String, OldAd)>;
+/// The groups whose ad the import replaces, keyed by campaign and group name, normalized, and
+/// the live ads of a group that the import pauses (`Dropped::LiveAd`) with their first headline.
+#[derive(Default)]
+struct Replaced {
+    old: Vec<(String, String, OldAd)>,
+    live: Vec<(String, String, String)>,
+}
 
 fn replaced_ads(live: &Live, account: &Account) -> Replaced {
-    dropped_items(live, account)
-        .into_iter()
-        .filter_map(|d| match d {
+    let mut out = Replaced::default();
+    for d in dropped_items(live, account) {
+        let (campaign, group, state) = match d {
             Dropped::Ad {
                 campaign, group, ..
-            } => Some((campaign.name.as_str(), group.name.as_str(), OldAd::Paused)),
-            Dropped::AssetAd { campaign, group } => {
-                Some((campaign.name.as_str(), group.name.as_str(), OldAd::Paused))
+            } => (campaign, group.name.as_str(), OldAd::Paused),
+            Dropped::AssetAd { campaign, group } => (campaign, group.name.as_str(), OldAd::Paused),
+            Dropped::AdTest { campaign, group } => (campaign, group.name.as_str(), OldAd::Tested),
+            Dropped::LiveAd {
+                campaign,
+                group,
+                ad,
+            } => {
+                let first = ad.headlines.first().map(|h| h.text.clone());
+                out.live.push((
+                    normalize(&campaign.name),
+                    normalize(&group.name),
+                    first.unwrap_or_default(),
+                ));
+                continue;
             }
-            Dropped::AdTest { campaign, group } => {
-                Some((campaign.name.as_str(), group.name.as_str(), OldAd::Tested))
-            }
-            _ => None,
-        })
-        .map(|(c, g, s)| (normalize(c), normalize(g), s))
-        .collect()
+            _ => continue,
+        };
+        out.old
+            .push((normalize(&campaign.name), normalize(group), state));
+    }
+    out
 }
 
 fn old_ad(replaced: &Replaced, campaign: &str, group: &str) -> OldAd {
     let key = (normalize(campaign), normalize(group));
     replaced
+        .old
         .iter()
         .find(|(c, g, _)| (c, g) == (&key.0, &key.1))
         .map_or(OldAd::Kept, |r| r.2)
+}
+
+/// The live ads of the group that the import pauses, one line each.
+fn live_ads_paused(replaced: &Replaced, campaign: &str, group: &str) -> Vec<String> {
+    let key = (normalize(campaign), normalize(group));
+    replaced
+        .live
+        .iter()
+        .filter(|(c, g, _)| (c, g) == (&key.0, &key.1))
+        .map(|(_, _, first)| {
+            format!("{group}: the live ad `{first}` is paused by the import, it is not the ad this run exported")
+        })
+        .collect()
 }
 
 /// What the account has that no run decided: a bid strategy changed by hand, and ad groups of an
@@ -232,6 +262,7 @@ fn campaign(
                 let gone = paused_keywords(live, o, x, g);
                 let old_ad = old_ad(replaced, &c.name, &g.name);
                 lines.extend(group(x, g, comma, &gone, old_ad));
+                lines.extend(live_ads_paused(replaced, &c.name, &g.name));
             }
         }
     }
@@ -345,7 +376,7 @@ fn group(o: &AdGroup, g: &AdGroup, comma: bool, gone: &[String], old_ad: OldAd) 
     match old_ad {
         OldAd::Paused => out.push(old_ad_paused(&g.name)),
         OldAd::Tested => out.push(format!(
-            "{}: the new ad runs next to the old one for {AD_TEST_DAYS} days, both enabled",
+            "{}: the new ad runs next to the old one for {AD_TEST_DAYS} days, both enabled. When the test should end, compare them in Google Ads and pause the weaker one by hand",
             g.name
         )),
         OldAd::Kept => {}
@@ -657,7 +688,7 @@ mod tests {
             assert!(md.contains(needle), "missing {needle} in\n{md}");
         }
         assert!(!md.contains("descriptions kept"), "unchanged kind: {md}");
-        assert!(!md.contains("by hand"), "{md}");
+        assert!(md.contains("pause the weaker one by hand"), "{md}");
         assert!(!md.contains("pause the old ad"), "{md}");
         assert!(!md.contains("old ad is paused"), "{md}");
     }
@@ -686,6 +717,71 @@ mod tests {
         changes(&mut md, &live, &acc, false);
         assert!(
             md.contains("tintos: the old ad is paused by the import"),
+            "{md}"
+        );
+        assert!(!md.contains("runs next to the old one"), "{md}");
+    }
+
+    /// An ad of the report whose texts are the old ad of `replaced_ad_fixture` or `headlines`.
+    fn serving_ad(
+        id: &str,
+        headlines: &[&str],
+        status: crate::perf::LiveStatus,
+    ) -> crate::perf::AdPerf {
+        let text = |t: &str| crate::perf::AdText {
+            text: t.into(),
+            pin: None,
+        };
+        crate::perf::AdPerf {
+            id: id.into(),
+            status: Some(status),
+            headlines: headlines.iter().map(|t| text(t)).collect(),
+            descriptions: vec![text("Same description")],
+            ..Default::default()
+        }
+    }
+
+    fn with_report_ads(live: &mut Live, ads: Vec<crate::perf::AdPerf>) {
+        live.performance.campaigns[0].ad_groups = vec![AdGroupPerf {
+            name: "tintos".into(),
+            ads,
+            ..Default::default()
+        }];
+    }
+
+    #[test]
+    fn a_replaced_ad_the_report_shows_paused_is_not_reported_as_a_test() {
+        use crate::perf::LiveStatus::Paused;
+        let (mut live, acc) = replaced_ad_fixture();
+        with_report_ads(
+            &mut live,
+            vec![serving_ad("1", &["Keep", "Old low"], Paused)],
+        );
+        let mut md = String::new();
+        changes(&mut md, &live, &acc, false);
+        assert!(!md.contains("runs next to the old one"), "{md}");
+        assert!(!md.contains("pause the weaker one by hand"), "{md}");
+    }
+
+    #[test]
+    fn a_group_serving_two_ads_names_the_live_ad_the_import_pauses() {
+        use crate::perf::LiveStatus::Enabled;
+        let (mut live, acc) = replaced_ad_fixture();
+        with_report_ads(
+            &mut live,
+            vec![
+                serving_ad("1", &["Keep", "Old low"], Enabled),
+                serving_ad("2", &["Outro anuncio"], Enabled),
+            ],
+        );
+        let mut md = String::new();
+        changes(&mut md, &live, &acc, false);
+        assert!(
+            md.contains("tintos: the old ad is paused by the import"),
+            "{md}"
+        );
+        assert!(
+            md.contains("tintos: the live ad `Outro anuncio` is paused by the import"),
             "{md}"
         );
         assert!(!md.contains("runs next to the old one"), "{md}");

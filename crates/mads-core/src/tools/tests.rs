@@ -2520,7 +2520,7 @@ async fn an_app_asset_group_gets_back_a_best_text_it_dropped_w16() {
     assert!(g.headlines.iter().any(|h| h == "Titulo numero 1"));
 }
 
-// ---- optimize: account guardrails (E41, E42, E43) ----
+// ---- optimize: account guardrails (E41 to E44) ----
 
 fn acme_ran(name: &str, budget: u64, group: &str, url: &str) -> crate::google::Campaign {
     use crate::google::{AdGroup, BidStrategy, Campaign, CampaignKind, Intent, PlannedAdGroup};
@@ -2828,6 +2828,185 @@ async fn an_outside_campaign_with_no_known_budget_is_not_checked_e42() {
         .call("set_account_plan", acme_plan_with_legacy(26.0))
         .await;
     assert!(!out.is_error, "no number is made up: {}", out.content);
+}
+
+fn lock(names: &[&str]) -> crate::input::Guardrails {
+    crate::input::Guardrails {
+        lock_budget: names.iter().map(|n| (*n).to_string()).collect(),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn a_locked_budget_is_not_raised_or_cut_e44() {
+    let ws = acme_live(lock(&["ACME - brand"])).await;
+    let t = plan_tools(&ws).await;
+    let before = ws.lock().await.account.clone();
+    for (search, brand) in [(25.0, 25.0), (35.0, 15.0)] {
+        let out = t.call("set_account_plan", acme_plan(search, brand)).await;
+        assert_eq!(error_codes(&out), ["E44"], "{}", out.content);
+        let text = out.content.to_string();
+        assert!(text.contains("Acme - Brand"), "{text}");
+        assert!(text.contains("lock_budget"), "{text}");
+        assert!(text.contains("20"), "{text}");
+        assert!(text.contains("campaigns[1].daily_budget"), "{text}");
+        assert_eq!(
+            ws.lock().await.account,
+            before,
+            "a refused call changes nothing"
+        );
+    }
+
+    let out = t.call("set_account_plan", acme_plan(30.0, 20.0)).await;
+    assert!(!out.is_error, "flat is accepted: {}", out.content);
+}
+
+#[tokio::test]
+async fn the_live_budget_is_what_a_locked_campaign_runs_with_e44() {
+    let ws = acme_live(lock(&["Acme - Brand"])).await;
+    // Someone cut it to 18 in Google Ads after the base run exported 20.
+    ws.lock().await.live.as_mut().unwrap().performance.campaigns[1].budget = Some(18.0);
+    let t = plan_tools(&ws).await;
+    let out = t.call("set_account_plan", acme_plan(32.0, 18.0)).await;
+    assert!(!out.is_error, "{}", out.content);
+    let out = t.call("set_account_plan", acme_plan(30.0, 20.0)).await;
+    assert_eq!(error_codes(&out), ["E44"], "{}", out.content);
+}
+
+#[tokio::test]
+async fn an_outside_campaign_the_plan_names_is_locked_e44() {
+    let ws = acme_live(lock(&["acme - LEGACY"])).await;
+    let t = plan_tools(&ws).await;
+    let before = ws.lock().await.account.clone();
+    // The run always sums to budget.daily: 30 and 20 plus the campaign taken over.
+    for (legacy, refused) in [(26.0, true), (24.0, true), (25.0, false)] {
+        ws.lock().await.input.budget.daily = crate::money::Cents((5000.0 + legacy * 100.0) as u64);
+        let out = t
+            .call("set_account_plan", acme_plan_with_legacy(legacy))
+            .await;
+        if refused {
+            assert_eq!(error_codes(&out), ["E44"], "{}", out.content);
+            assert!(out.content.to_string().contains("25"), "{}", out.content);
+            assert_eq!(ws.lock().await.account, before);
+        } else {
+            assert!(!out.is_error, "flat is accepted: {}", out.content);
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_budget_is_not_locked_e44() {
+    let ws = acme_live(lock(&["Acme - Legacy"])).await;
+    {
+        let mut guard = ws.lock().await;
+        guard.input.budget.daily = crate::money::Cents(7600);
+        guard.live.as_mut().unwrap().performance.outside[0].budget = None;
+    }
+    let out = plan_tools(&ws)
+        .await
+        .call("set_account_plan", acme_plan_with_legacy(26.0))
+        .await;
+    assert!(!out.is_error, "no number is made up: {}", out.content);
+}
+
+#[tokio::test]
+async fn a_campaign_in_both_lists_gets_one_e44() {
+    let ws = acme_live(crate::input::Guardrails {
+        no_budget_increase: vec!["Acme - Brand".into()],
+        lock_budget: vec!["Acme - Brand".into()],
+        ..Default::default()
+    })
+    .await;
+    let t = plan_tools(&ws).await;
+    let out = t.call("set_account_plan", acme_plan(25.0, 25.0)).await;
+    assert_eq!(error_codes(&out), ["E44"], "the lock wins: {}", out.content);
+    let out = t.call("set_account_plan", acme_plan(35.0, 15.0)).await;
+    assert_eq!(error_codes(&out), ["E44"], "{}", out.content);
+    let out = t.call("set_account_plan", acme_plan(30.0, 20.0)).await;
+    assert!(!out.is_error, "{}", out.content);
+}
+
+#[tokio::test]
+async fn the_cap_counts_a_locked_campaign_e41() {
+    let mut g = lock(&["Acme - Brand"]);
+    g.max_account_daily = Some(crate::money::Cents(7499));
+    let ws = acme_live(g).await;
+    let out = plan_tools(&ws)
+        .await
+        .call("set_account_plan", acme_plan(30.0, 20.0))
+        .await;
+    assert_eq!(error_codes(&out), ["E41"], "{}", out.content);
+}
+
+#[tokio::test]
+async fn a_locked_campaign_skips_e27() {
+    let untracked = |ws: &SharedWorkspace| {
+        let ws = ws.clone();
+        async move {
+            let mut guard = ws.lock().await;
+            let brand = &mut guard.live.as_mut().unwrap().performance.campaigns[1];
+            brand.untracked = true;
+            brand.avg_daily_cost = Some(5.0);
+        }
+    };
+    let ws = acme_live(Default::default()).await;
+    untracked(&ws).await;
+    let out = plan_tools(&ws)
+        .await
+        .call("set_account_plan", acme_plan(30.0, 20.0))
+        .await;
+    assert_eq!(error_codes(&out), ["E27"], "{}", out.content);
+
+    let ws = acme_live(lock(&["Acme - Brand"])).await;
+    untracked(&ws).await;
+    let out = plan_tools(&ws)
+        .await
+        .call("set_account_plan", acme_plan(30.0, 20.0))
+        .await;
+    assert!(!out.is_error, "the lock wins over E27: {}", out.content);
+}
+
+#[tokio::test]
+async fn get_business_hides_the_budget_cap_of_a_locked_campaign() {
+    let brand_view = |ws: SharedWorkspace| async move {
+        {
+            let mut guard = ws.lock().await;
+            let brand = &mut guard.live.as_mut().unwrap().performance.campaigns[1];
+            brand.untracked = true;
+            brand.avg_daily_cost = Some(5.0);
+        }
+        let out = plan_tools(&ws).await.call("get_business", json!({})).await;
+        out.content["result"].clone()
+    };
+    let r = brand_view(acme_live(Default::default()).await).await;
+    assert_eq!(r["performance"]["campaigns"][1]["budget_cap"], 5.0);
+    let rules = r["performance"]["live_rules"].as_str().unwrap();
+    assert!(rules.contains("budget_cap"), "{rules}");
+
+    let r = brand_view(acme_live(lock(&["Acme - Brand"])).await).await;
+    assert!(
+        r["performance"]["campaigns"][1]["budget_cap"].is_null(),
+        "the lock wins over the cap: {r}"
+    );
+    assert_eq!(r["guardrails"]["lock_budget"][0]["daily_budget"], 20.0);
+    let rules = r["performance"]["live_rules"].as_str().unwrap();
+    assert!(!rules.contains("budget_cap"), "{rules}");
+}
+
+// A lock holds only where E44 can check it, that is, where the current budget is known. The
+// campaigns report, the outside list and the base run all feed that number, and the cap needs the
+// base run too, so no plan can give a capped campaign an unknown budget: the shared predicate is
+// tested directly. The view and E27 both ask it, so they cannot disagree.
+#[tokio::test]
+async fn a_lock_with_no_known_budget_keeps_the_e27_fallback() {
+    let ws = acme_live(lock(&["Acme - Brand", "Acme - Nowhere"])).await;
+    let guard = ws.lock().await;
+    let live = guard.live.as_ref().unwrap();
+    let g = &guard.input.guardrails;
+    let holds = |name: &str| super::guardrails::holds_budget(live, g, name);
+    assert!(holds("Acme - Brand"), "locked, budget known");
+    assert!(!holds("Acme - Nowhere"), "locked, no source knows it");
+    assert!(!holds("Acme - Search"), "known but not locked");
 }
 
 fn lock_urls() -> crate::input::Guardrails {
@@ -3139,6 +3318,7 @@ async fn get_business_gives_the_room_the_guardrails_leave_the_run() {
     let ws = acme_live(crate::input::Guardrails {
         max_account_daily: Some(crate::money::Cents(7500)),
         no_budget_increase: vec!["Acme - Brand".into()],
+        lock_budget: vec!["Acme - Search".into()],
         lock_final_urls: true,
         ..Default::default()
     })
@@ -3153,8 +3333,10 @@ async fn get_business_gives_the_room_the_guardrails_leave_the_run() {
     assert_eq!(g["room_for_the_run"], 50.0);
     assert_eq!(g["no_budget_increase"][0]["name"], "Acme - Brand");
     assert_eq!(g["no_budget_increase"][0]["daily_budget"], 20.0);
+    assert_eq!(g["lock_budget"][0]["name"], "Acme - Search");
+    assert_eq!(g["lock_budget"][0]["daily_budget"], 30.0);
     assert_eq!(g["lock_final_urls"], true);
-    assert!(g["rule"].as_str().unwrap().contains("E41"), "{g}");
+    assert!(g["rule"].as_str().unwrap().contains("E44"), "{g}");
 
     let plain = acme_live(Default::default()).await;
     let out = plan_tools(&plain)

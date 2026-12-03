@@ -267,8 +267,11 @@ mod tests {
             "`guardrails`",
             "room_for_the_run",
             "no_budget_increase",
+            "lock_budget",
+            "wins over `budget_cap`",
             "lock_final_urls",
             "E43",
+            "E44",
         ] {
             assert!(p.system.contains(rule), "plan prompt misses rule: {rule}");
         }

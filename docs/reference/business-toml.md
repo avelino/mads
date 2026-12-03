@@ -97,12 +97,13 @@ The whole table is optional. The automation package reads it. See [Automation pa
 
 ## [guardrails]
 
-The whole table is optional. These are limits that `mads optimize` enforces in validation: a plan that crosses one is refused and has to change. `mads generate` and `mads init` do not use them. See [Validation rules](validation-rules.md) for `E41`, `E42` and `E43`.
+The whole table is optional. These are limits that `mads optimize` enforces in validation: a plan that crosses one is refused and has to change. `mads generate` and `mads init` do not use them. See [Validation rules](validation-rules.md) for `E41` to `E44`.
 
 | Key | Type | Default | Rule and effect |
 |---|---|---|---|
 | `max_account_daily` | number | none | Money key, and at least `budget.daily`. The most the whole account may spend a day: the plan plus the enabled campaigns outside the run, at the budget the campaigns report shows. A campaign with no status in the report counts. An enabled campaign outside the run with no budget in the reports cannot be counted: `E41` names it, and `mads optimize` stops before it creates a run. Over the cap, `E41`. `mads optimize` also stops before it creates a run when `budget.daily` alone leaves no room. |
 | `no_budget_increase` | string array | `[]` | Campaign names. Each entry 1 to 80 characters, and two entries that match after `normalize` are an error. A listed campaign gets no more daily budget than it runs with: the live budget when the campaigns report has one, otherwise the budget the reports give a campaign outside the run that the plan names, otherwise the one the base run exported. A campaign with no known budget is not checked. A name that no campaign has protects nothing. Over it, `E42`. |
+| `lock_budget` | string array | `[]` | Campaign names, with the same checks as `no_budget_increase`. A listed campaign keeps exactly the daily budget it runs with, up or down, resolved in the same order. A campaign with no known budget is not checked, and neither is one the plan leaves out. A name in both lists is checked only by the lock, so it gets one `E44`. The lock also skips `E27` for that campaign when its budget is known. With no known budget `E27` stays. Locked budgets count in `budget.daily` and in `max_account_daily`. Any other value, `E44`. |
 | `lock_final_urls` | bool | `false` | The optimizer never rewrites a final URL. A group keeps the URL its enabled ads run with in the Ads report (the base run's URL when the report has no enabled ad for it), in new ads and in replacement ads, and a plan that writes another page, even another page of the site, gets `E43`. Groups with no enabled ad in the report and none in the base run are free. |
 | `lock_networks` | bool | `false` | Search campaigns stay on Google search, without Search Partners or Display. The export writes `Google search` for every Search campaign whatever the account reports, so this key states the rule and the plan has no network field to check. |
 
@@ -111,10 +112,21 @@ The table is read from the base run. A `[guardrails]` added to `business.toml` a
 ```toml
 [guardrails]
 max_account_daily = 120.00
-no_budget_increase = ["Acme - Brand"]
+no_budget_increase = ["App installs"]
+lock_budget = ["Brand"]
 lock_final_urls = true
 lock_networks = true
 ```
+
+Pick the key that matches the limit:
+
+- `max_account_daily` for a hard ceiling on what the whole account spends.
+- `no_budget_increase` for a campaign that may shrink but not grow.
+- `lock_budget` for a campaign whose budget is set somewhere else, such as a contract or another team.
+- `lock_final_urls` when someone else owns the landing pages.
+- `lock_networks` to state that Search stays on Google search.
+
+The run always sums to `budget.daily`, so the plan has to fit the locked budgets inside it. When `budget.daily` cannot hold the locked budgets plus at least 1.00 for every other campaign, no plan passes. Run `mads optimize` with a `--daily-budget` that leaves room, or take the campaign off the list with `--guardrails`.
 
 ## [catalog]
 
@@ -380,6 +392,7 @@ google_ads.app_id: Google Play takes a package name such as com.example.app, the
 guardrails.max_account_daily: must be greater than 0 with at most 2 decimals
 guardrails.max_account_daily: must be at least budget.daily (50)
 guardrails.no_budget_increase[1]: repeats another campaign
+guardrails.lock_budget[1]: repeats another campaign
 app.store: one app per store: a second app of the same store cannot have its own campaign
 app.id: Google Play takes a package name such as com.example.app, the App Store a numeric id
 ```

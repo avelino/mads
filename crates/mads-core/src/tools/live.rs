@@ -14,7 +14,7 @@ use crate::{
         AdGroup, AssetGroup, Campaign, CampaignKind, Cents, Issue, Keyword, MAX_DESCRIPTIONS,
         MAX_HEADLINES, MatchType, Pin, Rsa, max_asset_texts, normalize,
     },
-    input::Budget,
+    input::{Budget, Guardrails},
     perf::{
         AD_GAP_PCT, AD_JUDGE_CLICKS, AD_JUDGE_CONVERSIONS, AD_TEST_DAYS, ASSET_JUDGE_IMPRESSIONS,
         AdFinding, AdGroupPerf, AdPerf, AssetLabel, AssetPerf, CampaignPerf, DISPLAY_CTR_PCT,
@@ -276,8 +276,22 @@ fn target_rule(b: &Budget) -> Option<String> {
     ))
 }
 
+/// The cap E27 enforces: `budget_cap`, except for a campaign whose lock E44 holds (see
+/// `holds_budget`). The view and E27 both read this, so they never disagree.
+pub(super) fn enforced_cap(
+    live: &Live,
+    b: &Budget,
+    g: &Guardrails,
+    name: &str,
+) -> Option<(&'static str, Cents)> {
+    if super::guardrails::holds_budget(live, g, name) {
+        return None;
+    }
+    budget_cap(live, b, name)
+}
+
 /// For the plan: every campaign as it ran, and campaign totals without keyword detail.
-pub fn business_view(live: &Live, budget: &Budget) -> (Value, Value) {
+pub fn business_view(live: &Live, budget: &Budget, g: &Guardrails) -> (Value, Value) {
     let account = json!({"campaigns": live.baseline.campaigns.iter().map(|c| json!({
         "name": c.name, "kind": c.kind, "intent": c.intent,
         "daily_budget": cents_to_f64(c.daily_budget), "bid_strategy": c.bid_strategy,
@@ -294,7 +308,7 @@ pub fn business_view(live: &Live, budget: &Budget) -> (Value, Value) {
                 if let Some(verdict) = verdict_of(live, budget, &c.name) {
                     o.insert("vs_target".into(), json!(verdict));
                 }
-                if let Some((_, cap)) = budget_cap(live, budget, &c.name) {
+                if let Some((_, cap)) = enforced_cap(live, budget, g, &c.name) {
                     o.insert("budget_cap".into(), json!(cents_to_f64(cap)));
                 }
             }
@@ -1183,7 +1197,11 @@ mod tests {
 
     #[test]
     fn the_plan_reads_the_app_numbers_and_the_rule_about_cheap_installs() {
-        let (_, perf) = business_view(&app_live(true), &targets(None, Some(200)));
+        let (_, perf) = business_view(
+            &app_live(true),
+            &targets(None, Some(200)),
+            &Default::default(),
+        );
         let c = &perf["campaigns"][0];
         assert_eq!(c["app"]["app_installs_seen"], 2000.0);
         assert_eq!(c["app"]["in_app_actions"], 100.0);
@@ -1217,7 +1235,7 @@ mod tests {
             network(Network::Display, 60.0, 22.5),
         ];
         c.accidental_display_clicks = true;
-        let (_, perf) = business_view(&live, &targets(Some(20), None));
+        let (_, perf) = business_view(&live, &targets(Some(20), None), &Default::default());
         let v = &perf["campaigns"][0];
         assert_eq!(v["accidental_display_clicks"], true);
         assert_eq!(v["networks"][1]["network"], "display");
@@ -1251,7 +1269,7 @@ mod tests {
         c.untracked = true;
         c.untracked_reason = Some(NO_ACTION_FOR_STORE.into());
         c.off_goal_actions = vec!["Purchase".into()];
-        let (_, perf) = business_view(&live, &targets(None, None));
+        let (_, perf) = business_view(&live, &targets(None, None), &Default::default());
         let v = &perf["campaigns"][0];
         assert_eq!(v["untracked_reason"], NO_ACTION_FOR_STORE);
         assert_eq!(v["off_goal_actions"][0], "Purchase");
@@ -1265,7 +1283,7 @@ mod tests {
 
     #[test]
     fn reports_that_were_not_read_add_nothing_to_what_the_plan_sees() {
-        let (_, perf) = business_view(&app_live(false), &targets(None, None));
+        let (_, perf) = business_view(&app_live(false), &targets(None, None), &Default::default());
         let v = &perf["campaigns"][0];
         for key in [
             "networks",
@@ -1288,7 +1306,11 @@ mod tests {
 
     #[test]
     fn a_run_without_app_events_shows_nothing_new_to_the_plan() {
-        let (_, perf) = business_view(&app_live(false), &targets(Some(20), None));
+        let (_, perf) = business_view(
+            &app_live(false),
+            &targets(Some(20), None),
+            &Default::default(),
+        );
         assert!(perf["campaigns"][0].get("app").is_none());
         let rules = perf["live_rules"].as_str().unwrap();
         assert!(!rules.contains("cost per install is low"), "{rules}");
@@ -1300,7 +1322,7 @@ mod tests {
     fn the_plan_is_told_about_money_outside_the_run_and_about_drift() {
         use crate::perf::{CampaignDrift, Drift, DriftKind, LiveStatus, OutsideCampaign};
         let mut live = app_live(false);
-        let (_, perf) = business_view(&live, &targets(None, None));
+        let (_, perf) = business_view(&live, &targets(None, None), &Default::default());
         let rules = perf["live_rules"].as_str().unwrap();
         assert!(perf.get("outside_campaigns").is_none() && perf.get("drift").is_none());
         assert!(!rules.contains("outside_campaigns") && !rules.contains("drift lists"));
@@ -1322,7 +1344,7 @@ mod tests {
             }],
             account_budget_pct: Some(150.0),
         };
-        let (_, perf) = business_view(&live, &targets(None, None));
+        let (_, perf) = business_view(&live, &targets(None, None), &Default::default());
         let rules = perf["live_rules"].as_str().unwrap();
         assert!(rules.contains("That money is outside the plan"), "{rules}");
         assert!(rules.contains("This run leaves them running"), "{rules}");
@@ -1338,7 +1360,7 @@ mod tests {
         assert_eq!(perf["drift"]["account_budget_pct"], 150.0);
 
         live.performance.pause_outside_run = vec!["Old".into()];
-        let (_, perf) = business_view(&live, &targets(None, None));
+        let (_, perf) = business_view(&live, &targets(None, None), &Default::default());
         let rules = perf["live_rules"].as_str().unwrap();
         assert!(rules.contains("The import pauses them"), "{rules}");
         assert_eq!(perf["outside_campaigns"][0]["paused_by_the_import"], true);

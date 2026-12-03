@@ -658,7 +658,7 @@ mod tests {
         );
     }
 
-    const OLD_TOML: &str = "[business]\nname = \"Old\"\n\n[budget]\ndaily = 1.0\ncurrency = \"USD\"\nmax_cpc = 2.5\ntarget_cpa = 40.0\ntarget_cpi = 2.5\n\n[export]\nstatus = \"Enabled\"\n\n[campaigns]\nformats = [\"search\", \"demand_gen\"]\n\n[app]\nstore = \"app_store\"\nid = \"123\"\n\n[google_ads]\ncustomer_id = \"123-456-7890\"\ndevices = \"Mobile\"\n\n[guardrails]\nmax_account_daily = 9999.0\nno_budget_increase = [\"Old - Brand\"]\nlock_final_urls = true\n";
+    const OLD_TOML: &str = "[business]\nname = \"Old\"\n\n[budget]\ndaily = 1.0\ncurrency = \"USD\"\nmax_cpc = 2.5\ntarget_cpa = 40.0\ntarget_cpi = 2.5\n\n[export]\nstatus = \"Enabled\"\n\n[campaigns]\nformats = [\"search\", \"demand_gen\"]\n\n[app]\nstore = \"app_store\"\nid = \"123\"\n\n[google_ads]\ncustomer_id = \"123-456-7890\"\ndevices = \"Mobile\"\n\n[guardrails]\nmax_account_daily = 9999.0\nno_budget_increase = [\"Old - Brand\"]\nlock_budget = [\"Old - Search\"]\nlock_final_urls = true\n";
 
     #[tokio::test]
     async fn force_keeps_what_a_person_wrote_by_hand() {
@@ -687,6 +687,7 @@ mod tests {
         assert_eq!(input.google_ads.devices, "Mobile");
         assert_eq!(input.guardrails.max_account_daily, Some(Cents(999_900)));
         assert_eq!(input.guardrails.no_budget_increase, ["Old - Brand"]);
+        assert_eq!(input.guardrails.lock_budget, ["Old - Search"]);
         assert!(input.guardrails.lock_final_urls);
         assert!(events.iter().any(|e| matches!(e, Event::Step { name, detail } if name == "keep" && detail.contains("[campaigns]"))));
         assert!(
@@ -709,6 +710,7 @@ mod tests {
         assert_eq!(input.budget.daily, Cents(5000));
         assert_eq!(input.guardrails.max_account_daily, None);
         assert_eq!(input.guardrails.no_budget_increase, ["Old - Brand"]);
+        assert_eq!(input.guardrails.lock_budget, ["Old - Search"]);
         assert!(input.guardrails.lock_final_urls);
         assert_eq!(
             input.google_ads.customer_id, "123-456-7890",

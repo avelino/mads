@@ -108,7 +108,8 @@ The plan splits the budget and picks the pages, and a prompt alone does not hold
 ```toml
 [guardrails]
 max_account_daily = 120.00
-no_budget_increase = ["Acme - Brand"]
+no_budget_increase = ["App installs"]
+lock_budget = ["Brand"]
 lock_final_urls = true
 lock_networks = true
 ```
@@ -119,8 +120,11 @@ mads optimize out/<run-id> --reports perf/2026-11-03 --guardrails guardrails.tom
 
 - `max_account_daily` caps the whole account, the enabled campaigns outside the run included. A raise that would go over it is refused (`E41`), even for a campaign that lost impression share to budget. When `budget.daily` and the campaigns outside the run already pass the cap, `optimize` exits `1` before it creates a run and says which `--daily-budget` fits, or that `--pause-outside-run` frees the money. A campaign outside the run that is enabled and has no budget in the reports cannot be counted. With a cap set, `optimize` exits `1` and names it: export a campaigns report with the budget column, or pass `--pause-outside-run`. A plan campaign with the same name as a campaign outside the run counts once.
 - `no_budget_increase` names the campaigns that never get a higher daily budget than they run with (`E42`).
+- `lock_budget` names the campaigns that keep exactly the daily budget they run with, up or down (`E44`). The lock wins over `no_budget_increase` and over the `E27` limit for the same campaign, when its budget is known.
 - `lock_final_urls` means the optimizer never rewrites a final URL. New and replacement ads keep the URL its live ads use, and a plan that names another page is refused (`E43`).
 - `lock_networks` keeps Search campaigns on Google search, without Search Partners or Display.
+
+Pick `max_account_daily` for a ceiling on the whole account, `no_budget_increase` for a campaign that may shrink but not grow, and `lock_budget` for one whose budget is set elsewhere, such as a contract or another team. Locked budgets count in `budget.daily` and in the cap, and the plan still sums to `budget.daily`. When `budget.daily` cannot hold the locked budgets plus at least 1.00 for every other campaign, no plan passes. Pass a higher `--daily-budget`, or take the campaign off the list.
 
 The file replaces the guardrails of the base run. It must have the `[guardrails]` table: without it, or with a typo such as `[guardrail]`, `optimize` exits `2` with `no [guardrails] table`. An empty `[guardrails]` table is valid and means no limits. Without `--guardrails` the base run's stay, and they are the ones `business.toml` had when it generated that run. The keys are in the [business.toml reference](../reference/business-toml.md#guardrails).
 

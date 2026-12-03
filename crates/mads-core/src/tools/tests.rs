@@ -778,6 +778,122 @@ async fn upsert_ad_group_errors_do_not_mutate() {
 }
 
 #[tokio::test]
+async fn keep_headlines_and_descriptions_carry_texts_of_the_old_ad_verbatim() {
+    let ws = planned().await;
+    let t = campaign_tools(&ws, "vinellu-catalogo").await;
+    assert!(
+        !t.call("upsert_ad_group", ad_group_args("alamos"))
+            .await
+            .is_error
+    );
+    let mut a = ad_group_args("alamos");
+    a["rsa"]["headlines"] = json!([
+        "alamos malbec",
+        "alamos malbec review",
+        "alamos malbec safra",
+        "Compare antes de abrir"
+    ]);
+    a["rsa"]["descriptions"] = json!(["Outra descricao nova"]);
+    a["rsa"]["keep_headlines"] = json!(["vale a pena provar", "Compare antes de abrir"]);
+    a["rsa"]["keep_descriptions"] = json!(["Descricao do grupo para teste"]);
+    a["rsa"]["headline_pins"] = json!([{"text": "Vale a pena provar", "position": 2}]);
+    a["rsa"]["description_pins"] =
+        json!([{"text": "Descricao do grupo para teste", "position": 1}]);
+    let out = t.call("upsert_ad_group", a).await;
+    assert!(!out.is_error, "{}", out.content);
+    let guard = ws.lock().await;
+    let rsa = &guard.account.campaigns[0].ad_groups[0].rsa;
+    assert_eq!(
+        rsa.headlines,
+        [
+            "alamos malbec",
+            "alamos malbec review",
+            "alamos malbec safra",
+            "Compare antes de abrir",
+            "Vale a pena provar"
+        ],
+        "kept text keeps the old spelling and is not repeated"
+    );
+    assert_eq!(
+        rsa.descriptions,
+        ["Outra descricao nova", "Descricao do grupo para teste"]
+    );
+    assert_eq!(rsa.headline_pins.len(), 1);
+    assert_eq!(rsa.headline_pins[0].position, 2);
+    assert_eq!(rsa.description_pins[0].position, 1);
+}
+
+#[tokio::test]
+async fn keep_and_pin_errors_do_not_mutate() {
+    let ws = planned().await;
+    let t = campaign_tools(&ws, "vinellu-catalogo").await;
+    t.call("upsert_ad_group", ad_group_args("alamos")).await;
+    let before = ws.lock().await.account.campaigns[0].ad_groups[0].clone();
+    let cases: Vec<Case> = vec![
+        (
+            "kept headline the old ad never had",
+            Box::new(|a| a["rsa"]["keep_headlines"] = json!(["Texto que nunca existiu"])),
+            "E39",
+        ),
+        (
+            "kept description the old ad never had",
+            Box::new(|a| a["rsa"]["keep_descriptions"] = json!(["Descricao que nunca existiu"])),
+            "E39",
+        ),
+        (
+            "pin of a text that is not in the ad",
+            Box::new(|a| {
+                a["rsa"]["headline_pins"] = json!([{"text": "Outro texto", "position": 1}])
+            }),
+            "E39",
+        ),
+        (
+            "headline pin at position 4",
+            Box::new(|a| {
+                a["rsa"]["headline_pins"] = json!([{"text": "Vale a pena provar", "position": 4}])
+            }),
+            "E38",
+        ),
+        (
+            "description pin at position 3",
+            Box::new(|a| {
+                a["rsa"]["description_pins"] =
+                    json!([{"text": "Descricao do grupo para teste", "position": 3}])
+            }),
+            "E38",
+        ),
+    ];
+    for (label, mutate, code) in cases {
+        let mut a = ad_group_args("alamos");
+        mutate(&mut a);
+        let out = t.call("upsert_ad_group", a).await;
+        assert!(out.is_error, "{label}");
+        assert!(
+            error_codes(&out).contains(&code.to_string()),
+            "{label}: {:?}",
+            error_codes(&out)
+        );
+        assert_eq!(
+            ws.lock().await.account.campaigns[0].ad_groups[0],
+            before,
+            "{label} mutated the workspace"
+        );
+    }
+}
+
+#[tokio::test]
+async fn keep_with_no_old_ad_group_is_refused() {
+    let ws = planned().await;
+    let t = campaign_tools(&ws, "vinellu-catalogo").await;
+    let mut a = ad_group_args("alamos");
+    a["rsa"]["keep_headlines"] = json!(["Vale a pena provar"]);
+    let out = t.call("upsert_ad_group", a).await;
+    assert!(out.is_error);
+    assert!(error_codes(&out).contains(&"E39".to_string()));
+    assert!(ws.lock().await.account.campaigns[0].ad_groups.is_empty());
+}
+
+#[tokio::test]
 async fn warnings_are_returned_but_do_not_block() {
     let ws = planned().await;
     let t = campaign_tools(&ws, "vinellu-catalogo").await;
@@ -1626,7 +1742,7 @@ async fn image_campaign_brief_shows_its_live_asset_groups_and_labels() {
         .await
         .content["result"];
     assert_eq!(r["live"]["name"], "tintos");
-    assert_eq!(r["performance"]["assets"][0]["label"], "Baixo");
+    assert_eq!(r["performance"]["assets"][0]["label"], "low");
 }
 
 fn tool_names(t: &MissionTools) -> Vec<String> {
@@ -2028,4 +2144,378 @@ async fn an_untracked_campaign_does_not_bid_higher_e28() {
         "the bid it ran with is fine: {}",
         out.content
     );
+}
+
+// ---- ad level optimization ----
+
+fn rated(text: &str, label: crate::perf::AssetLabel, impressions: u64) -> crate::perf::AssetPerf {
+    crate::perf::AssetPerf {
+        text: text.into(),
+        kind: "Headline".into(),
+        label,
+        label_text: String::new(),
+        impressions,
+        clicks: 0,
+        cost: crate::google::Cents(0),
+        conversions: 0.0,
+        ctr_pct: None,
+        pinned: None,
+        status: None,
+    }
+}
+
+/// The live fixture with rated assets in the `alamos` group. `thin` is the campaign flag.
+async fn live_with_assets(thin: bool) -> SharedWorkspace {
+    use crate::perf::AssetLabel::{Best, Low};
+    let ws = live_planned().await;
+    {
+        let mut guard = ws.lock().await;
+        let p = &mut guard.live.as_mut().unwrap().performance.campaigns[0];
+        p.thin = thin;
+        let mut best = rated("Compare antes de abrir", Best, 900);
+        best.pinned = Some(2);
+        p.ad_groups[0].assets = vec![best, rated("Vale a pena provar", Low, 500)];
+    }
+    ws
+}
+
+fn texts_of(out: &ToolOutput, key: &str) -> Vec<String> {
+    out.content["result"]["performance"]["ad_groups"][0][key]
+        .as_array()
+        .map(|a| a.iter().map(|v| v.to_string()).collect())
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn the_brief_counts_assets_per_group_and_the_rules_tell_the_ad_rule() {
+    let ws = live_with_assets(false).await;
+    let t = campaign_tools(&ws, "vinellu-catalogo").await;
+    let out = t.call("get_brief", json!({})).await;
+    let g = &out.content["result"]["performance"]["ad_groups"][0];
+    assert_eq!(g["ads"]["assets"]["best"], 1, "{g}");
+    assert_eq!(g["ads"]["assets"]["low"], 1);
+    assert_eq!(g["ads"]["findings"][0]["finding"], "low_assets");
+    let rules = out.content["result"]["performance"]["live_rules"]
+        .as_str()
+        .unwrap();
+    assert!(rules.contains("W16") && rules.contains("E40"), "{rules}");
+    assert!(
+        texts_of(&out, "keywords").is_empty(),
+        "the brief stays a summary"
+    );
+}
+
+#[tokio::test]
+async fn a_thin_campaign_gets_no_ad_findings() {
+    let ws = live_with_assets(true).await;
+    let t = campaign_tools(&ws, "vinellu-catalogo").await;
+    let out = t.call("get_brief", json!({})).await;
+    let g = &out.content["result"]["performance"]["ad_groups"][0];
+    assert_eq!(g["ads"]["assets"]["low"], 1, "counts stay");
+    assert!(g["ads"].get("findings").is_none(), "{g}");
+}
+
+#[tokio::test]
+async fn the_detail_shows_ads_and_assets_with_their_pins() {
+    let ws = live_with_assets(false).await;
+    {
+        let mut guard = ws.lock().await;
+        let ad = crate::perf::AdPerf {
+            id: "9".into(),
+            ad_strength: crate::perf::AdStrength::Poor,
+            ..Default::default()
+        };
+        guard.live.as_mut().unwrap().performance.campaigns[0].ad_groups[0].ads = vec![ad];
+    }
+    let t = campaign_tools(&ws, "vinellu-catalogo").await;
+    let r = &t
+        .call("get_ad_group_performance", json!({"ad_group": "alamos"}))
+        .await
+        .content["result"];
+    assert_eq!(r["performance"]["assets"][0]["pinned"], 2);
+    assert_eq!(r["performance"]["ads"][0]["ad_strength"], "poor");
+}
+
+#[tokio::test]
+async fn dropping_a_best_text_puts_it_back_w16_and_keeps_its_pin() {
+    let ws = live_with_assets(false).await;
+    {
+        // The run's ad pinned the winner to position 2.
+        let mut guard = ws.lock().await;
+        let live = guard.live.as_mut().unwrap();
+        let rsa = &mut live.baseline.campaigns[0].ad_groups[0].rsa;
+        rsa.headline_pins = vec![crate::google::Pin {
+            text: "Compare antes de abrir".into(),
+            position: 2,
+        }];
+    }
+    let t = live_detail(&ws).await;
+    let mut a = ad_group_args("alamos");
+    a["rsa"]["headlines"] = json!([
+        "alamos malbec",
+        "alamos malbec review",
+        "alamos malbec safra",
+        "Texto novo diferente",
+        "Outro novo texto"
+    ]);
+    let out = t.call("upsert_ad_group", a).await;
+    assert!(!out.is_error, "{}", out.content);
+    assert!(
+        warning_codes(&out).contains(&"W16".to_string()),
+        "{}",
+        out.content
+    );
+    let guard = ws.lock().await;
+    let rsa = &guard.account.campaigns[0].ad_groups[0].rsa;
+    assert!(rsa.headlines.iter().any(|h| h == "Compare antes de abrir"));
+    assert_eq!(rsa.headline_pins.len(), 1);
+}
+
+#[tokio::test]
+async fn repeating_a_low_text_is_refused_e40_and_changes_nothing() {
+    let ws = live_with_assets(false).await;
+    let before = ws.lock().await.account.clone();
+    let t = live_detail(&ws).await;
+    let out = t.call("upsert_ad_group", ad_group_args("alamos")).await;
+    assert_eq!(error_codes(&out), ["E40"], "{}", out.content);
+    assert_eq!(ws.lock().await.account, before);
+}
+
+#[tokio::test]
+async fn replacing_a_low_text_and_keeping_the_best_is_clean() {
+    let ws = live_with_assets(false).await;
+    let t = live_detail(&ws).await;
+    let mut a = ad_group_args("alamos");
+    a["rsa"]["headlines"] = json!([
+        "alamos malbec",
+        "alamos malbec review",
+        "alamos malbec safra",
+        "Texto novo diferente",
+        "Compare antes de abrir"
+    ]);
+    let out = t.call("upsert_ad_group", a).await;
+    assert!(!out.is_error, "{}", out.content);
+    assert!(
+        !warning_codes(&out).contains(&"W16".to_string()),
+        "{}",
+        out.content
+    );
+}
+
+#[tokio::test]
+async fn a_thin_campaign_may_repeat_a_low_text() {
+    let ws = live_with_assets(true).await;
+    let t = live_detail(&ws).await;
+    let out = t.call("upsert_ad_group", ad_group_args("alamos")).await;
+    assert!(error_codes(&out).is_empty(), "{}", out.content);
+}
+
+#[tokio::test]
+async fn a_text_rated_low_that_converted_is_replaced_not_restored() {
+    let ws = live_with_assets(false).await;
+    {
+        let mut guard = ws.lock().await;
+        let p = &mut guard.live.as_mut().unwrap().performance.campaigns[0];
+        p.ad_groups[0].assets[1].conversions = 2.0;
+    }
+    let t = live_detail(&ws).await;
+    let out = t.call("upsert_ad_group", ad_group_args("alamos")).await;
+    assert_eq!(error_codes(&out), ["E40"], "repeating it is refused");
+    let mut a = ad_group_args("alamos");
+    a["rsa"]["headlines"] = json!([
+        "alamos malbec",
+        "alamos malbec review",
+        "alamos malbec safra",
+        "Texto novo diferente",
+        "Compare antes de abrir"
+    ]);
+    let out = t.call("upsert_ad_group", a).await;
+    assert!(!out.is_error, "{}", out.content);
+    assert!(
+        !warning_codes(&out).contains(&"W16".to_string()),
+        "the Low text stays out: {}",
+        out.content
+    );
+}
+
+#[tokio::test]
+async fn keep_headlines_reads_the_ad_that_ran_on_the_first_upsert_of_a_live_group() {
+    let ws = live_with_assets(false).await;
+    ws.lock().await.account.campaigns[0].ad_groups.clear();
+    let t = live_detail(&ws).await;
+    let mut a = ad_group_args("alamos");
+    a["rsa"]["headlines"] = json!([
+        "alamos malbec",
+        "alamos malbec review",
+        "alamos malbec safra",
+        "Texto novo diferente"
+    ]);
+    a["rsa"]["keep_headlines"] = json!(["Compare antes de abrir"]);
+    let out = t.call("upsert_ad_group", a).await;
+    assert!(!out.is_error, "{}", out.content);
+    let guard = ws.lock().await;
+    let rsa = &guard.account.campaigns[0].ad_groups[0].rsa;
+    assert!(rsa.headlines.iter().any(|h| h == "Compare antes de abrir"));
+}
+
+#[tokio::test]
+async fn a_second_upsert_can_keep_a_text_the_first_one_dropped() {
+    let ws = live_with_assets(false).await;
+    let t = live_detail(&ws).await;
+    let mut first = ad_group_args("alamos");
+    first["rsa"]["headlines"] = json!([
+        "alamos malbec",
+        "alamos malbec safra",
+        "alamos",
+        "Texto novo diferente"
+    ]);
+    let out = t.call("upsert_ad_group", first).await;
+    assert!(!out.is_error, "{}", out.content);
+    let mut second = ad_group_args("alamos");
+    second["rsa"]["headlines"] = json!([
+        "alamos malbec",
+        "alamos malbec safra",
+        "alamos",
+        "Texto novo diferente"
+    ]);
+    second["rsa"]["keep_headlines"] = json!(["alamos malbec review"]);
+    let out = t.call("upsert_ad_group", second).await;
+    assert!(!out.is_error, "{}", out.content);
+    let guard = ws.lock().await;
+    let rsa = &guard.account.campaigns[0].ad_groups[0].rsa;
+    assert!(rsa.headlines.iter().any(|h| h == "alamos malbec review"));
+}
+
+#[tokio::test]
+async fn keep_headlines_refuses_a_text_neither_ad_has_e39() {
+    let ws = live_with_assets(false).await;
+    let t = live_detail(&ws).await;
+    let mut a = ad_group_args("alamos");
+    a["rsa"]["headlines"] = json!([
+        "alamos malbec",
+        "alamos malbec review",
+        "alamos malbec safra",
+        "Texto novo diferente"
+    ]);
+    a["rsa"]["keep_headlines"] = json!(["Texto que nunca existiu"]);
+    let out = t.call("upsert_ad_group", a).await;
+    assert_eq!(error_codes(&out), ["E39"], "{}", out.content);
+}
+
+/// An image campaign with its asset group "tintos" as it ran and these rated headlines.
+async fn image_live_with(rows: &[(&str, &str, u32)]) -> SharedWorkspace {
+    let ws = image_planned().await;
+    let t = pmax_tools(&ws).await;
+    let out = t.call("upsert_asset_group", asset_group_args()).await;
+    assert!(!out.is_error, "{}", out.content);
+    let mut guard = ws.lock().await;
+    let baseline = guard.account.clone();
+    let name = baseline
+        .campaigns
+        .iter()
+        .find(|c| c.slug == "vinellu-pmax")
+        .map(|c| c.name.clone())
+        .unwrap();
+    let mut csv = String::from(
+        "Recurso,Tipo de recurso,Campanha,Grupo de anúncios,Classificação de desempenho,Impr.\n",
+    );
+    for (text, label, impr) in rows {
+        csv.push_str(&format!("{text},Título,{name},tintos,{label},{impr}\n"));
+    }
+    let files = vec![("a.csv".to_string(), crate::perf::read_table(csv.as_bytes()))];
+    let performance = crate::perf::digest(&files, &baseline);
+    guard.live = Some(crate::perf::Live {
+        baseline,
+        performance,
+    });
+    drop(guard);
+    ws
+}
+
+#[tokio::test]
+async fn an_asset_group_may_not_repeat_a_low_text_e40() {
+    let ws = image_live_with(&[("Titulo numero 1", "Baixo", 900)]).await;
+    // Asset rows alone leave the campaign thin, and thin data moves nothing.
+    for c in &mut ws.lock().await.live.as_mut().unwrap().performance.campaigns {
+        c.thin = false;
+    }
+    let before = ws.lock().await.account.clone();
+    let t = pmax_tools(&ws).await;
+    t.call("get_ad_group_performance", json!({"ad_group": "tintos"}))
+        .await;
+    let out = t.call("upsert_asset_group", asset_group_args()).await;
+    assert_eq!(error_codes(&out), ["E40"], "{}", out.content);
+    assert_eq!(ws.lock().await.account, before);
+}
+
+#[tokio::test]
+async fn an_asset_group_gets_back_a_best_text_it_dropped_w16() {
+    let ws = image_live_with(&[("Titulo numero 1", "Melhor", 900)]).await;
+    let t = pmax_tools(&ws).await;
+    t.call("get_ad_group_performance", json!({"ad_group": "tintos"}))
+        .await;
+    let mut a = asset_group_args();
+    a["headlines"] = json!(["Outro titulo 1", "Outro titulo 2", "Outro titulo 3"]);
+    let out = t.call("upsert_asset_group", a).await;
+    assert!(!out.is_error, "{}", out.content);
+    assert!(
+        warning_codes(&out).contains(&"W16".to_string()),
+        "{}",
+        out.content
+    );
+    let guard = ws.lock().await;
+    let g = &guard.account.campaigns[1].asset_groups[0];
+    assert!(g.headlines.iter().any(|h| h == "Titulo numero 1"));
+}
+
+/// The live account of `image_live_with`, its reports read as an App campaign's: the column that
+/// types a text is `Tipo de campo`, and the campaign is no longer thin.
+async fn app_live_with(label: &str, impressions: u32) -> (crate::perf::Live, String) {
+    let ws = image_live_with(&[]).await;
+    let baseline = ws.lock().await.live.as_ref().unwrap().baseline.clone();
+    let name = baseline.campaigns[1].name.clone();
+    let csv = format!(
+        "Recurso,Tipo de campo,Campanha,Grupo de anúncios,Desempenho,Impr.\nTitulo numero 1,Título,{name},tintos,{label},{impressions}\n"
+    );
+    let files = vec![("a.csv".to_string(), crate::perf::read_table(csv.as_bytes()))];
+    let mut performance = crate::perf::digest(&files, &baseline);
+    for c in &mut performance.campaigns {
+        c.thin = false;
+    }
+    (
+        crate::perf::Live {
+            baseline,
+            performance,
+        },
+        name,
+    )
+}
+
+#[tokio::test]
+async fn an_app_asset_group_may_not_repeat_a_low_text_e40() {
+    let (live, name) = app_live_with("Baixo", 900).await;
+    let mut g = live.baseline.campaigns[1].asset_groups[0].clone();
+    let issues = super::live::guard_ran_assets(
+        &live,
+        &name,
+        crate::google::CampaignKind::AppInstalls,
+        &mut g,
+    );
+    let codes: Vec<&str> = issues.iter().map(|i| i.code.as_str()).collect();
+    assert_eq!(codes, ["E40"], "{issues:?}");
+}
+
+#[tokio::test]
+async fn an_app_asset_group_gets_back_a_best_text_it_dropped_w16() {
+    let (live, name) = app_live_with("Melhor", 900).await;
+    let mut g = live.baseline.campaigns[1].asset_groups[0].clone();
+    g.headlines = texts("Outro titulo", 5);
+    let issues = super::live::guard_ran_assets(
+        &live,
+        &name,
+        crate::google::CampaignKind::AppInstalls,
+        &mut g,
+    );
+    assert!(issues.iter().any(|i| i.code == "W16"), "{issues:?}");
+    assert!(g.headlines.iter().any(|h| h == "Titulo numero 1"));
 }

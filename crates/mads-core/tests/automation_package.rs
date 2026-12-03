@@ -108,6 +108,7 @@ fn group(name: &str, keywords: Vec<Keyword>) -> AdGroup {
             descriptions: vec!["Nota e safras".into()],
             path1: Some("vinhos".into()),
             path2: None,
+            ..Default::default()
         },
     }
 }

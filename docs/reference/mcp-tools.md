@@ -306,6 +306,12 @@ Creates or replaces one planned ad group.
 | `descriptions` | string array | yes | 1 to 2, at most 90 characters. |
 | `path1` | string | no | At most 15 characters. Empty for none. |
 | `path2` | string | no | At most 15 characters. Needs `path1`. |
+| `keep_headlines` | string array | no | Headlines of the ad this ad group has now, kept word for word. Added after `headlines`, once each. A text the current ad does not have fails `E39`, and so does any keep with no current ad. |
+| `keep_descriptions` | string array | no | Same for descriptions. |
+| `headline_pins` | array | no | `{"text", "position"}`, position 1 to 3. The text must be one of the ad group's own headlines (`E38`, `E39`). A headline pinned to position 1 takes the place of the main keyword, so `E36` is skipped. |
+| `description_pins` | array | no | `{"text", "position"}`, position 1 or 2. |
+
+Replacing an ad group replaces its whole RSA. In `mads optimize` use `keep_*` to hold the winners and write only the replacements. A call that fails changes nothing.
 
 mads expands the keywords, merges the RSA with the brand kit, validates the ad group and replaces any ad group with the same name. Result.
 
@@ -313,7 +319,7 @@ mads expands the keywords, merges the RSA with the brand kit, validates the ad g
 {"ad_group": "marca-vinellu", "keywords": 8, "negatives": 0, "merged_headlines": 15, "merged_descriptions": 4}
 ```
 
-Codes: `E01`, `E02`, `E03`, `E04`, `E05`, `E07`, `E08`, `E09`, `E11`, `E12`, `E13`, `E14`, `E22`, `E23`, `E26`, `E34`, `E35`, `E36`, `E37`. Warnings `W01`, `W02`, `W03`, `W04`, `W09`, `W15`. In `mads optimize` also `LIVE_DETAIL`, `E28` and `W10`. Only issues on this ad group are reported.
+Codes: `E01`, `E02`, `E03`, `E04`, `E05`, `E07`, `E08`, `E09`, `E11`, `E12`, `E13`, `E14`, `E22`, `E23`, `E26`, `E34`, `E35`, `E36`, `E37`, `E38`, `E39`. Warnings `W01`, `W02`, `W03`, `W04`, `W09`, `W15`. In `mads optimize` also `LIVE_DETAIL`, `E28` and `W10`. Only issues on this ad group are reported.
 
 ### set_campaign_negatives
 

@@ -192,6 +192,21 @@ mod tests {
             "rsa_needed",
             "In a `competitor` campaign",
             "its words in order",
+            "Rewriting ads on a live account",
+            "rsa.keep_headlines",
+            "rsa.keep_descriptions",
+            "rsa.headline_pins",
+            "rsa.description_pins",
+            "LowAssets",
+            "WeakAds",
+            "NoBestAsset",
+            "E38",
+            "E39",
+            "E40",
+            "W16",
+            "no A/B",
+            "pause the old ad",
+            "ad numbers",
         ] {
             assert!(
                 m.system.contains(rule),
@@ -232,9 +247,17 @@ mod tests {
             "in any order",
             "W15",
             "every item of the account",
+            "WeakAds",
+            "LowAssets",
+            "ad numbers",
         ] {
             assert!(p.system.contains(rule), "plan prompt misses rule: {rule}");
         }
+        let fresh = plan_mission(&full_input(), false);
+        assert!(
+            !fresh.system.contains("LowAssets"),
+            "a run with no live account has no ad findings to talk about"
+        );
     }
 
     #[test]
@@ -260,6 +283,11 @@ mod tests {
             "Best or Good",
             "get_ad_group_performance",
             "LIVE_DETAIL",
+            "LowAssets",
+            "E40",
+            "W16",
+            "no A/B",
+            "pauses the old one",
         ] {
             assert!(m.system.contains(needle), "image prompt misses {needle}");
         }

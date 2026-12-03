@@ -148,6 +148,7 @@ fn automated() -> Campaign {
         descriptions: vec!["Rated by drinkers.".into()],
         path1: Some("wines".into()),
         path2: None,
+        ..Default::default()
     };
     c.ad_groups = vec![alamos, group("Long", vec![])];
     c.negatives = vec![kw("vinegar", MatchType::Phrase)];
@@ -169,6 +170,7 @@ fn brand() -> Campaign {
         descriptions: vec!["The wine app.".into()],
         path1: Some("app".into()),
         path2: Some("now".into()),
+        ..Default::default()
     };
     c.ad_groups = vec![g];
     c.negatives = vec![kw("free", MatchType::Phrase)];

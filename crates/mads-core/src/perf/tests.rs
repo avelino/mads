@@ -323,12 +323,138 @@ fn assets_report_gives_each_text_its_label() {
         (
             assets[0].text.as_str(),
             assets[0].kind.as_str(),
-            assets[0].label.as_str(),
+            assets[0].label,
+            assets[0].label_text.as_str(),
             assets[0].impressions
         ),
-        ("Descubra seu vinho", "Título", "Melhor", 1200)
+        (
+            "Descubra seu vinho",
+            "Título",
+            AssetLabel::Best,
+            "Melhor",
+            1200
+        )
     );
-    assert_eq!(assets[1].label, "Baixo");
+    assert_eq!(assets[1].label, AssetLabel::Low);
+}
+
+#[test]
+fn asset_labels_read_in_both_languages() {
+    for (text, want) in [
+        ("Melhor", AssetLabel::Best),
+        ("Best", AssetLabel::Best),
+        ("Bom", AssetLabel::Good),
+        ("Good", AssetLabel::Good),
+        ("Baixo", AssetLabel::Low),
+        ("Low", AssetLabel::Low),
+        ("Aprendendo", AssetLabel::Learning),
+        ("Learning", AssetLabel::Learning),
+        ("Pendente", AssetLabel::Pending),
+        ("Pending", AssetLabel::Pending),
+        ("", AssetLabel::Unknown),
+        ("--", AssetLabel::Unknown),
+        ("Excelente", AssetLabel::Unknown),
+    ] {
+        assert_eq!(AssetLabel::parse(text), want, "{text:?}");
+    }
+}
+
+#[test]
+fn an_asset_carries_its_numbers_pin_and_status() {
+    let csv = "Relatório de recursos\n3 de outubro de 2026 - 5 de outubro de 2026\nRecurso,Tipo de recurso,Campanha,Grupo de anúncios,Status do recurso,Posição fixada,Classificação de desempenho,Impr.,Cliques,Custo,Conversões\nDescubra seu vinho,Título,\"Catálogo: uvas\",Uvas tintas,Ativado,Posição 1,Melhor,\"1.200\",60,\"30,50\",\"2,00\"\nSem pin,Título,\"Catálogo: uvas\",Uvas tintas,Pausado,--,Bom,0,0,\"0,00\",\"0,00\"\n";
+    let p = digest(&[("a.csv".into(), read_table(csv.as_bytes()))], &account());
+    let a = &p.campaigns[0].ad_groups[0].assets;
+    assert_eq!(a[0].clicks, 60);
+    assert_eq!(a[0].cost, Cents(3050));
+    assert_eq!(a[0].conversions, 2.0);
+    assert_eq!(a[0].ctr_pct, Some(5.0));
+    assert_eq!(a[0].pinned, Some(1));
+    assert_eq!(a[0].status, Some(LiveStatus::Enabled));
+    assert_eq!(a[1].pinned, None);
+    assert_eq!(a[1].status, Some(LiveStatus::Paused));
+    assert_eq!(a[1].ctr_pct, None);
+    assert_eq!(a[1].cost, Cents(0));
+}
+
+#[test]
+fn asset_group_assets_of_an_image_campaign_are_read() {
+    let csv = "Asset group asset report\nOct 3, 2026 - Oct 5, 2026\nAsset,Asset type,Asset group,Campaign,Performance,Impr.,Clicks,Cost\nhero.png,Image,Tintos,\"Catálogo: uvas\",Low,\"2,000\",10,12.40\n";
+    let p = digest(&[("a.csv".into(), read_table(csv.as_bytes()))], &account());
+    let g = &p.campaigns[0].ad_groups[0];
+    assert_eq!(g.name, "Tintos");
+    assert_eq!(g.assets[0].text, "hero.png");
+    assert_eq!(g.assets[0].kind, "Image");
+    assert_eq!(g.assets[0].label, AssetLabel::Low);
+    assert_eq!(g.assets[0].cost, Cents(1240));
+}
+
+#[test]
+fn app_ad_assets_read_the_field_type() {
+    let csv = "Relatório de recursos\n3 de outubro de 2026 - 5 de outubro de 2026\nRecurso,Tipo de campo,Campanha,Grupo de anúncios,Desempenho,Impr.\nBaixe agora,Título,\"Catálogo: uvas\",Uvas tintas,Aprendendo,100\n";
+    let p = digest(&[("a.csv".into(), read_table(csv.as_bytes()))], &account());
+    let a = &p.campaigns[0].ad_groups[0].assets[0];
+    assert_eq!(a.kind, "Título");
+    assert_eq!(a.label, AssetLabel::Learning);
+}
+
+const ADS_PT: &str = "Relatório de anúncios\n3 de outubro de 2026 - 5 de outubro de 2026\nStatus do anúncio,Código do anúncio,URL final,Título 1,Posição do título 1,Título 2,Posição do título 2,Título 3,Descrição 1,Posição da descrição 1,Descrição 2,Campanha,Grupo de anúncios,Status,Qualidade do anúncio,Tipo de anúncio,Impr.,Cliques,Custo,Conversões\nAtivado,111,https://x.test,Vinho,Posição 1,Malbec,--,--,Compre já,--,Entrega rápida,\"Catálogo: uvas\",Uvas tintas,Qualificado,Média,Anúncio responsivo de pesquisa,\"1.000\",50,\"20,00\",\"3,00\"\nPausado,222,https://x.test,Outro,--,--,--,--,Texto,Posição 2,--,\"Catálogo: uvas\",Uvas tintas,Qualificado,Ruim,Anúncio responsivo de pesquisa,5,0,\"0,00\",\"0,00\"\nAtivado,333,https://x.test,Fora,--,--,--,--,Texto,--,--,Outra campanha,G,Qualificado,Boa,Anúncio responsivo de pesquisa,5,0,\"0,00\",\"0,00\"\n";
+
+#[test]
+fn an_ads_report_gives_each_ad_of_the_group() {
+    let p = digest(
+        &[("ads.csv".into(), read_table(ADS_PT.as_bytes()))],
+        &account(),
+    );
+    assert_eq!(p.reports[0].kind, ReportKind::Ads);
+    assert_eq!(p.ignored_campaigns, ["Outra campanha"]);
+    let ads = &p.campaigns[0].ad_groups[0].ads;
+    assert_eq!(ads.len(), 2);
+    assert_eq!(ads[0].id, "111");
+    assert_eq!(ads[0].status, Some(LiveStatus::Enabled));
+    assert_eq!(ads[0].ad_strength, AdStrength::Average);
+    assert_eq!(ads[0].final_url, "https://x.test");
+    let h: Vec<(&str, Option<u8>)> = ads[0]
+        .headlines
+        .iter()
+        .map(|t| (t.text.as_str(), t.pin))
+        .collect();
+    assert_eq!(h, [("Vinho", Some(1)), ("Malbec", None)]);
+    let d: Vec<(&str, Option<u8>)> = ads[1]
+        .descriptions
+        .iter()
+        .map(|t| (t.text.as_str(), t.pin))
+        .collect();
+    assert_eq!(d, [("Texto", Some(2))]);
+    assert_eq!(ads[0].descriptions.len(), 2);
+    assert_eq!(ads[0].metrics.clicks, 50);
+    assert_eq!(ads[0].metrics.cost, 20.0);
+    assert_eq!(ads[0].metrics.ctr_pct, Some(5.0));
+    assert_eq!(ads[1].status, Some(LiveStatus::Paused));
+    assert_eq!(ads[1].ad_strength, AdStrength::Poor);
+}
+
+#[test]
+fn an_english_ads_report_reads_the_same() {
+    let csv = "Ads report\nOct 3, 2026 - Oct 5, 2026\nAd status,Ad ID,Final URL,Headline 1,Headline 1 position,Description 1,Description 1 position,Campaign,Ad group,Ad strength,Ad type,Impr.,Clicks,Cost\nEnabled,9,https://x.test,Wine,3,Buy,--,\"Catálogo: uvas\",Uvas tintas,Good,Responsive search ad,\"1,000\",10,5.50\n";
+    let p = digest(&[("a.csv".into(), read_table(csv.as_bytes()))], &account());
+    let ad = &p.campaigns[0].ad_groups[0].ads[0];
+    assert_eq!(ad.ad_strength, AdStrength::Good);
+    assert_eq!(ad.headlines[0].pin, Some(3));
+    assert_eq!(ad.descriptions[0].pin, None);
+    assert_eq!(ad.ad_type, "Responsive search ad");
+}
+
+#[test]
+fn the_other_pt_br_names_of_the_ad_columns_read_and_pins_stay_in_range() {
+    let csv = "Relatório de anúncios\n3 de outubro de 2026 - 5 de outubro de 2026\nStatus do anúncio,ID do anúncio,Título 1,Posição do título 1,Título 2,Posição do título 2,Descrição 1,Posição da descrição 1,Descrição 2,Posição da descrição 2,Campanha,Grupo de anúncios,Eficácia do anúncio,Impr.\nAtivado,7,Vinho,Posição 3,Malbec,Posição 12,Compre,Posição 3,Entrega,Posição 2,\"Catálogo: uvas\",Uvas tintas,Ruim,100\n";
+    let p = digest(&[("a.csv".into(), read_table(csv.as_bytes()))], &account());
+    let ad = &p.campaigns[0].ad_groups[0].ads[0];
+    assert_eq!(ad.id, "7");
+    assert_eq!(ad.ad_strength, AdStrength::Poor);
+    assert_eq!(ad.headlines[0].pin, Some(3));
+    assert_eq!(ad.headlines[1].pin, None, "12 is no position");
+    assert_eq!(ad.descriptions[0].pin, None, "descriptions stop at 2");
+    assert_eq!(ad.descriptions[1].pin, Some(2));
 }
 
 /// The by-day campaign report Google exports with `Segment > Day`: one row per campaign per day.
@@ -445,10 +571,14 @@ fn missing_reports_are_named() {
         [
             ReportKind::Keywords,
             ReportKind::SearchTerms,
-            ReportKind::Assets
+            ReportKind::Assets,
+            ReportKind::Ads
         ]
     );
-    assert_eq!(digest_all().missing_reports, [ReportKind::Assets]);
+    assert_eq!(
+        digest_all().missing_reports,
+        [ReportKind::Assets, ReportKind::Ads]
+    );
 }
 
 #[test]
@@ -883,4 +1013,129 @@ fn without_a_campaigns_report_nothing_is_known_of_the_campaigns_outside() {
 fn digest_all_without_campaigns() -> Performance {
     let files = vec![("palavras.csv".to_string(), read_table(KEYWORDS.as_bytes()))];
     digest(&files, &account())
+}
+
+fn asset_perf(text: &str, label: AssetLabel, impressions: u64) -> AssetPerf {
+    AssetPerf {
+        text: text.into(),
+        kind: "Headline".into(),
+        label,
+        label_text: String::new(),
+        impressions,
+        clicks: 0,
+        cost: Cents(0),
+        conversions: 0.0,
+        ctr_pct: None,
+        pinned: None,
+        status: None,
+    }
+}
+
+fn ad_perf(strength: AdStrength, impressions: u64) -> AdPerf {
+    let mut ad = AdPerf {
+        ad_strength: strength,
+        ..Default::default()
+    };
+    ad.metrics.impressions = impressions;
+    ad
+}
+
+fn group_with(assets: Vec<AssetPerf>, ads: Vec<AdPerf>, conversions: f64) -> AdGroupPerf {
+    let mut g = AdGroupPerf {
+        assets,
+        ads,
+        ..Default::default()
+    };
+    g.metrics = Some(Metrics {
+        conversions,
+        ..Default::default()
+    });
+    g
+}
+
+#[test]
+fn ad_findings_name_low_assets_that_ran() {
+    let g = group_with(
+        vec![
+            asset_perf("fraco", AssetLabel::Low, 500),
+            asset_perf("novo", AssetLabel::Low, 10),
+            asset_perf("bom", AssetLabel::Best, 900),
+        ],
+        Vec::new(),
+        0.0,
+    );
+    assert_eq!(
+        g.ad_findings(false),
+        vec![AdFinding::LowAssets {
+            texts: vec!["fraco".into()]
+        }],
+        "a Low asset with too few impressions is not judged yet"
+    );
+    let mut spent = asset_perf("caro", AssetLabel::Low, 5);
+    spent.cost = Cents(300);
+    let g = group_with(vec![spent], Vec::new(), 0.0);
+    assert_eq!(
+        g.ad_findings(false),
+        vec![AdFinding::LowAssets {
+            texts: vec!["caro".into()]
+        }],
+        "spend is enough to judge"
+    );
+}
+
+#[test]
+fn ad_findings_flag_weak_ads_and_a_converting_group_without_a_best_asset() {
+    let g = group_with(
+        vec![asset_perf("a", AssetLabel::Good, 400)],
+        vec![
+            ad_perf(AdStrength::Poor, 300),
+            ad_perf(AdStrength::Excellent, 300),
+            ad_perf(AdStrength::Poor, 0),
+        ],
+        4.0,
+    );
+    assert_eq!(
+        g.ad_findings(false),
+        vec![AdFinding::WeakAds { count: 1 }, AdFinding::NoBestAsset]
+    );
+    let mut paused = ad_perf(AdStrength::Poor, 300);
+    paused.status = Some(LiveStatus::Paused);
+    let g = group_with(Vec::new(), vec![paused], 0.0);
+    assert!(g.ad_findings(false).is_empty(), "a paused ad is not weak");
+}
+
+#[test]
+fn ad_findings_say_nothing_without_ratings_or_with_thin_data() {
+    let unrated = group_with(
+        vec![asset_perf("a", AssetLabel::Unknown, 900)],
+        Vec::new(),
+        4.0,
+    );
+    assert!(unrated.ad_findings(false).is_empty());
+    let thin = group_with(
+        vec![asset_perf("a", AssetLabel::Low, 900)],
+        vec![ad_perf(AdStrength::Poor, 900)],
+        4.0,
+    );
+    assert!(thin.ad_findings(true).is_empty(), "thin moves nothing");
+}
+
+#[test]
+fn performance_findings_list_the_ads_to_replace() {
+    let mut p = Performance::default();
+    p.campaigns.push(CampaignPerf {
+        name: "Camp".into(),
+        ad_groups: vec![AdGroupPerf {
+            name: "g1".into(),
+            ..group_with(vec![asset_perf("fraco", AssetLabel::Low, 500)], vec![], 0.0)
+        }],
+        ..Default::default()
+    });
+    let lines = p.findings();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("Camp / g1") && l.contains("fraco")),
+        "{lines:?}"
+    );
 }

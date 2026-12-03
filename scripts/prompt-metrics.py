@@ -6,6 +6,13 @@ input and the same provider, and compare the medians. One run says little.
 
     scripts/prompt-metrics.py out/20261109-104551-c53418 out/20261109-103951-f354e2
     scripts/prompt-metrics.py out/2026110*            # a glob works too
+
+For the ad-level prompts ("Rewriting ads on a live account" in campaign.md, the ads part of
+image-campaign.md and plan/live.md), run `mads optimize` over the same base run and the same
+reports (with an ads report and the asset reports) before and after the change. The columns
+that matter are "camp fail" (a refusal such as E39 or E40 is a failed call; W16 is only a
+warning, so read it in the transcripts) and "camp $". Read the Changes section of each `report.md` too: it lists
+the texts kept, removed and new per ad.
 """
 
 import json

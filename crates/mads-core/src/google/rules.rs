@@ -1,5 +1,6 @@
 mod ad_copy;
 mod images;
+pub use images::max_asset_texts;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1078,6 +1079,7 @@ mod tests {
                 descriptions: texts("Descricao do grupo para teste", 1),
                 path1: Some(s("vinhos")),
                 path2: None,
+                ..Default::default()
             },
         }
     }

@@ -222,7 +222,17 @@ async fn upsert_asset_group(t: &MissionTools, slug: &str, a: UpsertAssetGroupArg
         return refused;
     }
     let gi = place_group(&mut candidate, &planned, a);
-    let issues = group_issues(ws, t, &candidate, gi);
+    let mut issues = Vec::new();
+    if let Some(live) = &ws.live {
+        let (name, kind) = (candidate.name.clone(), candidate.kind);
+        issues.extend(super::live::guard_ran_assets(
+            live,
+            &name,
+            kind,
+            &mut candidate.asset_groups[gi],
+        ));
+    }
+    issues.extend(group_issues(ws, t, &candidate, gi));
     commit(
         t,
         ws,

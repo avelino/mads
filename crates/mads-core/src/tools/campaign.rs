@@ -12,7 +12,7 @@ use crate::{
     google::{
         AdGroup, Assets, BrandKit, Campaign, Cents, Intent, Issue, Keyword, KeywordSpec,
         MAX_DESCRIPTIONS, MAX_HEADLINES, MIN_SPECIFIC_DESCRIPTIONS, MIN_SPECIFIC_HEADLINES,
-        MatchType, Rsa, Rules, Sitelink, Snippet, SnippetHeader, expand_keywords, merge_rsa,
+        MatchType, Pin, Rsa, Rules, Sitelink, Snippet, SnippetHeader, expand_keywords, merge_rsa,
         normalize, variant_themes,
     },
     workspace::Workspace,
@@ -80,6 +80,64 @@ struct RsaArg {
     path1: String,
     #[serde(default)]
     path2: String,
+    /// Headlines of the ad this ad group has now, kept word for word. Added after `headlines`.
+    /// Each must be a text of the current ad.
+    #[serde(default)]
+    keep_headlines: Vec<String>,
+    /// Descriptions of the current ad kept word for word. Added after `descriptions`.
+    #[serde(default)]
+    keep_descriptions: Vec<String>,
+    /// Headlines Google must show at a position, 1 to 3. The text must be one of this ad group's own.
+    #[serde(default)]
+    headline_pins: Vec<PinArg>,
+    /// Descriptions Google must show at a position, 1 or 2.
+    #[serde(default)]
+    description_pins: Vec<PinArg>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PinArg {
+    text: String,
+    position: u8,
+}
+
+/// Own texts first, then the kept ones any of the current ads really has, once each. A kept text the
+/// current ad does not have is `E39`.
+fn with_kept(
+    own: Vec<String>,
+    keep: Vec<String>,
+    current: &[&[String]],
+    path: &str,
+    issues: &mut Vec<Issue>,
+) -> Vec<String> {
+    let mut out = own;
+    for (i, k) in keep.into_iter().enumerate() {
+        let key = normalize(&k);
+        let Some(old) = current
+            .iter()
+            .flat_map(|l| l.iter())
+            .find(|c| normalize(c) == key)
+        else {
+            let msg =
+                format!("'{k}' is not a text of the current ad: write it in the list instead");
+            issues.push(Issue::error("E39", format!("rsa.{path}[{i}]"), msg));
+            continue;
+        };
+        if !out.iter().any(|t| normalize(t) == key) {
+            out.push(old.clone());
+        }
+    }
+    out
+}
+
+fn pins(args: Vec<PinArg>) -> Vec<Pin> {
+    args.into_iter()
+        .map(|p| Pin {
+            text: p.text,
+            position: p.position,
+        })
+        .collect()
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -136,7 +194,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         spec(
             "upsert_ad_group",
-            "Create or replace one planned ad group: keyword spec (expanded by mads), negatives, CPC and the ad group specific ad texts.",
+            "Create or replace one planned ad group: keyword spec (expanded by mads), negatives, CPC and the ad group specific ad texts. rsa.keep_* holds texts of the current ad word for word, rsa.*_pins holds a text at a position.",
             schema_for::<UpsertAdGroupArgs>(),
         ),
         spec(
@@ -278,6 +336,7 @@ fn build_ad_group(
     planned_name: &str,
     final_url: &str,
     intent: Intent,
+    current: &[&Rsa],
     issues: &mut Vec<Issue>,
 ) -> AdGroup {
     count_issue(issues, "keywords.variants", a.keywords.variants.len(), 1, 6);
@@ -311,6 +370,22 @@ fn build_ad_group(
         .first()
         .map(|v| v.trim().to_string())
         .unwrap_or_default();
+    let old_h: Vec<&[String]> = current.iter().map(|r| &r.headlines[..]).collect();
+    let old_d: Vec<&[String]> = current.iter().map(|r| &r.descriptions[..]).collect();
+    let headlines = with_kept(
+        a.rsa.headlines,
+        a.rsa.keep_headlines,
+        &old_h,
+        "keep_headlines",
+        issues,
+    );
+    let descriptions = with_kept(
+        a.rsa.descriptions,
+        a.rsa.keep_descriptions,
+        &old_d,
+        "keep_descriptions",
+        issues,
+    );
     AdGroup {
         name: planned_name.to_string(),
         main_keyword,
@@ -320,10 +395,12 @@ fn build_ad_group(
         keywords: expand_keywords(&spec),
         negatives: keywords(a.negatives),
         rsa: Rsa {
-            headlines: a.rsa.headlines,
-            descriptions: a.rsa.descriptions,
+            headlines,
+            descriptions,
             path1: path(a.rsa.path1),
             path2: path(a.rsa.path2),
+            headline_pins: pins(a.rsa.headline_pins),
+            description_pins: pins(a.rsa.description_pins),
         },
     }
 }
@@ -354,12 +431,32 @@ async fn upsert_ad_group(t: &MissionTools, slug: &str, a: UpsertAdGroupArgs) -> 
     }
     let mut issues = Vec::new();
     let (name, url) = (planned.name.clone(), planned.final_url.clone());
-    let mut ad_group = build_ad_group(a, &name, &url, campaign.intent, &mut issues);
+    let kept: Vec<String> = a
+        .rsa
+        .keep_headlines
+        .iter()
+        .chain(&a.rsa.keep_descriptions)
+        .cloned()
+        .collect();
+    // Where a keep_* text comes from: the ad this mission built and the one that ran. A text a
+    // first upsert dropped can still be kept by a second.
+    let built = campaign
+        .ad_groups
+        .iter()
+        .find(|g| normalize(&g.name) == normalize(&name))
+        .map(|g| &g.rsa);
+    let ran = ws
+        .live
+        .as_ref()
+        .and_then(|live| super::live::ran_rsa(live, &campaign.name, &name));
+    let current: Vec<&Rsa> = built.into_iter().chain(ran).collect();
+    let mut ad_group = build_ad_group(a, &name, &url, campaign.intent, &current, &mut issues);
     if let Some(live) = &ws.live {
         issues.extend(super::live::guard_ran_group(
             live,
             &campaign.name,
             &mut ad_group,
+            &kept,
         ));
     }
 

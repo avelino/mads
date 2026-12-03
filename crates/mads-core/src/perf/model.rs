@@ -9,7 +9,7 @@ use super::{
     networks::NetworkPerf,
     table::{ReportKind, Window},
 };
-use crate::google::{Account, MatchType};
+use crate::google::{Account, Cents, MatchType};
 
 /// Below this many days or clicks a campaign's numbers are noise: agents fix structure only.
 pub const THIN_DAYS: u32 = 14;
@@ -18,6 +18,8 @@ pub const THIN_CLICKS: u64 = 100;
 pub const JUDGE_CONVERSIONS: f64 = 30.0;
 /// A campaign enabled this long without one impression is broken, not waiting for data.
 pub const STALLED_DAYS: u32 = 7;
+/// A text rated Low with fewer impressions than this is not judged yet, unless it spent money.
+pub const ASSET_JUDGE_IMPRESSIONS: u64 = 100;
 /// Search terms kept per ad group, by cost. The rest are summed, not listed.
 pub const TERMS_PER_GROUP: usize = 30;
 
@@ -185,6 +187,9 @@ pub struct AdGroupPerf {
     /// Cost of every term of the group with zero conversions.
     pub cost_without_conversions: f64,
     pub assets: Vec<AssetPerf>,
+    /// One per ad, from the ads report.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ads: Vec<AdPerf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -263,13 +268,111 @@ pub struct TermPerf {
     pub metrics: Metrics,
 }
 
+/// Google's rating of an asset, whatever the interface language called it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssetLabel {
+    Best,
+    Good,
+    Low,
+    Learning,
+    Pending,
+    /// No rating, or one mads does not know.
+    #[default]
+    Unknown,
+}
+
+impl AssetLabel {
+    /// `Melhor`, `Bom`, `Baixo`, `Aprendendo`, `Pendente` and their English names.
+    pub fn parse(text: &str) -> AssetLabel {
+        match crate::input::fold(text).as_str() {
+            "melhor" | "best" => AssetLabel::Best,
+            "bom" | "good" => AssetLabel::Good,
+            "baixo" | "low" => AssetLabel::Low,
+            "aprendendo" | "learning" => AssetLabel::Learning,
+            "pendente" | "pending" => AssetLabel::Pending,
+            _ => AssetLabel::Unknown,
+        }
+    }
+}
+
+/// An asset of an ad group (RSA text), of an asset group (image campaigns) or of an app ad.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AssetPerf {
     pub text: String,
     pub kind: String,
-    /// Google's performance label, such as Best, Good or Low.
-    pub label: String,
+    pub label: AssetLabel,
+    /// The rating as the report wrote it. Empty when the report has none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label_text: String,
     pub impressions: u64,
+    #[serde(default)]
+    pub clicks: u64,
+    #[serde(default = "no_cost")]
+    pub cost: Cents,
+    #[serde(default)]
+    pub conversions: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ctr_pct: Option<f64>,
+    /// The position (1 to 3 for headlines, 1 or 2 for descriptions) the asset is pinned to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<LiveStatus>,
+}
+
+fn no_cost() -> Cents {
+    Cents(0)
+}
+
+/// Google's own grade of an RSA, in either language.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdStrength {
+    Excellent,
+    Good,
+    Average,
+    Poor,
+    Pending,
+    #[default]
+    Unknown,
+}
+
+impl AdStrength {
+    /// `Excelente`, `Boa`, `Média`, `Ruim`, `Pendente` and their English names.
+    pub fn parse(text: &str) -> AdStrength {
+        match crate::input::fold(text).as_str() {
+            "excelente" | "excellent" => AdStrength::Excellent,
+            "boa" | "bom" | "good" => AdStrength::Good,
+            "media" | "average" => AdStrength::Average,
+            "ruim" | "fraca" | "poor" => AdStrength::Poor,
+            "pendente" | "pending" => AdStrength::Pending,
+            _ => AdStrength::Unknown,
+        }
+    }
+}
+
+/// A headline or description of an ad as the ads report lists it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdText {
+    pub text: String,
+    /// The position the text is pinned to. None when it floats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<u8>,
+}
+
+/// One row of the ads report.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AdPerf {
+    /// Google's ad id. Empty when the report has no such column.
+    pub id: String,
+    pub status: Option<LiveStatus>,
+    pub ad_type: String,
+    pub ad_strength: AdStrength,
+    pub final_url: String,
+    pub headlines: Vec<AdText>,
+    pub descriptions: Vec<AdText>,
+    pub metrics: Metrics,
 }
 
 impl Metrics {
@@ -318,7 +421,80 @@ impl CampaignPerf {
     }
 }
 
+/// What the reports say about the ads of one group, when they have enough data to say it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "finding", rename_all = "snake_case")]
+pub enum AdFinding {
+    /// Texts (RSA headlines and descriptions, asset group or app ad assets) Google rates Low
+    /// after they ran: the ones to replace.
+    LowAssets { texts: Vec<String> },
+    /// Enabled ads with impressions that Google grades Poor or Average.
+    WeakAds { count: usize },
+    /// The group converts and Google rates assets, but none is Best: no text is proven to keep,
+    /// so replace the Low ones only.
+    NoBestAsset,
+}
+
+impl AdFinding {
+    /// One line for the terminal and `report.md`.
+    pub fn line(&self, at: &str) -> String {
+        match self {
+            AdFinding::LowAssets { texts } => {
+                format!("{at}: replace the assets rated Low: {}", texts.join(", "))
+            }
+            AdFinding::WeakAds { count } => {
+                format!("{at}: {count} ads with Poor or Average ad strength")
+            }
+            AdFinding::NoBestAsset => {
+                format!("{at}: converts but no asset is rated Best, keep what converts")
+            }
+        }
+    }
+}
+
 impl AdGroupPerf {
+    /// Ad-level findings of the group. `thin` is the campaign flag: thin data moves nothing.
+    pub fn ad_findings(&self, thin: bool) -> Vec<AdFinding> {
+        if thin {
+            return Vec::new();
+        }
+        let live =
+            |s: Option<LiveStatus>| !matches!(s, Some(LiveStatus::Paused | LiveStatus::Removed));
+        let low: Vec<String> = self
+            .assets
+            .iter()
+            .filter(|a| a.label == AssetLabel::Low && live(a.status))
+            .filter(|a| a.impressions >= ASSET_JUDGE_IMPRESSIONS || a.cost.0 > 0)
+            .map(|a| a.text.clone())
+            .collect();
+        let weak = self
+            .ads
+            .iter()
+            .filter(|a| live(a.status) && a.metrics.impressions > 0)
+            .filter(|a| matches!(a.ad_strength, AdStrength::Poor | AdStrength::Average))
+            .count();
+        let rated = self.assets.iter().any(|a| {
+            matches!(
+                a.label,
+                AssetLabel::Best | AssetLabel::Good | AssetLabel::Low
+            )
+        });
+        let no_best = rated
+            && self.totals().conversions > 0.0
+            && !self.assets.iter().any(|a| a.label == AssetLabel::Best);
+        let mut out = Vec::new();
+        if !low.is_empty() {
+            out.push(AdFinding::LowAssets { texts: low });
+        }
+        if weak > 0 {
+            out.push(AdFinding::WeakAds { count: weak });
+        }
+        if no_best {
+            out.push(AdFinding::NoBestAsset);
+        }
+        out
+    }
+
     /// The ad group report's totals, or the sum of the keywords without it.
     pub fn totals(&self) -> Metrics {
         if let Some(m) = &self.metrics {
@@ -383,6 +559,7 @@ impl Performance {
         if let Some(idle) = self.idle_budget.filter(|i| *i > 0.0) {
             out.push(format!("budget unspent every day: {idle:.2}"));
         }
+        out.extend(self.ad_lines());
         out.extend(self.outside_lines());
         out.extend(self.app_event_lines());
         out.extend(self.conversion_lines());
@@ -395,6 +572,19 @@ impl Performance {
             ));
         }
         out
+    }
+
+    /// One line per ad finding of a group that has enough data.
+    fn ad_lines(&self) -> Vec<String> {
+        self.campaigns
+            .iter()
+            .flat_map(|c| {
+                c.ad_groups.iter().flat_map(move |g| {
+                    let at = format!("{} / {}", c.name, g.name);
+                    g.ad_findings(c.thin).into_iter().map(move |f| f.line(&at))
+                })
+            })
+            .collect()
     }
 
     /// One line per App campaign with app events, and one for the campaigns the file left out.

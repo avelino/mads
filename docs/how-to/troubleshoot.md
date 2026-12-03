@@ -57,7 +57,7 @@ Other exit `1` messages name what could not be read or written. They are in the 
 
 - `cannot resume <dir>` and `run directory not found`. Pass the run directory, the folder with `workspace.json`, not the `out` folder.
 - `run has unfinished missions`. `export` and `optimize` need every mission finished. Resume first.
-- `no Google Ads report in <dir>`. The message lists each CSV with the reason mads skipped it. Export the report again from Google Ads as CSV. A header renamed by hand is not recognized. An ads report is refused, so export the search keywords and search terms reports instead. See [Google Ads reports](../reference/google-ads-reports.md).
+- `no Google Ads report in <dir>`. The message lists each CSV with the reason mads skipped it. Export the report again from Google Ads as CSV. A header renamed by hand is not recognized. See [Google Ads reports](../reference/google-ads-reports.md).
 
 `warning: the reports cover different dates, export them for the same dates` is not an error. The run goes on, and the cost hidden from search terms is left out.
 

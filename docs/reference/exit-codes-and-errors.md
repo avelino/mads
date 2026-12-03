@@ -104,7 +104,7 @@ An invalid `--app` value is exit `2` and prints the `app.*` message from [busine
 
 No run directory is created for any of the `optimize` errors. The report types mads recognizes and the reasons for skipping a file are in [Google Ads reports](google-ads-reports.md).
 
-An ads report is refused with a reason that ends `an ads report has one row per ad, and mads reads no ad-level numbers. Export the search keywords and search terms reports instead`. A file with an unknown header gets `no known report header (...)` followed by the first columns it found.
+A file with an unknown header gets `no known report header (...)` followed by the first columns it found. An ads report is a known report.
 
 `warning: the reports cover different dates, export them for the same dates` is not an error. The run goes on.
 

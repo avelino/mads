@@ -23,6 +23,16 @@ fn resp(calls: Vec<(&str, Value)>) -> Value {
     json!({"text": null, "tool_calls": tool_calls, "usage": {"input_tokens": 100, "output_tokens": 20, "cost_usd": null}})
 }
 
+/// `mission` with the detail call a live group needs first (`LIVE_DETAIL`) in front of its tools.
+fn with_detail(mut mission: Value, group: &str) -> Value {
+    let call = json!({"id": "detail", "name": "get_ad_group_performance", "arguments": {"ad_group": group}});
+    mission["tool_calls"]
+        .as_array_mut()
+        .expect("a mission has tool calls")
+        .insert(0, call);
+    mission
+}
+
 /// A kit of distinct ideas, three of them short, as `set_brand_kit` and the ad rules expect.
 fn brand_kit() -> Value {
     json!({"headlines": ["Reviews reais de vinhos", "Notas de quem provou", "Baixe grátis", "Safras comentadas",
@@ -1389,4 +1399,264 @@ fn drive_folders_with_images_puts_the_image_campaign_and_its_pictures_in_the_pac
     );
     let report = fs::read_to_string(run.join("report.md")).unwrap();
     assert!(!report.contains("W12"), "{report}");
+}
+
+// ---- optimize at the ad level ----
+
+type EditorRow = std::collections::BTreeMap<String, String>;
+
+fn cell(r: &EditorRow, k: &str) -> String {
+    r.get(k).cloned().unwrap_or_default()
+}
+
+/// The Ads and Assets reports of a Search ad group, in the Portuguese interface. The column
+/// names for the pins and the asset ratings are our best knowledge, not read from a real export.
+const ADS_REPORT: &str = "Relatório de anúncios\n3 de outubro de 2026 - 5 de outubro de 2026\nStatus do anúncio,Código do anúncio,URL final,Título 1,Posição do título 1,Título 2,Descrição 1,Posição da descrição 1,Campanha,Grupo de anúncios,Qualidade do anúncio,Tipo de anúncio,Impr.,Cliques,Custo,Conversões\nAtivado,111,https://vinellu.com/w/alamos,alamos malbec,Posição 1,alamos,Descricao do grupo para teste,--,Vinellu - Catalogo,alamos,Média,Anúncio responsivo de pesquisa,\"1.200\",35,\"40,00\",\"0,00\"\n";
+
+const ASSETS_REPORT: &str = "Relatório de recursos\n3 de outubro de 2026 - 5 de outubro de 2026\nRecurso,Tipo de recurso,Campanha,Grupo de anúncios,Classificação de desempenho,Impr.\nalamos,Título,Vinellu - Catalogo,alamos,Baixo,40\n";
+
+/// The base run plus the reports folder with the extra files, for an ad-level optimize.
+fn ad_reports(p: &Project, extra: &[(&str, &str)]) -> PathBuf {
+    let dir = reports_dir(p);
+    for (name, body) in extra {
+        fs::write(dir.join(name), body).unwrap();
+    }
+    dir
+}
+
+fn editor_rows(run: &Path) -> Vec<EditorRow> {
+    let bytes = fs::read(run.join("google-ads/editor/account.csv")).unwrap();
+    mads_core::google::read_editor(&bytes).unwrap()
+}
+
+#[test]
+fn optimize_replaces_a_search_ad_pins_a_winner_and_pauses_the_old_ad() {
+    let p = Project::new(SITE);
+    p.generate(&p.full_script(), &["--skip-url-check"])
+        .success();
+    let base = p.run_dir();
+    let mut alamos = ad_group("alamos", &["alamos malbec"]);
+    alamos["rsa"]["headline_pins"] = json!([{"text": "alamos malbec", "position": 1}]);
+    alamos["rsa"]["description_pins"] =
+        json!([{"text": "Descricao do grupo para teste", "position": 1}]);
+    let script = p.script(
+        "ads.json",
+        json!({
+            "plan": [optimize_plan()],
+            "campaign:vinellu-catalogo": [resp(vec![
+                ("get_brief", json!({})),
+                ("get_ad_group_performance", json!({"ad_group": "alamos"})),
+                ("upsert_ad_group", alamos),
+                ("set_assets", assets(&p.site)),
+                ("finish", json!({})),
+            ])],
+            "campaign:vinellu-marca": [resp(vec![
+                ("get_ad_group_performance", json!({"ad_group": "marca"})),
+                ("upsert_ad_group", ad_group("marca", &["vinellu", "vinellu app"])),
+                ("set_assets", assets(&p.site)),
+                ("finish", json!({})),
+            ])],
+        }),
+    );
+    let reports = ad_reports(
+        &p,
+        &[
+            ("anuncios.csv", ADS_REPORT),
+            ("recursos.csv", ASSETS_REPORT),
+        ],
+    );
+    let out = p
+        .mads()
+        .arg("optimize")
+        .arg(&base)
+        .arg("--reports")
+        .arg(&reports)
+        .args(["--provider", "replay", "--script"])
+        .arg(&script)
+        .args(["--out", "out", "--mission-retries", "0", "--skip-url-check"])
+        .args(["--format", "plain"])
+        .assert()
+        .success();
+    let stderr = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(stderr.contains("reports: 4 read"), "{stderr}");
+    assert!(!stderr.contains("skipped: anuncios.csv"), "{stderr}");
+
+    let new = new_run(&p, &base);
+    let ads: Vec<EditorRow> = editor_rows(&new)
+        .into_iter()
+        .filter(|r| cell(r, "Ad Group") == "alamos" && cell(r, "Ad type") == "Responsive search ad")
+        .collect();
+    assert_eq!(ads.len(), 2, "the new ad and the old one, paused: {ads:?}");
+    let old = ads.iter().find(|r| cell(r, "Status") == "Paused").unwrap();
+    assert_eq!(
+        cell(old, "Headline 2"),
+        "alamos",
+        "named by its old content"
+    );
+    let new_ad = ads.iter().find(|r| cell(r, "Status") == "Enabled").unwrap();
+    assert_eq!(cell(new_ad, "Headline 1"), "alamos malbec");
+    assert_eq!(cell(new_ad, "Headline 1 position"), "1");
+    assert_eq!(cell(new_ad, "Description 1 position"), "1");
+
+    let bulk = fs::read_to_string(new.join("google-ads/bulk/5-responsive-search-ads.csv")).unwrap();
+    assert!(
+        bulk.contains("Headline 1 position"),
+        "pins reach the bulk file"
+    );
+    assert!(
+        bulk.contains("Paused"),
+        "the old ad is paused in the bulk file"
+    );
+}
+
+#[test]
+fn optimize_replaces_a_demand_gen_ad_and_pauses_the_old_one() {
+    let p = Project::new(SITE).with_logo();
+    p.generate(
+        &p.image_script(),
+        &["--skip-url-check", "--image-provider", "solid"],
+    )
+    .success();
+    let base = p.run_dir();
+    let mut group = json!({"name": "tintos", "business_name": "Vinellu", "headlines": texts("Novo", 3), "descriptions": ["Reviews reais de vinhos no app"]});
+    group["long_headlines"] = json!([]);
+    let mut feed = feed_campaign();
+    feed["tool_calls"][0]["arguments"] = group;
+    let script = p.script(
+        "dg.json",
+        json!({
+            "plan": [image_plan()],
+            "campaign:vinellu-marca": [with_detail(brand_campaign(&p.site), "marca")],
+            "campaign:vinellu-feed": [with_detail(feed, "tintos")],
+        }),
+    );
+    let dir = p.dir.path().join("perf-dg");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("campanha.csv"),
+        "Relatório de campanha\n3 de outubro de 2026 - 5 de outubro de 2026\nStatus da campanha,Campanha,Orçamento,Status,Motivos do status,Custo,Conversões,Impr.,Cliques\nAtivada,Vinellu - Feed,\"30,00\",Qualificado,,\"40,00\",\"0,00\",\"1.200\",35\nAtivada,Vinellu - Marca,\"20,00\",Qualificado,,\"5,00\",\"0,00\",50,3\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("recursos.csv"),
+        "Relatório de recursos\n3 de outubro de 2026 - 5 de outubro de 2026\nRecurso,Tipo de campo,Campanha,Grupo de anúncios,Desempenho,Impr.\nTitulo numero 1,Título,Vinellu - Feed,tintos,Baixo,40\n",
+    )
+    .unwrap();
+    p.mads()
+        .arg("optimize")
+        .arg(&base)
+        .arg("--reports")
+        .arg(&dir)
+        .args(["--provider", "replay", "--script"])
+        .arg(&script)
+        .args(["--out", "out", "--mission-retries", "0", "--skip-url-check"])
+        .args(["--image-provider", "solid", "--format", "plain"])
+        .assert()
+        .success();
+    let rows: Vec<EditorRow> = editor_rows(&new_run(&p, &base))
+        .into_iter()
+        .filter(|r| cell(r, "Ad Group") == "tintos" && cell(r, "Ad type") == "Demand Gen image ad")
+        .collect();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let old = rows.iter().find(|r| cell(r, "Status") == "Paused").unwrap();
+    assert_eq!(cell(old, "Headline 1"), "Titulo numero 1");
+    let new_ad = rows
+        .iter()
+        .find(|r| cell(r, "Status") == "Enabled")
+        .unwrap();
+    assert_eq!(cell(new_ad, "Headline 1"), "Novo numero 1");
+}
+
+fn app_project() -> Project {
+    let p = Project::new(SITE).with_logo();
+    let toml = p.dir.path().join("business.toml");
+    let text = fs::read_to_string(&toml).unwrap();
+    fs::write(
+        &toml,
+        format!("{text}\n[[app]]\nstore = \"google_play\"\nid = \"com.vinellu.app\"\n"),
+    )
+    .unwrap();
+    p
+}
+
+fn app_plan() -> Value {
+    let plan = json!({"campaigns": [
+        {"name": "Vinellu - Marca", "intent": "brand", "daily_budget": 20.0, "bid_strategy": {"type": "manual_cpc"}, "rationale": "protege marca",
+         "ad_groups": [{"name": "marca", "theme": "vinellu", "entity_ids": []}]},
+        {"name": "Vinellu - App", "kind": "app_installs", "intent": "generic", "daily_budget": 30.0, "bid_strategy": {"type": "maximize_conversions"}, "rationale": "instalacoes",
+         "ad_groups": [{"name": "app", "theme": "app de vinhos", "entity_ids": []}]}
+    ]});
+    resp(vec![
+        ("set_brand_kit", brand_kit()),
+        ("set_account_plan", plan),
+        ("finish", json!({})),
+    ])
+}
+
+fn app_campaign(headline_prefix: &str) -> Value {
+    let prompt = "Photo of friends at dinner looking at a phone, warm light";
+    resp(vec![
+        (
+            "upsert_asset_group",
+            json!({"name": "app", "headlines": texts(headline_prefix, 3), "descriptions": ["Descubra vinhos no app"]}),
+        ),
+        (
+            "set_image_briefs",
+            json!({"asset_group": "app", "images": [
+                {"id": "jantar", "ratio": "landscape", "prompt": prompt},
+                {"id": "amigos", "ratio": "portrait", "prompt": prompt}]}),
+        ),
+        ("finish", json!({})),
+    ])
+}
+
+#[test]
+fn optimize_replaces_an_app_ad_and_pauses_the_old_one() {
+    let p = app_project();
+    let first = p.script(
+        "app.json",
+        json!({"plan": [app_plan()], "campaign:vinellu-marca": [brand_campaign(&p.site)], "campaign:vinellu-app": [app_campaign("Titulo")]}),
+    );
+    p.generate(&first, &["--skip-url-check", "--image-provider", "solid"])
+        .success();
+    let base = p.run_dir();
+    let second = p.script(
+        "app2.json",
+        json!({"plan": [app_plan()], "campaign:vinellu-marca": [with_detail(brand_campaign(&p.site), "marca")], "campaign:vinellu-app": [with_detail(app_campaign("Novo"), "app")]}),
+    );
+    let dir = p.dir.path().join("perf-app");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("campanha.csv"),
+        "Relatório de campanha\n3 de outubro de 2026 - 5 de outubro de 2026\nStatus da campanha,Campanha,Orçamento,Status,Motivos do status,Custo,Conversões,Impr.,Cliques\nAtivada,Vinellu - App,\"30,00\",Qualificado,,\"40,00\",\"0,00\",\"1.200\",35\nAtivada,Vinellu - Marca,\"20,00\",Qualificado,,\"5,00\",\"0,00\",50,3\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("recursos.csv"),
+        "Relatório de recursos\n3 de outubro de 2026 - 5 de outubro de 2026\nRecurso,Tipo de campo,Campanha,Grupo de anúncios,Desempenho,Impr.\nTitulo numero 1,Título,Vinellu - App,app,Baixo,40\n",
+    )
+    .unwrap();
+    p.mads()
+        .arg("optimize")
+        .arg(&base)
+        .arg("--reports")
+        .arg(&dir)
+        .args(["--provider", "replay", "--script"])
+        .arg(&second)
+        .args(["--out", "out", "--mission-retries", "0", "--skip-url-check"])
+        .args(["--image-provider", "solid", "--format", "plain"])
+        .assert()
+        .success();
+    let rows: Vec<EditorRow> = editor_rows(&new_run(&p, &base))
+        .into_iter()
+        .filter(|r| cell(r, "Ad Group") == "app" && cell(r, "Ad type") == "App ad for installs")
+        .collect();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let old = rows.iter().find(|r| cell(r, "Status") == "Paused").unwrap();
+    assert_eq!(cell(old, "Headline 1"), "Titulo numero 1");
+    let new_ad = rows
+        .iter()
+        .find(|r| cell(r, "Status") == "Enabled")
+        .unwrap();
+    assert_eq!(cell(new_ad, "Headline 1"), "Novo numero 1");
 }

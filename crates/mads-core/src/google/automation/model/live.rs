@@ -98,7 +98,9 @@ pub(super) fn dropped(live: &Live, account: &Account, input: &Input, p: &mut Pac
             Dropped::Campaign { .. }
             | Dropped::AdGroup { .. }
             | Dropped::Keyword { .. }
-            | Dropped::AssetGroup { .. } => {}
+            | Dropped::AssetGroup { .. }
+            | Dropped::Ad { .. }
+            | Dropped::AssetAd { .. } => {}
         }
     }
     for name in outside_to_pause(live, account) {

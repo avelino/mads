@@ -358,7 +358,7 @@ Reports from 2026-10-13 to 2026-11-02 (21 days).
 - `termos-de-pesquisa.csv`: SearchTerms, 25 rows
 ```
 
-The `After launch` list in `report.md` names seven exports. Export all eight kinds from [Export Google Ads reports](../how-to/export-google-ads-reports.md), which has the steps in the Google Ads interface. Do not export the ads report. mads reads no ad-level numbers and skips it. The columns of each kind are in [Google Ads reports](../reference/google-ads-reports.md).
+The `After launch` list in `report.md` names seven exports. Export all eight kinds from [Export Google Ads reports](../how-to/export-google-ads-reports.md), which has the steps in the Google Ads interface. Export the Assets and Ads reports too. mads reads them to replace the weak ad texts. The columns of each kind are in [Google Ads reports](../reference/google-ads-reports.md).
 
 Keep the campaign and ad group names. They are the key between a report row and the run, and renaming one breaks the link.
 
@@ -450,7 +450,7 @@ The rest of that paragraph, cut here, says that campaigns the plan keeps arrive 
 
 After the import, do these by hand.
 
-- A new responsive search ad comes in next to the old one. Pause the old one when the new one is approved.
+- A new responsive search ad comes in next to the old one, and the file pauses the old one. Check in the preview that it shows as paused.
 - A negative keyword the new run dropped stays in Google Ads. Remove it yourself.
 - A bid strategy you changed in Google Ads stays as it is. The import leaves it empty, so the ad group CPCs only count under Manual CPC.
 

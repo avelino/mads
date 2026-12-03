@@ -149,6 +149,7 @@ A blank status leaves the status the account has.
 | Dropped ad group of a fixed Search campaign | A `Pause` row with no keyword, so `S3` pauses the group. |
 | Dropped keyword of a fixed Search campaign | A `Pause` row with the keyword, so `S4` pauses the keyword and `S3` keeps the group. |
 | Dropped item of an automated campaign | The item stays in `Catalog` with `active` `No`, so the daily track pauses its ad group. |
+| Replaced ad of a kept ad group | No row. The package pauses no ad and writes no pin. Use the Editor file for ad-level changes. |
 | Image campaign | `Edit` when live, `Add` when new, `Pause` when dropped. |
 
 With a keywords report, `S4` pauses the enabled keywords that report lists and the new run does not carry, Broad included. Without it, `S4` pauses the keywords the base run had and the new run dropped. Keywords of automated campaigns have no row. `S5` and `S6` write a row only where the first fixed keyword of an ad group is new.

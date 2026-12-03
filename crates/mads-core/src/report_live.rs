@@ -4,8 +4,8 @@ use std::fmt::Write as _;
 
 use crate::{
     google::{
-        Account, AdGroup, Campaign, Dropped, Keyword, gone_keywords, normalize, outside_to_pause,
-        stray_in,
+        Account, AdGroup, AssetGroup, Campaign, Dropped, Keyword, Pin, dropped_items,
+        gone_keywords, normalize, outside_to_pause, stray_in,
     },
     perf::{DRIFT_SOURCE, Drift, JUDGE_CONVERSIONS, Live, LiveStatus, THIN_CLICKS, THIN_DAYS},
 };
@@ -104,12 +104,13 @@ fn drift(md: &mut String, d: &Drift) {
 pub(crate) fn changes(md: &mut String, live: &Live, account: &Account, comma: bool) {
     md.push_str("## Changes\n\nCompared with the account that ran. Each campaign rationale and CPC reason is in Budget and bids.\n\n");
     let old = &live.baseline.campaigns;
+    let replaced = replaced_ads(live, account);
     for c in &account.campaigns {
         match old.iter().find(|o| same(&o.name, &c.name)) {
             None => {
                 let _ = writeln!(md, "**{}**: new campaign.\n", c.name);
             }
-            Some(o) => campaign(md, live, o, c, comma),
+            Some(o) => campaign(md, live, o, c, comma, &replaced),
         }
     }
     for o in old
@@ -132,6 +133,30 @@ pub(crate) fn changes(md: &mut String, live: &Live, account: &Account, comma: bo
 
 fn same(a: &str, b: &str) -> bool {
     normalize(a) == normalize(b)
+}
+
+/// The groups whose ad the import pauses: the same `Dropped::Ad` and `Dropped::AssetAd` the
+/// exporters write a `Paused` row for. Keyed by campaign and group name, normalized.
+type Replaced = Vec<(String, String)>;
+
+fn replaced_ads(live: &Live, account: &Account) -> Replaced {
+    dropped_items(live, account)
+        .into_iter()
+        .filter_map(|d| match d {
+            Dropped::Ad {
+                campaign, group, ..
+            } => Some((campaign.name.as_str(), group.name.as_str())),
+            Dropped::AssetAd { campaign, group } => {
+                Some((campaign.name.as_str(), group.name.as_str()))
+            }
+            _ => None,
+        })
+        .map(|(c, g)| (normalize(c), normalize(g)))
+        .collect()
+}
+
+fn is_replaced(replaced: &Replaced, campaign: &str, group: &str) -> bool {
+    replaced.contains(&(normalize(campaign), normalize(group)))
 }
 
 /// What the account has that no run decided: a bid strategy changed by hand, and ad groups of an
@@ -159,7 +184,14 @@ fn by_hand(live: &Live, o: &Campaign, c: &Campaign) -> Vec<String> {
     out
 }
 
-fn campaign(md: &mut String, live: &Live, o: &Campaign, c: &Campaign, comma: bool) {
+fn campaign(
+    md: &mut String,
+    live: &Live,
+    o: &Campaign,
+    c: &Campaign,
+    comma: bool,
+    replaced: &Replaced,
+) {
     let paused = live
         .performance
         .campaign(&c.name)
@@ -175,7 +207,11 @@ fn campaign(md: &mut String, live: &Live, o: &Campaign, c: &Campaign, comma: boo
     for g in &c.ad_groups {
         match o.ad_groups.iter().find(|x| same(&x.name, &g.name)) {
             None => lines.push(format!("new ad group {}", g.name)),
-            Some(x) => lines.extend(group(x, g, comma, &paused_keywords(live, o, x, g))),
+            Some(x) => {
+                let gone = paused_keywords(live, o, x, g);
+                let ad_paused = is_replaced(replaced, &c.name, &g.name);
+                lines.extend(group(x, g, comma, &gone, ad_paused));
+            }
         }
     }
     for x in o
@@ -185,7 +221,7 @@ fn campaign(md: &mut String, live: &Live, o: &Campaign, c: &Campaign, comma: boo
     {
         lines.push(format!("ad group {} dropped, paused by the import", x.name));
     }
-    lines.extend(asset_groups(o, c));
+    lines.extend(asset_groups(o, c, replaced));
     lines.extend(negatives("campaign", &o.negatives, &c.negatives));
     let head = if paused {
         format!("**{}** is paused in Google Ads and comes enabled", c.name)
@@ -204,17 +240,15 @@ fn campaign(md: &mut String, live: &Live, o: &Campaign, c: &Campaign, comma: boo
 }
 
 /// Asset groups of image and app campaigns: Editor pauses the dropped ones like ad groups.
-fn asset_groups(o: &Campaign, c: &Campaign) -> Vec<String> {
+fn asset_groups(o: &Campaign, c: &Campaign, replaced: &Replaced) -> Vec<String> {
     let mut out = Vec::new();
     for g in &c.asset_groups {
         match o.asset_groups.iter().find(|x| same(&x.name, &g.name)) {
             None => out.push(format!("new asset group {}", g.name)),
             Some(x) => {
-                let changed = x.headlines != g.headlines
-                    || x.long_headlines != g.long_headlines
-                    || x.descriptions != g.descriptions;
-                if changed {
-                    out.push(format!("{}: new texts", g.name));
+                out.extend(asset_texts(x, g));
+                if is_replaced(replaced, &c.name, &g.name) {
+                    out.push(old_ad_paused(&g.name));
                 }
             }
         }
@@ -241,7 +275,7 @@ fn paused_keywords(live: &Live, old: &Campaign, o: &AdGroup, g: &AdGroup) -> Vec
         .collect()
 }
 
-fn group(o: &AdGroup, g: &AdGroup, comma: bool, gone: &[String]) -> Vec<String> {
+fn group(o: &AdGroup, g: &AdGroup, comma: bool, gone: &[String], ad_paused: bool) -> Vec<String> {
     let mut out = Vec::new();
     if o.default_cpc != g.default_cpc {
         out.push(format!(
@@ -263,13 +297,95 @@ fn group(o: &AdGroup, g: &AdGroup, comma: bool, gone: &[String]) -> Vec<String> 
         ));
     }
     out.extend(negatives(&g.name, &o.negatives, &g.negatives));
-    if o.rsa != g.rsa {
-        out.push(format!(
-            "{}: new ad texts. Editor adds the new ad next to the old one: pause the old ad by hand",
-            g.name
-        ));
+    out.extend(text_diff(
+        &g.name,
+        "headlines",
+        &o.rsa.headlines,
+        &g.rsa.headlines,
+    ));
+    out.extend(text_diff(
+        &g.name,
+        "descriptions",
+        &o.rsa.descriptions,
+        &g.rsa.descriptions,
+    ));
+    out.extend(pin_diff(
+        &g.name,
+        "headline",
+        &o.rsa.headline_pins,
+        &g.rsa.headline_pins,
+    ));
+    out.extend(pin_diff(
+        &g.name,
+        "description",
+        &o.rsa.description_pins,
+        &g.rsa.description_pins,
+    ));
+    if ad_paused {
+        out.push(old_ad_paused(&g.name));
     }
     out
+}
+
+fn old_ad_paused(group: &str) -> String {
+    format!("{group}: the old ad is paused by the import")
+}
+
+fn asset_texts(o: &AssetGroup, g: &AssetGroup) -> Vec<String> {
+    [
+        ("headlines", &o.headlines, &g.headlines),
+        ("long headlines", &o.long_headlines, &g.long_headlines),
+        ("descriptions", &o.descriptions, &g.descriptions),
+    ]
+    .into_iter()
+    .filter_map(|(kind, old, new)| text_diff(&g.name, kind, old, new))
+    .collect()
+}
+
+/// One line for a kind of text of an ad: how many stayed, which went and which came. None when
+/// the same texts stay, in any order.
+fn text_diff(scope: &str, kind: &str, old: &[String], new: &[String]) -> Option<String> {
+    let has = |list: &[String], t: &String| list.iter().any(|x| same(x, t));
+    let removed: Vec<String> = old
+        .iter()
+        .filter(|t| !has(new, t))
+        .map(|t| format!("`{t}`"))
+        .collect();
+    let added: Vec<String> = new
+        .iter()
+        .filter(|t| !has(old, t))
+        .map(|t| format!("`{t}`"))
+        .collect();
+    if removed.is_empty() && added.is_empty() {
+        return None;
+    }
+    let kept = new.iter().filter(|t| has(old, t)).count();
+    let mut line = format!("{scope}: {kind} kept {kept}");
+    if !removed.is_empty() {
+        let _ = write!(line, ", removed {}", list(&removed));
+    }
+    if !added.is_empty() {
+        let _ = write!(line, ", new {}", list(&added));
+    }
+    Some(line)
+}
+
+/// The pins of an ad when they changed, as `text` at position.
+fn pin_diff(scope: &str, kind: &str, old: &[Pin], new: &[Pin]) -> Option<String> {
+    let key = |p: &Pin| (normalize(&p.text), p.position);
+    let (a, b): (Vec<_>, Vec<_>) = (old.iter().map(key).collect(), new.iter().map(key).collect());
+    if a.iter().all(|k| b.contains(k)) && b.iter().all(|k| a.contains(k)) {
+        return None;
+    }
+    let pins: Vec<String> = new
+        .iter()
+        .map(|p| format!("`{}` at {}", p.text, p.position))
+        .collect();
+    Some(if pins.is_empty() {
+        format!("{scope}: {kind} pins removed")
+    } else {
+        format!("{scope}: {kind} pins {}", list(&pins))
+    })
 }
 
 fn negatives(scope: &str, old: &[Keyword], new: &[Keyword]) -> Vec<String> {
@@ -454,8 +570,97 @@ mod tests {
         for needle in [
             "new asset group rose",
             "asset group brancos dropped, paused by the import",
-            "tintos: new texts",
+            "tintos: headlines kept 0, removed `A`, new `A2`",
             "**Marca** is paused in Google Ads and comes enabled",
+        ] {
+            assert!(md.contains(needle), "missing {needle} in\n{md}");
+        }
+    }
+
+    fn live_enabled(live: &mut Live, name: &str) {
+        live.performance.campaigns.push(CampaignPerf {
+            name: name.into(),
+            live_status: Some(crate::perf::LiveStatus::Enabled),
+            ..Default::default()
+        });
+    }
+
+    fn kit() -> crate::google::BrandKit {
+        crate::google::BrandKit {
+            headlines: vec![],
+            descriptions: vec![],
+            differentiators: vec![],
+        }
+    }
+
+    #[test]
+    fn a_replaced_ad_lists_each_text_and_says_the_old_ad_is_paused() {
+        let mut old = group("tintos", 120, vec![]);
+        old.rsa.headlines = vec!["Keep".into(), "Old low".into()];
+        old.rsa.descriptions = vec!["Same description".into()];
+        let mut new = group("tintos", 120, vec![]);
+        new.rsa.headlines = vec!["keep".into(), "Fresh".into()];
+        new.rsa.descriptions = vec!["Same description".into()];
+        new.rsa.headline_pins = vec![crate::google::Pin {
+            text: "Keep".into(),
+            position: 1,
+        }];
+        let (mut live, mut acc) = fixture();
+        live.baseline.campaigns = vec![campaign("Catalogo", 7000, vec![old])];
+        live.baseline.brand_kit = Some(kit());
+        live.performance.campaigns.clear();
+        live_enabled(&mut live, "Catalogo");
+        acc.brand_kit = Some(kit());
+        acc.campaigns = vec![campaign("Catalogo", 7000, vec![new])];
+        let mut md = String::new();
+        changes(&mut md, &live, &acc, false);
+        for needle in [
+            "tintos: headlines kept 1, removed `Old low`, new `Fresh`",
+            "tintos: headline pins `Keep` at 1",
+            "tintos: the old ad is paused by the import",
+        ] {
+            assert!(md.contains(needle), "missing {needle} in\n{md}");
+        }
+        assert!(!md.contains("descriptions kept"), "unchanged kind: {md}");
+        assert!(!md.contains("by hand"), "{md}");
+        assert!(!md.contains("pause the old ad"), "{md}");
+    }
+
+    #[test]
+    fn a_group_with_no_ad_before_has_no_old_ad_to_pause() {
+        let old = group("tintos", 120, vec![]);
+        let mut new = group("tintos", 120, vec![]);
+        new.rsa.headlines = vec!["Novo".into()];
+        let (mut live, mut acc) = fixture();
+        live.baseline.campaigns = vec![campaign("Catalogo", 7000, vec![old])];
+        live.performance.campaigns.clear();
+        live_enabled(&mut live, "Catalogo");
+        acc.brand_kit = Some(kit());
+        acc.campaigns = vec![campaign("Catalogo", 7000, vec![new])];
+        let mut md = String::new();
+        changes(&mut md, &live, &acc, false);
+        assert!(md.contains("tintos: headlines kept 0, new `Novo`"), "{md}");
+        assert!(!md.contains("old ad is paused"), "{md}");
+    }
+
+    #[test]
+    fn an_app_ad_replaced_in_place_says_the_old_ad_is_paused() {
+        let mut old = campaign("App", 1000, vec![]);
+        old.kind = crate::google::CampaignKind::AppInstalls;
+        old.asset_groups = vec![asset_group("loja", &["A", "B"])];
+        let mut new = campaign("App", 1000, vec![]);
+        new.kind = crate::google::CampaignKind::AppInstalls;
+        new.asset_groups = vec![asset_group("loja", &["A", "C"])];
+        let (mut live, mut acc) = fixture();
+        live.baseline.campaigns = vec![old];
+        live.performance.campaigns.clear();
+        live_enabled(&mut live, "App");
+        acc.campaigns = vec![new];
+        let mut md = String::new();
+        changes(&mut md, &live, &acc, false);
+        for needle in [
+            "loja: headlines kept 1, removed `B`, new `C`",
+            "loja: the old ad is paused by the import",
         ] {
             assert!(md.contains(needle), "missing {needle} in\n{md}");
         }
@@ -603,7 +808,7 @@ mod tests {
             "tintos: keywords paused by the import `malbec` (phrase)",
             "ad group brancos dropped",
             "campaign: negatives added `preço` (phrase)",
-            "tintos: new ad texts",
+            "tintos: headlines kept 0, new `Novo`",
             "marca: CPC 0.60 to 1.10",
             "**Nova**: new campaign",
             "**Antiga**: dropped, paused",

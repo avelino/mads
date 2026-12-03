@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use super::{BrandKit, Rsa, normalize};
+use super::{BrandKit, Pin, Rsa, normalize};
 
 pub const MAX_HEADLINES: usize = 15;
 pub const MAX_DESCRIPTIONS: usize = 4;
@@ -12,17 +12,47 @@ pub struct MergedRsa {
     pub descriptions: Vec<String>,
     pub path1: Option<String>,
     pub path2: Option<String>,
+    /// Position of each headline, aligned with `headlines`. None: Google picks where it shows.
+    pub headline_pins: Vec<Option<u8>>,
+    pub description_pins: Vec<Option<u8>>,
+}
+
+impl MergedRsa {
+    /// Some headline or description holds a position.
+    pub fn has_pins(&self) -> bool {
+        self.headline_pins
+            .iter()
+            .chain(&self.description_pins)
+            .any(Option::is_some)
+    }
 }
 
 /// Ad group specific texts first, brand kit completing up to 15 headlines and 4 descriptions.
 /// A brand kit text equal to a specific one is dropped.
 pub fn merge_rsa(rsa: &Rsa, kit: &BrandKit) -> MergedRsa {
+    let headlines = merge(&rsa.headlines, &kit.headlines, MAX_HEADLINES);
+    let descriptions = merge(&rsa.descriptions, &kit.descriptions, MAX_DESCRIPTIONS);
     MergedRsa {
-        headlines: merge(&rsa.headlines, &kit.headlines, MAX_HEADLINES),
-        descriptions: merge(&rsa.descriptions, &kit.descriptions, MAX_DESCRIPTIONS),
+        headline_pins: pins_of(&headlines, &rsa.headline_pins),
+        description_pins: pins_of(&descriptions, &rsa.description_pins),
+        headlines,
+        descriptions,
         path1: rsa.path1.clone(),
         path2: rsa.path2.clone(),
     }
+}
+
+/// The position of each merged text: the first pin that names it, matched by `normalize`.
+fn pins_of(texts: &[String], pins: &[Pin]) -> Vec<Option<u8>> {
+    texts
+        .iter()
+        .map(|t| {
+            let key = normalize(t);
+            pins.iter()
+                .find(|p| normalize(&p.text) == key)
+                .map(|p| p.position)
+        })
+        .collect()
 }
 
 fn merge(specific: &[String], shared: &[String], cap: usize) -> Vec<String> {
@@ -55,6 +85,7 @@ mod tests {
             descriptions: d.iter().map(|s| s.to_string()).collect(),
             path1: None,
             path2: None,
+            ..Default::default()
         }
     }
 
@@ -108,6 +139,7 @@ mod tests {
                 descriptions: col(r, 21, 21),
                 path1: Some(r[25].to_string()),
                 path2: Some(r[26].to_string()),
+                ..Default::default()
             };
             let merged = merge_rsa(&specific, &brand);
             assert_eq!(merged.headlines, col(r, 6, 20), "headlines of {}", &r[4]);
@@ -118,5 +150,40 @@ mod tests {
                 &r[4]
             );
         }
+    }
+    fn pin(text: &str, position: u8) -> crate::google::Pin {
+        crate::google::Pin {
+            text: text.into(),
+            position,
+        }
+    }
+
+    #[test]
+    fn pins_follow_their_text_through_the_merge() {
+        let mut r = rsa(&["s1", "Winner", "s3"], &["d1", "d2"]);
+        r.headline_pins = vec![pin("winner", 1)];
+        r.description_pins = vec![pin("D2", 2)];
+        let m = merge_rsa(&r, &kit(&["Winner", "k1"], &["kd"]));
+        assert_eq!(m.headlines, ["s1", "Winner", "s3", "k1"]);
+        assert_eq!(m.headline_pins, [None, Some(1), None, None]);
+        assert_eq!(m.description_pins, [None, Some(2), None]);
+        assert!(m.has_pins());
+    }
+
+    #[test]
+    fn an_ad_without_pins_has_none_aligned_with_its_texts() {
+        let m = merge_rsa(&rsa(&["s1"], &["d1"]), &kit(&["k1"], &[]));
+        assert_eq!(m.headline_pins, [None, None]);
+        assert_eq!(m.description_pins, [None]);
+        assert!(!m.has_pins());
+    }
+
+    #[test]
+    fn a_workspace_written_before_pins_still_loads() {
+        let old = r#"{"headlines":["a"],"descriptions":["b"],"path1":null,"path2":null}"#;
+        let r: Rsa = serde_json::from_str(old).unwrap();
+        assert!(r.headline_pins.is_empty() && r.description_pins.is_empty());
+        let back = serde_json::to_string(&r).unwrap();
+        assert!(!back.contains("pins"), "no pins, no keys: {back}");
     }
 }

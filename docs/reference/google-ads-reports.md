@@ -40,19 +40,20 @@ The first rule that matches wins.
 | 1 | `Search term` or `Termo de pesquisa` | Search terms |
 | 2 | `Keyword`, `Search keyword` or `Palavra-chave`, and `Match type` or `Tipo de corresp.` | Keywords |
 | 3 | `Asset` or `Recurso` | Assets |
-| 4 | A campaign column and no ad group column, with `Conversion action` or `Ação de conversão` | Conversions by action |
-| 5 | A campaign column and no ad group column, with `Network` or `Rede` (the `(with search partners)` suffix is fine) | Networks |
-| 6 | A campaign column and no ad group column, with `Day` or `Dia` | Campaigns by day |
-| 7 | A campaign column and no ad group column | Campaigns |
-| 8 | A campaign column and an ad group column, with no `Keyword`, no `Day` and no ad column | Ad groups |
+| 4 | An ad column and a campaign column | Ads |
+| 5 | A campaign column and no ad group column, with `Conversion action` or `Ação de conversão` | Conversions by action |
+| 6 | A campaign column and no ad group column, with `Network` or `Rede` (the `(with search partners)` suffix is fine) | Networks |
+| 7 | A campaign column and no ad group column, with `Day` or `Dia` | Campaigns by day |
+| 8 | A campaign column and no ad group column | Campaigns |
+| 9 | A campaign column and an ad group column, with no `Keyword`, no `Day` and no ad column | Ad groups |
 | none | Anything else | Skipped |
 
 A campaign column is `Campaign` or `Campanha`. An ad group column is `Ad group`, `Grupo de anúncios`, `Asset group` or `Grupo de recursos`. An ad column is `Ad status`, `Ad type`, `Status do anúncio` or `Tipo de anúncio`.
 
-Two files that look close are not read:
+Two files that look close are read as something else:
 
-- A keywords export without `Match type` has `Keyword` and `Ad group`, so rule 8 refuses it.
-- An ads report has an ad column, so rule 8 refuses it.
+- A keywords export without `Match type` has `Keyword` and `Ad group` and no ad column, so rule 9 reads it as ad groups.
+- A file with an `Asset` column is an Assets report even when it has an ad column too.
 
 A network column named `Networks`, or a lost impression share column, does not make a Campaigns report another kind.
 
@@ -214,22 +215,47 @@ Needed to tell it apart: `Asset` or `Recurso`.
 | Asset | `Asset` | `Recurso` | The asset text. |
 | Campaign | `Campaign` | `Campanha` | The campaign of the run. |
 | Ad group | `Ad group`, `Asset group` | `Grupo de anúncios`, `Grupo de recursos` | The group of the asset. |
-| Asset type | `Asset type` | `Tipo de recurso` | Text. |
-| Performance label | word `performance` | word `desempenho` | Text, such as the label Google shows. |
-| Impressions | `Impr.`, `Impressions` | `Impr.`, `Impressões` | A number. |
+| Asset type | `Asset type`, `Field type` | `Tipo de recurso`, `Tipo de campo` | Text. An App ad report calls it `Field type`. |
+| Performance label | word `performance` | word `desempenho` | Google's rating: `Best`, `Good`, `Low`, `Learning` or `Pending`, and `Melhor`, `Bom`, `Baixo`, `Aprendendo` or `Pendente`. Any other value is no rating. |
+| Asset status | `Asset status` | `Status do recurso` | Enabled, Paused or Removed. A paused or removed asset is not judged. |
+| Pinned position | `Pinned position`, `Pinned field` | `Posição fixada`, `Campo fixado` | The first digit of the cell, 1 to 3. `--` is no pin. |
+| Numbers | | | The shared numbers: impressions, clicks, cost and conversions. |
 
-## The ads report
+A text rated Low counts as weak only when it ran: at least 100 impressions, or any cost. Without that it has no verdict yet.
 
-An ads report has an ad column. It is refused, and mads reads no ad-level numbers. The line is printed as one line:
+The names for field type, asset status and pinned position are our best knowledge of Google's export. They were not checked against a real file.
+
+### Ads
+
+Needed to tell it apart: an ad column (`Ad status`, `Ad type`, `Ad ID`, `Status do anúncio`, `Tipo de anúncio` or `Código do anúncio`) and a campaign column.
+
+| Column | English | Portuguese | Read as |
+|---|---|---|---|
+| Campaign | `Campaign` | `Campanha` | The campaign of the run. |
+| Ad group | `Ad group`, `Asset group` | `Grupo de anúncios`, `Grupo de recursos` | The group of the ad. |
+| Ad ID | `Ad ID` | `Código do anúncio` | Text. |
+| Ad status | `Ad status` | `Status do anúncio` | Enabled, Paused or Removed. |
+| Ad type | `Ad type` | `Tipo de anúncio` | Text. |
+| Ad strength | `Ad strength` | `Qualidade do anúncio`, `Força do anúncio` | `Excellent`, `Good`, `Average`, `Poor` or `Pending`, and `Excelente`, `Boa`, `Média`, `Ruim` or `Pendente`. |
+| Final URL | `Final URL` | `URL final` | Text. |
+| Headlines | `Headline 1` to `Headline 15` | `Título 1` to `Título 15` | One column per text. `--` is empty. |
+| Headline pins | `Headline 1 position` | `Posição do título 1` | The first digit of the cell, 1 to 3. |
+| Descriptions | `Description 1` to `Description 4` | `Descrição 1` to `Descrição 4` | One column per text. |
+| Description pins | `Description 1 position` | `Posição da descrição 1` | The first digit of the cell. |
+| Numbers | | | The shared numbers. |
+
+An enabled ad with impressions and Poor or Average strength becomes a finding. The Ads report shows what each ad runs. The Assets report says which text is weak.
+
+The ad-level names (ad strength, ad ID, headline and description columns, position columns) are our best knowledge of Google's export. They were not checked against a real file.
+
+## A file that is not a report
+
+A file with no known header is skipped with the reason below, and the line lists the first six header names it saw.
+
+For example:
 
 ```text
-skipped: Relatório de anúncios.csv: no known report header (search terms, keywords, campaigns, campaigns by day, ad groups, assets, conversion actions or networks): an ads report has one row per ad, and mads reads no ad-level numbers. Export the search keywords and search terms reports instead
-```
-
-Any other refused file prints the first six header names it saw:
-
-```text
-skipped: notes.csv: no known report header (search terms, keywords, campaigns, campaigns by day, ad groups, assets, conversion actions or networks), saw: Foo, Bar, Baz
+skipped: notes.csv: no known report header (search terms, keywords, campaigns, campaigns by day, ad groups, assets, ads, conversion actions or networks), saw: Foo, Bar, Baz
 ```
 
 ## What `mads optimize` prints about the reports
@@ -242,6 +268,7 @@ These lines come before the missions start. They are printed in the order below 
 | `skipped: <file>: <reason>` | One line per refused file. |
 | `warning: the reports cover different dates, export them for the same dates` | The files do not share one date range. The cost that campaign rows have and search terms do not list (`hidden_terms_cost`) is not computed. |
 | `not in this run: <campaigns>` | Campaign names in the reports that the run does not have. |
+| `<campaign> / <group>: replace the assets rated Low: <texts>` | Assets of a group that Google rates Low after they ran. Also `<n> ads with Poor or Average ad strength` and `converts but no asset is rated Best, keep what converts`. Not printed for a thin campaign. |
 | `missing reports, keywords kept as they ran: <kinds>` | A kind is missing. It lists only `Keywords` and `SearchTerms`. |
 
 A report counts as missing in these cases.
@@ -253,7 +280,7 @@ A report counts as missing in these cases.
 | SearchTerms | A Search terms file |
 | Assets | An Assets file |
 
-Ad groups, conversions by action and networks are never listed as missing.
+Ad groups, ads, conversions by action and networks are never listed as missing. A folder with no Assets or Ads file still runs: the ad texts are then rebuilt without a rating to go on.
 
 When the Keywords report is missing, an ad group that ran and is rebuilt without some of its keywords gets them back, with warning `W10`. A missing search terms report does not trigger `W10`. See [Validation rules](validation-rules.md).
 

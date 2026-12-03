@@ -128,7 +128,22 @@ The line `reports: 8 read (...)` is the date range. The drift lines are what cha
 
 If you see `error: no Google Ads report in <dir>`, the folder has no CSV mads knows. See [Exit codes and errors](../reference/exit-codes-and-errors.md).
 
-### 7. Read the Changes section
+### 7. Optimize the ads
+
+`optimize` rewrites ads too, not only campaigns. It needs the Assets report and, for Search, the Ads report. See [Export Google Ads reports](export-google-ads-reports.md).
+
+What it does with them.
+
+- It replaces the texts Google rates Low after they ran, in Search ads, image campaigns and App campaigns. It does not run an A/B test. The worst text goes and the rest stays.
+- It keeps the texts Google rates Best or Good, or that converted. A new ad that drops one gets it back, with warning `W16`.
+- It holds a proven winner in the position it showed. A headline pinned to position 1 takes the first slot, so `E36` is skipped for it.
+- It leaves texts rated Learning or Pending alone. They have no verdict yet.
+- A campaign with little data gets no ad findings.
+- When a group gets a new ad, the file pauses the old one. See the [Editor file](../reference/editor-file.md#rows-added-by-an-optimize-run).
+
+The terminal prints one line per finding, for example `Vinellu - Catalogo / alamos: replace the assets rated Low: alamos`. The rules and codes (`E38`, `E39`, `E40`, `W16`) are in [Validation rules](../reference/validation-rules.md).
+
+### 8. Read the Changes section
 
 Open `report.md` in the new run and read `Changes` before you import. It lists, per campaign, what differs from the account that ran. The other sections are in [report.md](../reference/report-md.md).
 
@@ -156,7 +171,7 @@ Two things to look for.
 - A plan that did nothing. The plan mission can finish on the account copied from the base run, with the live budgets, even when its `set_account_plan` call was refused. This happens with `E25`, when the plan drops an ad group that had impressions and the campaign rationale has no `Drop <group>: <reason>` line. The run still exits `0`. If every campaign reads `no change` or only shows budget moves, the plan was not applied. Open `transcripts/plan.jsonl` in the run directory to see the refusal, then run `optimize` again.
 - Rows you did not expect. A dropped campaign, ad group or keyword comes as a `Paused` row. A campaign the plan keeps comes enabled. What each row does is in [Google Ads Editor file](../reference/editor-file.md#rows-added-by-an-optimize-run).
 
-### 8. Import the new Editor file
+### 9. Import the new Editor file
 
 Import `google-ads/editor/account.csv` from the new run with Google Ads Editor. See [Import into Google Ads Editor](import-into-google-ads-editor.md).
 
@@ -164,7 +179,7 @@ Do not upload the files in `google-ads/bulk/`, on the web or in Editor. They wou
 
 Two things stay as they are after the import, so check them in the Editor preview.
 
-- A responsive search ad with new texts comes in next to the old one. Pause the old one by hand.
+- A responsive search ad with new texts comes in next to the old one, and the file also carries a `Paused` row for the old one. Editor has no key for an ad in an import file, so the row names the old ad by its content. Check in the preview that the old ad shows as paused.
 - A negative keyword the new run dropped stays in Google Ads. Remove it by hand.
 
 With `--layout drive-folders`, `optimize` writes the ads automation package instead of the Editor file. See [Use the automation package](use-the-automation-package.md).
@@ -174,7 +189,7 @@ With `--layout drive-folders`, `optimize` writes the ads automation package inst
 - The command exits `0` and the last line reads `done (exit 0)`.
 - `report.md` has the line ``> Ready to import. Review the files in `google-ads/` before uploading.``
 - `Changes` lists what you expect, campaign by campaign.
-- After the import, Editor shows the campaigns the run dropped as paused.
+- After the import, Editor shows the campaigns the run dropped as paused, and the ads the run replaced.
 
 Example run (replay provider, no model was called). The last line of the second cycle.
 

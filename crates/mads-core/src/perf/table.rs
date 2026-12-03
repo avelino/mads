@@ -16,7 +16,10 @@ pub enum ReportKind {
     CampaignsByDay,
     /// One row per ad group with its totals. Says nothing about keywords or search terms.
     AdGroups,
+    /// One row per asset of an ad group, asset group or app ad, with Google's rating of it.
     Assets,
+    /// One row per ad: its headlines, descriptions, pins and numbers.
+    Ads,
     /// The Campaigns report segmented by conversion action: one row per campaign and action.
     ConversionActions,
     /// The Campaigns report segmented by network: one row per campaign and network.
@@ -82,14 +85,17 @@ pub(super) const CONVERSION_ACTION: &[&str] = &[
     "conversion action name",
 ];
 /// Columns only the ads report has: one row per ad, not per ad group.
-const AD: &[&str] = &[
+pub(super) const AD: &[&str] = &[
     "status do anuncio",
     "tipo de anuncio",
+    "codigo do anuncio",
+    "id do anuncio",
     "ad status",
     "ad type",
+    "ad id",
 ];
 
-const UNKNOWN: &str = "no known report header (search terms, keywords, campaigns, campaigns by day, ad groups, assets, conversion actions or networks)";
+const UNKNOWN: &str = "no known report header (search terms, keywords, campaigns, campaigns by day, ad groups, assets, ads, conversion actions or networks)";
 
 /// Reads one exported report. Err says why the file is not a report mads understands.
 pub fn read_table(bytes: &[u8]) -> Result<Table, String> {
@@ -172,12 +178,6 @@ fn unknown(parsed: &[Vec<Vec<String>>]) -> String {
     else {
         return UNKNOWN.to_string();
     };
-    let folded: Vec<String> = seen.iter().map(|h| fold(h)).collect();
-    if folded.iter().any(|h| AD.contains(&h.as_str())) {
-        return format!(
-            "{UNKNOWN}: an ads report has one row per ad, and mads reads no ad-level numbers. Export the search keywords and search terms reports instead"
-        );
-    }
     const SHOWN: usize = 6;
     let mut names: Vec<&str> = seen.iter().take(SHOWN).map(|h| h.trim()).collect();
     if seen.len() > SHOWN {
@@ -202,6 +202,8 @@ fn kind_of(header: &[String]) -> Option<ReportKind> {
         Some(ReportKind::Keywords)
     } else if any(ASSET) {
         Some(ReportKind::Assets)
+    } else if any(AD) && any(CAMPAIGN) {
+        Some(ReportKind::Ads)
     } else if any(CAMPAIGN) && !any(AD_GROUP) {
         Some(if any(CONVERSION_ACTION) {
             ReportKind::ConversionActions
@@ -318,6 +320,26 @@ impl Row<'_> {
         cell_text(self.at(self.table.col_words(groups)))
     }
 
+    /// The cells of the columns named by a pattern with `{}` for the number, such as
+    /// `titulo {}` or `headline {} position`, as (number, text) by number. `--` reads as empty.
+    pub fn numbered(&self, patterns: &[&str]) -> Vec<(u32, String)> {
+        let mut found: Vec<(u32, String)> = self
+            .table
+            .header
+            .iter()
+            .enumerate()
+            .filter_map(|(i, h)| {
+                let n = patterns.iter().find_map(|p| {
+                    let (pre, post) = p.split_once("{}")?;
+                    h.strip_prefix(pre)?.strip_suffix(post)?.parse::<u32>().ok()
+                })?;
+                Some((n, cell_text(self.at(Some(i)))))
+            })
+            .collect();
+        found.sort_by_key(|(n, _)| *n);
+        found
+    }
+
     pub fn number_words(&self, groups: &[&[&str]]) -> Option<f64> {
         self.at(self.table.col_words(groups))
             .and_then(|c| self.table.number(c))
@@ -345,6 +367,7 @@ mod tests {
             "campaigns",
             "ad groups",
             "assets",
+            "ads",
             "conversion actions",
             "networks",
             "by day",
@@ -444,13 +467,67 @@ mod tests {
         assert_eq!(rows[0].number(&["conversoes"]), Some(3410.0));
     }
 
+    const ADS_PT: &str = "Relatório de anúncios\n1 de outubro de 2026 - 2 de novembro de 2026\nStatus do anúncio,Código do anúncio,URL final,Título 1,Posição do título 1,Título 2,Posição do título 2,Título 3,Descrição 1,Posição da descrição 1,Descrição 2,Campanha,Grupo de anúncios,Status,Qualidade do anúncio,Tipo de anúncio,Impr.,Custo,Conversões\nAtivado,123,https://x.test,Vinho,Posição 1,Malbec,--,--,Compre já,--,Entrega rápida,C,G,Qualificado,Boa,Anúncio responsivo de pesquisa,10,\"1,00\",\"0,00\"\nTotal: Conta,,,,,,,,,,,,,,,,10,\"1,00\",\"0,00\"\n";
+
     #[test]
-    fn an_ads_report_is_refused_with_what_to_export_instead() {
-        let csv = "Relatório de anúncios\n1 de outubro de 2026 - 2 de novembro de 2026\nStatus do anúncio,URL final,Título 1,Posição do título 1,Campanha,Grupo de anúncios,Status,Qualidade do anúncio,Tipo de anúncio,Impr.,Custo,Conversões\nAtivado,https://x.test,Vinho,-,C,G,Qualificado,Boa,Anúncio responsivo,10,\"1,00\",\"0,00\"\n";
-        let err = read_table(csv.as_bytes()).unwrap_err();
-        assert!(err.starts_with("no known report header"), "{err}");
-        assert!(err.contains("one row per ad"), "{err}");
-        assert!(err.contains("search keywords"), "{err}");
+    fn reads_a_portuguese_ads_report() {
+        let t = read_table(ADS_PT.as_bytes()).unwrap();
+        assert_eq!(t.kind, ReportKind::Ads);
+        let rows: Vec<Row> = t.rows().collect();
+        assert_eq!(rows.len(), 1, "the Total row is dropped");
+        assert_eq!(rows[0].text(AD_GROUP), "G");
+        assert_eq!(
+            rows[0].numbered(&["titulo {}"]),
+            [
+                (1, "Vinho".to_string()),
+                (2, "Malbec".to_string()),
+                (3, String::new())
+            ]
+        );
+        assert_eq!(
+            rows[0].numbered(&["posicao do titulo {}"]),
+            [(1, "Posição 1".to_string()), (2, String::new()),]
+        );
+        assert_eq!(
+            rows[0].numbered(&["descricao {}"]),
+            [
+                (1, "Compre já".to_string()),
+                (2, "Entrega rápida".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn reads_an_english_ads_report() {
+        let csv = "Ads report\nOct 3, 2026 - Oct 5, 2026\nAd status,Ad ID,Final URL,Headline 1,Headline 1 position,Description 1,Description 1 position,Campaign,Ad group,Ad strength,Ad type,Impr.\nEnabled,9,https://x.test,Wine,1,Buy,--,C,G,Good,Responsive search ad,\"1,000\"\n";
+        let t = read_table(csv.as_bytes()).unwrap();
+        assert_eq!(t.kind, ReportKind::Ads);
+        let row = t.rows().next().unwrap();
+        assert_eq!(row.numbered(&["headline {}"]), [(1, "Wine".to_string())]);
+        assert_eq!(
+            row.numbered(&["headline {} position"]),
+            [(1, "1".to_string())]
+        );
+    }
+
+    #[test]
+    fn an_ad_group_status_column_does_not_make_an_ads_report() {
+        let kind = |header: &str| read_table(format!("{header}\nx\n").as_bytes()).map(|t| t.kind);
+        assert_eq!(
+            kind(
+                "Status do grupo de anúncios,Grupo de anúncios,Campanha,Tipo de grupo de anúncios"
+            ),
+            Ok(ReportKind::AdGroups)
+        );
+        assert_eq!(
+            kind("Ad status,Campaign,Ad group,Cost"),
+            Ok(ReportKind::Ads)
+        );
+        assert_eq!(
+            kind("Asset,Ad status,Campaign,Ad group"),
+            Ok(ReportKind::Assets),
+            "an asset column wins"
+        );
     }
 
     #[test]

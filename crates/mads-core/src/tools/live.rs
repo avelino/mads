@@ -10,13 +10,16 @@ use super::{
     schema::schema_for,
 };
 use crate::{
-    google::{AdGroup, Campaign, CampaignKind, Cents, Issue, Keyword, MatchType, normalize},
+    google::{
+        AdGroup, AssetGroup, Campaign, CampaignKind, Cents, Issue, Keyword, MAX_DESCRIPTIONS,
+        MAX_HEADLINES, MatchType, Pin, Rsa, max_asset_texts, normalize,
+    },
     input::Budget,
     perf::{
-        AdGroupPerf, CampaignPerf, DISPLAY_CTR_PCT, DRIFT_SOURCE, Drift, JUDGE_CONVERSIONS,
-        KeywordPerf, Live, Metrics, NO_ACTION_FOR_STORE, NO_RESULT_TARGETS, Performance,
-        ReportKind, STALLED_DAYS, Signal, THIN_CLICKS, THIN_DAYS, TermPerf, VsTarget, vs_target,
-        vs_target_in_app,
+        ASSET_JUDGE_IMPRESSIONS, AdFinding, AdGroupPerf, AdPerf, AssetLabel, AssetPerf,
+        CampaignPerf, DISPLAY_CTR_PCT, DRIFT_SOURCE, Drift, JUDGE_CONVERSIONS, KeywordPerf, Live,
+        Metrics, NO_ACTION_FOR_STORE, NO_RESULT_TARGETS, Performance, ReportKind, STALLED_DAYS,
+        Signal, THIN_CLICKS, THIN_DAYS, TermPerf, VsTarget, vs_target, vs_target_in_app,
     },
 };
 
@@ -100,6 +103,7 @@ fn live_rules(p: &Performance) -> String {
         rules.push(APP_EVENTS_RULE.into());
     }
     rules.extend(report_rules(p));
+    rules.extend(ad_rules(p));
     rules.extend(outside_rules(p));
     rules.extend(drift_rules(&p.drift));
     if let Some(idle) = p.idle_budget {
@@ -138,6 +142,21 @@ fn report_rules(p: &Performance) -> Vec<String> {
         ));
     }
     rules
+}
+
+/// How to read the ads of a group: Google rates each text, the old ad is paused at import.
+fn ad_rules(p: &Performance) -> Vec<String> {
+    let rated = p
+        .campaigns
+        .iter()
+        .flat_map(|c| &c.ad_groups)
+        .any(|g| !g.assets.is_empty() || !g.ads.is_empty());
+    if !rated {
+        return Vec::new();
+    }
+    vec![format!(
+        "ads: an ad group lists how many of its texts Google rates best, good, low, learning or pending, and the ad strength of its ads. Replace the worst and no more: no A/B. A text rated Low that ran (at least {ASSET_JUDGE_IMPRESSIONS} impressions, or any cost) is refused again if you repeat it (E40). A text rated Best or Good, or that converted, comes back if you drop it (W16): keep it, in the same position when it was pinned. Learning and pending texts have no verdict yet: leave them. An image campaign or App campaign asset group is read the same way, per asset. A thin campaign has counts and no findings: its ads are not judged. When this run rewrites the ad of a group, the import pauses the old ad."
+    )]
 }
 
 /// The money of campaigns the run does not manage, when some of them spend without converting.
@@ -334,7 +353,12 @@ pub(super) fn detail_first(
 /// report that would justify dropping them is missing, E28 refuses a higher bid in an untracked
 /// campaign. One optimize run dropped the keyword with 43% of the Search cost without a keyword
 /// report, and raised every bid of a campaign whose clicks converted into nothing measurable.
-pub(super) fn guard_ran_group(live: &Live, campaign: &str, g: &mut AdGroup) -> Vec<Issue> {
+pub(super) fn guard_ran_group(
+    live: &Live,
+    campaign: &str,
+    g: &mut AdGroup,
+    kept: &[String],
+) -> Vec<Issue> {
     let key = normalize(&g.name);
     let Some(ran) = ran_campaign(live, campaign)
         .and_then(|c| c.ad_groups.iter().find(|r| normalize(&r.name) == key))
@@ -374,7 +398,216 @@ pub(super) fn guard_ran_group(live: &Live, campaign: &str, g: &mut AdGroup) -> V
         );
         issues.push(Issue::error("E28", "default_cpc", msg));
     }
+    let protect = |pins: &[Pin]| -> Vec<String> {
+        pins.iter()
+            .map(|p| &p.text)
+            .chain(kept)
+            .map(|t| normalize(t))
+            .collect()
+    };
+    let ctx = RanTexts {
+        live,
+        campaign,
+        group: &ran.name,
+    };
+    let protected = protect(&g.rsa.headline_pins);
+    issues.extend(guard_ran_texts(
+        &ctx,
+        &ran.rsa.headlines,
+        &mut g.rsa.headlines,
+        &TextSlot::new("rsa.headlines", MAX_HEADLINES, &protected),
+    ));
+    let protected = protect(&g.rsa.description_pins);
+    issues.extend(guard_ran_texts(
+        &ctx,
+        &ran.rsa.descriptions,
+        &mut g.rsa.descriptions,
+        &TextSlot::new("rsa.descriptions", MAX_DESCRIPTIONS, &protected),
+    ));
+    keep_pins(
+        &ran.rsa.headline_pins,
+        &g.rsa.headlines,
+        &mut g.rsa.headline_pins,
+    );
+    keep_pins(
+        &ran.rsa.description_pins,
+        &g.rsa.descriptions,
+        &mut g.rsa.description_pins,
+    );
     issues
+}
+
+/// The same guard for an asset group of an image or App campaign, per kind of text, capped at
+/// what the campaign kind holds.
+pub(super) fn guard_ran_assets(
+    live: &Live,
+    campaign: &str,
+    kind: CampaignKind,
+    g: &mut AssetGroup,
+) -> Vec<Issue> {
+    let key = normalize(&g.name);
+    let Some(ran) = ran_campaign(live, campaign)
+        .and_then(|c| c.asset_groups.iter().find(|r| normalize(&r.name) == key))
+    else {
+        return Vec::new();
+    };
+    let (hmax, lmax, dmax) = max_asset_texts(kind);
+    let ctx = RanTexts {
+        live,
+        campaign,
+        group: &ran.name,
+    };
+    let lists: [(&[String], &mut Vec<String>, &'static str, usize); 3] = [
+        (&ran.headlines, &mut g.headlines, "headlines", hmax),
+        (
+            &ran.long_headlines,
+            &mut g.long_headlines,
+            "long_headlines",
+            lmax,
+        ),
+        (&ran.descriptions, &mut g.descriptions, "descriptions", dmax),
+    ];
+    lists
+        .into_iter()
+        .flat_map(|(ran, new, path, cap)| {
+            guard_ran_texts(&ctx, ran, new, &TextSlot::new(path, cap, &[]))
+        })
+        .collect()
+}
+
+/// The ad of a live group as it ran: what `keep_headlines` and `keep_descriptions` pick from.
+pub(super) fn ran_rsa<'a>(live: &'a Live, campaign: &str, group: &str) -> Option<&'a Rsa> {
+    let key = normalize(group);
+    ran_campaign(live, campaign)?
+        .ad_groups
+        .iter()
+        .find(|g| normalize(&g.name) == key)
+        .map(|g| &g.rsa)
+}
+
+/// The group that ran whose texts the guard judges.
+struct RanTexts<'a> {
+    live: &'a Live,
+    campaign: &'a str,
+    group: &'a str,
+}
+
+/// Where the texts of one kind go in the ad: its path for the issues, how many it holds and the
+/// texts (normalized) the agent pinned or asked to keep, which the cap never evicts.
+struct TextSlot<'a> {
+    path: &'static str,
+    cap: usize,
+    protected: &'a [String],
+}
+
+impl<'a> TextSlot<'a> {
+    fn new(path: &'static str, cap: usize, protected: &'a [String]) -> Self {
+        Self {
+            path,
+            cap,
+            protected,
+        }
+    }
+}
+
+/// The group the reports call `name` in `campaign`, and whether its campaign is thin.
+fn perf_group<'a>(live: &'a Live, campaign: &str, name: &str) -> Option<(&'a AdGroupPerf, bool)> {
+    let c = live.performance.campaign(campaign)?;
+    let key = normalize(name);
+    c.ad_groups
+        .iter()
+        .find(|g| normalize(&g.name) == key)
+        .map(|g| (g, c.thin))
+}
+
+/// What the ratings say about the texts of an ad that ran. `E40` refuses a text Google rated Low
+/// after it ran, repeated. `W16` puts back a text rated Best or Good, or that converted, when the
+/// new ad drops it: the optimizer replaces the worst and keeps what works. Evictions for the
+/// cap come from the end of the new texts that are not proven.
+fn guard_ran_texts(
+    ctx: &RanTexts,
+    ran: &[String],
+    new: &mut Vec<String>,
+    slot: &TextSlot,
+) -> Vec<Issue> {
+    let Some((perf, thin)) = perf_group(ctx.live, ctx.campaign, ctx.group) else {
+        return Vec::new();
+    };
+    let low: Vec<String> = perf
+        .ad_findings(thin)
+        .into_iter()
+        .flat_map(|f| match f {
+            AdFinding::LowAssets { texts } => texts,
+            _ => Vec::new(),
+        })
+        .map(|t| normalize(&t))
+        .collect();
+    // A text rated Low is to be replaced even if it converted: E40 wins over W16.
+    let proven: Vec<String> = perf
+        .assets
+        .iter()
+        .filter(|a| a.conversions > 0.0 || matches!(a.label, AssetLabel::Best | AssetLabel::Good))
+        .filter(|a| a.label != AssetLabel::Low)
+        .map(|a| normalize(&a.text))
+        .filter(|t| !low.contains(t))
+        .collect();
+    let mut issues = Vec::new();
+    for (i, t) in new.iter().enumerate() {
+        if low.contains(&normalize(t)) {
+            let msg =
+                format!("'{t}' ran and Google rates it Low: write another text, do not repeat it");
+            issues.push(Issue::error("E40", format!("{}[{i}]", slot.path), msg));
+        }
+    }
+    let back: Vec<String> = ran
+        .iter()
+        .filter(|t| proven.contains(&normalize(t)))
+        .filter(|t| !new.iter().any(|n| normalize(n) == normalize(t)))
+        .cloned()
+        .collect();
+    let mut restored = Vec::new();
+    for t in back {
+        if new.len() >= slot.cap && !evict(new, &proven, slot.protected) {
+            continue;
+        }
+        new.push(t.clone());
+        restored.push(t);
+    }
+    if !restored.is_empty() {
+        let msg = format!(
+            "kept {} texts Google rates Best or Good, or that converted: {}",
+            restored.len(),
+            restored.join(", ")
+        );
+        issues.push(Issue::warning("W16", slot.path, msg));
+    }
+    issues
+}
+
+/// Removes the last text that is neither proven nor protected. False when every text is.
+fn evict(new: &mut Vec<String>, proven: &[String], protected: &[String]) -> bool {
+    let keeps = |t: &String| {
+        let key = normalize(t);
+        proven.contains(&key) || protected.contains(&key)
+    };
+    match new.iter().rposition(|t| !keeps(t)) {
+        Some(i) => {
+            new.remove(i);
+            true
+        }
+        None => false,
+    }
+}
+
+/// A text restored to the ad keeps the position it was pinned to, unless the new ad pins it.
+fn keep_pins(ran: &[Pin], texts: &[String], pins: &mut Vec<Pin>) {
+    for p in ran {
+        let key = normalize(&p.text);
+        let present = texts.iter().any(|t| normalize(t) == key);
+        if present && !pins.iter().any(|q| normalize(&q.text) == key) {
+            pins.push(p.clone());
+        }
+    }
 }
 
 fn ran_campaign<'a>(live: &'a Live, campaign: &str) -> Option<&'a Campaign> {
@@ -430,7 +663,7 @@ pub fn brief_view(live: &Live, campaign: &str) -> (Value, Value) {
                 .map(|ran| crate::google::stray_groups(live, ran))
                 .unwrap_or_default();
             let groups = c.ad_groups.iter().map(|g| {
-                let mut s = summary(g);
+                let mut s = summary(g, c.thin);
                 if stray.contains(&g.name.as_str()) {
                     s["not_in_run"] = json!(true);
                 }
@@ -446,9 +679,9 @@ pub fn brief_view(live: &Live, campaign: &str) -> (Value, Value) {
 }
 
 /// One ad group in a line: its totals and how many keywords carry each signal.
-fn summary(g: &AdGroupPerf) -> Value {
+fn summary(g: &AdGroupPerf, thin: bool) -> Value {
     let count = |s: Signal| g.keywords.iter().filter(|k| k.signals.contains(&s)).count();
-    json!({
+    let mut v = json!({
         "name": g.name,
         "metrics": metrics(&g.totals()),
         "keywords": g.keywords.len(),
@@ -460,7 +693,34 @@ fn summary(g: &AdGroupPerf) -> Value {
         },
         "search_terms_total": g.search_terms_total,
         "cost_without_conversions": round(g.cost_without_conversions),
-    })
+    });
+    if let Some(ads) = ads_summary(g, thin) {
+        v["ads"] = ads;
+    }
+    v
+}
+
+/// The ads of a group in a line: how many assets carry each rating, the strength of the ads and
+/// what the reports say to do. None when the reports have neither assets nor ads of the group.
+fn ads_summary(g: &AdGroupPerf, thin: bool) -> Option<Value> {
+    if g.assets.is_empty() && g.ads.is_empty() {
+        return None;
+    }
+    let n = |l: AssetLabel| g.assets.iter().filter(|a| a.label == l).count();
+    let mut v = json!({
+        "assets": {
+            "best": n(AssetLabel::Best), "good": n(AssetLabel::Good), "low": n(AssetLabel::Low),
+            "learning": n(AssetLabel::Learning), "pending": n(AssetLabel::Pending),
+            "unrated": n(AssetLabel::Unknown),
+        },
+        "ads": g.ads.len(),
+        "ad_strength": g.ads.iter().map(|a| a.ad_strength).collect::<Vec<_>>(),
+    });
+    let findings = g.ad_findings(thin);
+    if !findings.is_empty() {
+        v["findings"] = json!(findings);
+    }
+    Some(v)
 }
 
 /// One ad group or asset group as it ran and its numbers. None when neither the run nor the
@@ -521,7 +781,10 @@ fn detail(g: &AdGroupPerf) -> Value {
         "cost_without_conversions": round(g.cost_without_conversions),
     });
     if !g.assets.is_empty() {
-        v["assets"] = json!(g.assets);
+        v["assets"] = g.assets.iter().map(asset).collect();
+    }
+    if !g.ads.is_empty() {
+        v["ads"] = g.ads.iter().map(ad).collect();
     }
     if let Some(m) = &g.metrics {
         v["metrics"] = metrics(m);
@@ -544,6 +807,19 @@ fn keyword(k: &KeywordPerf) -> Value {
             v[key] = json!(x);
         }
     }
+    v
+}
+
+/// An asset with its cost in account units, like `metrics`, not in cents.
+fn asset(a: &AssetPerf) -> Value {
+    let mut v = json!(a);
+    v["cost"] = json!(round(cents_to_f64(a.cost)));
+    v
+}
+
+fn ad(a: &AdPerf) -> Value {
+    let mut v = json!(a);
+    v["metrics"] = metrics(&a.metrics);
     v
 }
 
@@ -1065,5 +1341,25 @@ mod tests {
         let rules = perf["live_rules"].as_str().unwrap();
         assert!(rules.contains("The import pauses them"), "{rules}");
         assert_eq!(perf["outside_campaigns"][0]["paused_by_the_import"], true);
+    }
+
+    fn v(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_cap_never_evicts_a_proven_or_protected_text() {
+        let mut new = v(&["a", "b", "c", "d"]);
+        let proven = v(&["d"]);
+        let protected = v(&["c"]);
+        assert!(evict(&mut new, &proven, &protected));
+        assert_eq!(new, ["a", "c", "d"], "b is the last text that is free");
+    }
+
+    #[test]
+    fn evict_is_false_when_every_text_is_kept() {
+        let mut new = v(&["a", "b"]);
+        assert!(!evict(&mut new, &v(&["a"]), &v(&["b"])));
+        assert_eq!(new, ["a", "b"]);
     }
 }

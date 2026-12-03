@@ -223,7 +223,24 @@ pub struct Rsa {
     pub descriptions: Vec<String>,
     pub path1: Option<String>,
     pub path2: Option<String>,
+    /// Headlines held at a position (1 to 3). An ad that keeps a proven winner where it showed
+    /// uses it. Runs made before pins load with none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headline_pins: Vec<Pin>,
+    /// Descriptions held at a position (1 or 2).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub description_pins: Vec<Pin>,
 }
+
+/// A text of an ad that Google must show at `position`. Matched to the ad text by `normalize`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pin {
+    pub text: String,
+    pub position: u8,
+}
+
+pub const MAX_HEADLINE_PIN: u8 = 3;
+pub const MAX_DESCRIPTION_PIN: u8 = 2;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Assets {

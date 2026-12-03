@@ -81,12 +81,25 @@ When `get_brief` has `live` and `performance`, this campaign already runs in Goo
 - A campaign limited by policy (status reasons with "política" or "policy") does not show more with a higher bid. Raise a bid only for `below_first_page` keywords.
 - A keyword marked `below_first_page` or `rarely_shown` gets no traffic. Raise its group's CPC to `first_page_bid` when it is there, or to what the generic groups of the account pay, within `max_cpc`. Drop the keyword only when that price is more than a customer is worth.
 - `low_quality` means the keyword does not fit the group's ad or landing page. Give it a group about it, or drop it.
-- Keep keywords with conversions and ad texts Google labels Best or Good. Rewrite texts labeled Low.
+- Keep keywords with conversions. For the ad texts, follow "Rewriting ads on a live account" below.
 - A search term with state `new` and conversions is a keyword to add. Terms with cost, no conversions and a meaning the offer does not serve are negatives to add. Turn a word that keeps coming back into one negative, not one negative per term.
 - `hidden_terms_cost` is spend Google does not show by term. Exact match and negatives shrink it.
 - Keep the ad group names: Google Ads Editor matches by name, and a new name creates a new group next to the old one.
 - A group marked `not_in_run` in `performance` is such a leftover of an older import: the import pauses it. Read its numbers with the group of this run that covers the same theme.
 - Say in `cpc_rationale` which numbers moved the bid.
+
+### Rewriting ads on a live account
+
+Skip this when `performance` has no `ads` for the group: nothing says which text works, so write the ad as for a new group.
+
+`get_brief` gives each group an `ads` line: how many texts Google rates best, good, low, learning, pending and unrated, the `ad_strength` of its ads, and `findings` (`LowAssets` with the texts, `WeakAds` with a count, `NoBestAsset`). `get_ad_group_performance` lists every ad (`ads`: id, status, ad strength, headlines and descriptions with their pin, impressions, clicks, cost, conversions) and every text (`assets`: label, impressions, clicks, cost, conversions, pinned position). Read them before you write.
+
+- Replace the worst and no more: the texts under `LowAssets`, and the ones of a `WeakAds` ad that the numbers show as the weakest. There is no A/B: the new texts replace the old ones.
+- Keep a text Google rates Best or Good, or that converted, word for word: put it in `rsa.keep_headlines` or `rsa.keep_descriptions` (added after the texts you write, and it must be a text of the current ad, `E39` otherwise). If you drop one, the tool puts it back and warns with `W16`.
+- A text rated Low that ran (at least 100 impressions, or any cost) is refused again if you write it (`E40`): write another idea, not the same words. Texts rated Learning or Pending have no verdict: leave them as they are. With `NoBestAsset`, no text is proven: replace the Low ones only and keep what converts.
+- A proven text that was pinned keeps its place: `rsa.headline_pins` (position 1 to 3) and `rsa.description_pins` (position 1 or 2), each `{text, position}`. The text must be one of this ad group's own (`E39`), and one text goes to one position (`E38`). Pin only a text that earned it: a pin takes freedom from Google. A headline pinned to position 1 replaces the main keyword there, so `E36` is skipped, and `E37` still asks for the keyword in other headlines.
+- Replacing the texts of an ad makes the import pause the old ad: nothing for you to do, and the report says so. Changing nothing leaves the ad alone, so write the same texts only when they work.
+- Say in `cpc_rationale`, after the bid, which ads you replaced and why, with their numbers: ad numbers or ids, impressions, clicks, cost, conversions, label. "Weak copy" is no reason.
 
 ## Assets
 

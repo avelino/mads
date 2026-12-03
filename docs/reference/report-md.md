@@ -55,7 +55,7 @@ One row per campaign.
 
 ## Performance data
 
-This section opens with the report window (`Reports from <start> to <end> (<n> days).`) and one bullet per report file with its kind and row count. Kinds are `SearchTerms`, `Keywords`, `Campaigns`, `CampaignsByDay`, `AdGroups`, `Assets`, `ConversionActions` and `Networks`. Details are in [Google Ads reports](google-ads-reports.md).
+This section opens with the report window (`Reports from <start> to <end> (<n> days).`) and one bullet per report file with its kind and row count. Kinds are `SearchTerms`, `Keywords`, `Campaigns`, `CampaignsByDay`, `AdGroups`, `Assets`, `Ads`, `ConversionActions` and `Networks`. Details are in [Google Ads reports](google-ads-reports.md).
 
 It adds these lines only when they apply.
 
@@ -67,7 +67,7 @@ It adds these lines only when they apply.
 | `Not part of this run, left as they are: ...` | Live campaigns outside the run. |
 | `Too little data to judge results (under 14 days or 100 clicks, and under 30 conversions)...` | A campaign with thin data. Only its structure changed. |
 | `Check the conversion action of ...` | A campaign pays for clicks whose result Google Ads does not see. |
-| `What the numbers say:` | The findings, one bullet each. |
+| `What the numbers say:` | The findings, one bullet each. Ad findings read `<campaign> / <group>: replace the assets rated Low: <texts>`. |
 
 ## Drift since the last run
 
@@ -99,6 +99,9 @@ Compares the new account with the account that ran. One block per campaign.
 | `**<name>**: new campaign.` | The base run had no such campaign. |
 | `**<name>**: no change.` | Nothing differs. |
 | `**<name>**` with bullets | Budget, ad group, keyword, asset group and negative changes. |
+| `<group>: headlines kept <n>, removed <texts>, new <texts>` | The ad texts that changed. The same for `descriptions`, and for the long headlines of an asset group. |
+| `<group>: headline pins <text> at <n>` | The pins changed. `pins removed` when the new ad has none. The same for `description pins`. |
+| `<group>: the old ad is paused by the import` | The group got a new ad, so the file carries a `Paused` row for the old one. |
 | `**<name>** is paused in Google Ads and comes enabled` | The live campaign was paused and the import enables it. |
 | `**<name>**: dropped, paused by the Editor import.` | The plan no longer has it. |
 | `**<name>**: outside this run, paused by the import (--pause-outside-run).` | Written only with that flag. |

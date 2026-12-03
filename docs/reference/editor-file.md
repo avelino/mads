@@ -138,6 +138,8 @@ Editor never deletes on import, so a missing row would leave the old entity serv
 | Keyword dropped | Keyword row with `Status` `Paused` |
 | Asset group of a Performance Max campaign dropped | Asset group row with `Asset Group Status` `Paused` |
 | Asset group of another kind dropped | Ad group row with `Ad Group Status` `Paused` |
+| Responsive search ad replaced in a kept ad group | Ad row with `Status` `Paused` that repeats the old ad: `Final URL`, `Headline 1` to `Headline 15`, `Description 1` to `Description 4`, `Path 1`, `Path 2` and the old pins. Editor has no key for an ad in an import file, so the old content is the key. |
+| App or Demand Gen ad replaced in a kept ad group | The same, with the old headlines and descriptions. Demand Gen also repeats `Final URL` and `Business name`. |
 | Campaign outside the run | Campaign row with `Campaign Status` `Paused`, only with `--pause-outside-run`, only for the enabled ones the run flagged, never a removed one |
 
 Keyword baseline:
@@ -147,9 +149,17 @@ Keyword baseline:
 
 A dropped ad group hides its keywords, so pausing the group is enough.
 
+An ad is replaced when the merged texts differ from what the base run exported, or when its `Final URL` differs. For Search, the merge includes the brand kit. A base run with no ad text has no ad to pause.
+
+### Pin columns
+
+A run with at least one pinned text adds these columns after the others: `Headline 1 position` to `Headline 15 position` and `Description 1 position` to `Description 4 position`. A pinned text writes its position (1 to 3 for headlines, 1 or 2 for descriptions) in its ad row. An unpinned text leaves the cell empty. A run with no pin keeps the header as it was.
+
+These column names are our best knowledge of an Editor export. They were not checked against a real file. If Editor does not know them, it rejects the column on import and the pins do not apply, so check the preview.
+
 Left alone, with no row:
 
-- A responsive search ad with new texts comes in next to the old one. The old one stays enabled.
+- An ad that did not change gets no row. A change of pictures alone gets none either, since pictures are not in the file.
 - A negative keyword the new run dropped stays in the account.
 - Sitelinks, callouts and snippets are validated but not exported.
 

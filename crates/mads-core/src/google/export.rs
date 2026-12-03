@@ -1,4 +1,7 @@
-use super::{Account, AdGroup, BidStrategy, Campaign, Keyword, MatchType, merge_rsa, normalize};
+use super::{
+    Account, AdGroup, BidStrategy, Campaign, Dropped, Keyword, MatchType, dropped_items, merge_rsa,
+    merged_or_plain, normalize, position_columns,
+};
 use crate::input::Input;
 use crate::perf::Live;
 
@@ -177,7 +180,7 @@ pub fn export_csvs(
     let mut groups = Sheet::new(AD_GROUP_HEADER)?;
     let mut keywords = Sheet::new(KEYWORD_HEADER)?;
     let mut negatives = Sheet::new(NEGATIVE_HEADER)?;
-    let mut ads = Sheet::new(&ads_header())?;
+    let mut ads: Vec<Vec<String>> = Vec::new();
 
     for c in account.campaigns.iter().filter(|c| !c.kind.has_images()) {
         let suffix = input.export.url_suffix.replace("{mads_campaign}", &c.slug);
@@ -230,15 +233,23 @@ pub fn export_csvs(
                     match_label(n.match_type),
                 ])?;
             }
-            ads.row(ad_row(&c.name, ag, &merge_rsa(&ag.rsa, kit)))?;
+            ads.push(ad_row(
+                &c.name,
+                ag,
+                "Add",
+                "Enabled",
+                &merge_rsa(&ag.rsa, kit),
+            ));
         }
     }
+    ads.extend(paused_ads(live, account));
+    let ads = ads_sheet(ads)?;
     Ok(vec![
         campaigns.finish("bulk/1-campaign.csv")?,
         groups.finish("bulk/2-ad-groups.csv")?,
         keywords.finish("bulk/3-keywords.csv")?,
         negatives.finish("bulk/4-negative-keywords.csv")?,
-        ads.finish("bulk/5-responsive-search-ads.csv")?,
+        ads,
     ])
 }
 
@@ -259,11 +270,60 @@ fn ads_header() -> Vec<String> {
     h
 }
 
-fn ad_row(campaign: &str, ag: &AdGroup, ad: &super::MergedRsa) -> Vec<String> {
+/// Cells before the position columns: the ones of `ads_header`.
+const AD_COLUMNS: usize = 28;
+
+/// File 5. The position columns come after Final URL and only when some ad pins a text, so the
+/// file of a run without pins keeps the reference header.
+fn ads_sheet(rows: Vec<Vec<String>>) -> Result<CsvFile, ExportError> {
+    let pinned = rows
+        .iter()
+        .any(|r| r[AD_COLUMNS..].iter().any(|c| !c.is_empty()));
+    let mut header = ads_header();
+    if pinned {
+        header.extend(position_columns());
+    }
+    let mut sheet = Sheet::new(&header)?;
+    for mut row in rows {
+        row.truncate(header.len());
+        sheet.row(row)?;
+    }
+    sheet.finish("bulk/5-responsive-search-ads.csv")
+}
+
+/// Rows that pause the ads the live account serves and the new plan replaced. Importing the new
+/// ad adds it next to the old one, so the old one is named by the content it was exported with.
+fn paused_ads(live: Option<&Live>, account: &Account) -> Vec<Vec<String>> {
+    let Some(live) = live else {
+        return Vec::new();
+    };
+    dropped_items(live, account)
+        .into_iter()
+        .filter_map(|d| match d {
+            Dropped::Ad {
+                campaign,
+                group,
+                kit,
+            } if !campaign.kind.has_images() => {
+                let ad = merged_or_plain(&group.rsa, kit);
+                Some(ad_row(&campaign.name, group, "Edit", "Paused", &ad))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn ad_row(
+    campaign: &str,
+    ag: &AdGroup,
+    action: &str,
+    status: &str,
+    ad: &super::MergedRsa,
+) -> Vec<String> {
     let mut row: Vec<String> = [
         "Ad",
-        "Add",
-        "Enabled",
+        action,
+        status,
         campaign,
         &ag.name,
         "Responsive search ad",
@@ -275,6 +335,14 @@ fn ad_row(campaign: &str, ag: &AdGroup, ad: &super::MergedRsa) -> Vec<String> {
     row.push(ad.path1.clone().unwrap_or_default());
     row.push(ad.path2.clone().unwrap_or_default());
     row.push(ag.final_url.clone());
+    let position = |p: Option<&Option<u8>>| {
+        p.copied()
+            .flatten()
+            .map(|n| n.to_string())
+            .unwrap_or_default()
+    };
+    row.extend((0..15).map(|i| position(ad.headline_pins.get(i))));
+    row.extend((0..4).map(|i| position(ad.description_pins.get(i))));
     row
 }
 
@@ -364,6 +432,7 @@ mod tests {
                         descriptions: vec!["D1".into()],
                         path1: None,
                         path2: None,
+                        ..Default::default()
                     },
                 }],
                 negatives: vec![kw("jobs", MatchType::Phrase), kw("free", MatchType::Phrase)],
@@ -543,5 +612,75 @@ mod tests {
             "Manual CPC",
             "a report without the strategy column says nothing"
         );
+    }
+
+    fn ad_lines(files: &[CsvFile]) -> Vec<Vec<String>> {
+        let mut rdr =
+            csv::Reader::from_reader(file(files, "bulk/5-responsive-search-ads.csv").as_bytes());
+        let mut out = vec![rdr.headers().unwrap().iter().map(String::from).collect()];
+        out.extend(
+            rdr.records()
+                .map(|r| r.unwrap().iter().map(String::from).collect::<Vec<_>>()),
+        );
+        out
+    }
+
+    #[test]
+    fn without_pins_the_ads_file_keeps_its_28_columns() {
+        let files = export_csvs(&input(), &account(), None).unwrap();
+        assert_eq!(ad_lines(&files)[0].len(), 28);
+    }
+
+    #[test]
+    fn a_pin_adds_the_position_columns_after_final_url() {
+        let mut a = account();
+        a.campaigns[0].ad_groups[0].rsa.headline_pins = vec![Pin {
+            text: "h1".into(),
+            position: 1,
+        }];
+        let lines = ad_lines(&export_csvs(&input(), &a, None).unwrap());
+        let col = |name: &str| lines[0].iter().position(|c| c == name).unwrap();
+        assert!(col("Headline 1 position") > col("Final URL"));
+        assert_eq!(lines[1][col("Headline 1 position")], "1");
+        assert_eq!(lines[1][col("Headline 2 position")], "");
+        assert_eq!(lines[0].len(), 28 + 15 + 4);
+    }
+
+    fn replaced_in_live(new_headline: &str) -> (Account, Live) {
+        let mut new = account();
+        new.campaigns[0].ad_groups[0].rsa.headlines = vec![new_headline.into()];
+        let mut performance = crate::perf::Performance::default();
+        performance.campaigns.push(crate::perf::CampaignPerf {
+            name: "Acme - Brand".into(),
+            live_status: Some(crate::perf::LiveStatus::Enabled),
+            ..Default::default()
+        });
+        let live = Live {
+            baseline: account(),
+            performance,
+        };
+        (new, live)
+    }
+
+    #[test]
+    fn a_replaced_ad_adds_a_row_that_pauses_the_old_one() {
+        let (new, live) = replaced_in_live("Novo");
+        let lines = ad_lines(&export_csvs(&input(), &new, Some(&live)).unwrap());
+        assert_eq!(lines.len(), 3, "header, the new ad, the paused old one");
+        assert_eq!(&lines[1][..3], ["Ad", "Add", "Enabled"]);
+        assert_eq!(&lines[2][..3], ["Ad", "Edit", "Paused"]);
+        assert_eq!(
+            &lines[2][3..6],
+            ["Acme - Brand", "g1", "Responsive search ad"]
+        );
+        assert_eq!(lines[2][6], "H1", "named by the old headlines");
+        assert_eq!(lines[2][27], "https://acme.com/x");
+    }
+
+    #[test]
+    fn an_ad_that_did_not_change_adds_no_pause_row() {
+        let (new, live) = replaced_in_live("H1");
+        let lines = ad_lines(&export_csvs(&input(), &new, Some(&live)).unwrap());
+        assert_eq!(lines.len(), 2);
     }
 }

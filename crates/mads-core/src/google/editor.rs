@@ -13,8 +13,8 @@
 use std::collections::BTreeMap;
 
 use super::{
-    Account, AdGroup, AssetGroup, BrandKit, Campaign, CampaignKind, CsvFile, MatchType, merge_rsa,
-    normalize,
+    Account, AdGroup, AssetGroup, BrandKit, Campaign, CampaignKind, CsvFile, MAX_DESCRIPTIONS,
+    MAX_HEADLINES, MatchType, MergedRsa, Rsa, merge_rsa, normalize,
 };
 use crate::{
     input::{App, AppGoal, Input},
@@ -76,6 +76,15 @@ pub fn editor_columns() -> Vec<String> {
 /// this goal and no real export has shown them: the names are not verified against Editor.
 const IN_APP_COLUMNS: [&str; 2] = ["Conversion action", "Target CPA"];
 
+/// Columns that hold the position of a pinned headline or description, one per text of the
+/// merged ad. Only a file with a pinned ad has them, so a run without pins keeps its header.
+/// Editor's export names them like this by our best knowledge: not checked against a real file.
+pub(crate) fn position_columns() -> Vec<String> {
+    let headlines = (1..=MAX_HEADLINES).map(|i| format!("Headline {i} position"));
+    let descriptions = (1..=MAX_DESCRIPTIONS).map(|i| format!("Description {i} position"));
+    headlines.chain(descriptions).collect()
+}
+
 /// One row as column name to value. Missing columns are empty.
 #[derive(Default)]
 pub(crate) struct Row(BTreeMap<String, String>);
@@ -83,6 +92,17 @@ pub(crate) struct Row(BTreeMap<String, String>);
 impl Row {
     pub(crate) fn set(mut self, col: &str, value: impl Into<String>) -> Self {
         self.0.insert(col.to_string(), value.into());
+        self
+    }
+
+    /// `Headline 2 position` for each pinned text of a merged ad. Unpinned texts get no cell.
+    pub(crate) fn positions(mut self, name: &str, pins: &[Option<u8>]) -> Self {
+        for (i, pin) in pins.iter().enumerate() {
+            if let Some(n) = pin {
+                self.0
+                    .insert(format!("{name} {} position", i + 1), n.to_string());
+            }
+        }
         self
     }
 
@@ -172,6 +192,19 @@ pub(crate) enum Dropped<'a> {
         campaign: &'a Campaign,
         name: &'a str,
     },
+    /// The responsive search ad of a kept ad group that the new plan replaced. Importing the new
+    /// ad adds it next to the old one, which keeps serving until it is paused. `group` is the
+    /// baseline's, `kit` the baseline's brand kit: together they give the ad as it was exported.
+    Ad {
+        campaign: &'a Campaign,
+        group: &'a AdGroup,
+        kit: Option<&'a BrandKit>,
+    },
+    /// The same for the one ad of an App or Demand Gen ad group.
+    AssetAd {
+        campaign: &'a Campaign,
+        group: &'a AssetGroup,
+    },
 }
 
 /// The single owner of "what did the new plan drop": every live campaign, ad group, keyword and
@@ -188,7 +221,7 @@ pub(crate) fn dropped_items<'a>(live: &'a Live, new: &'a Account) -> Vec<Dropped
         match new.campaigns.iter().find(|c| same_name(&c.name, &old.name)) {
             None => out.push(Dropped::Campaign { name: &old.name }),
             Some(c) => {
-                dropped_in(live, old, c, &mut out);
+                dropped_in(live, old, (c, new.brand_kit.as_ref()), &mut out);
                 out.extend(stray_in(live, old, c));
             }
         }
@@ -313,7 +346,12 @@ pub(crate) fn gone_keywords<'a>(
         .collect()
 }
 
-fn dropped_in<'a>(live: &'a Live, old: &'a Campaign, c: &'a Campaign, out: &mut Vec<Dropped<'a>>) {
+fn dropped_in<'a>(
+    live: &'a Live,
+    old: &'a Campaign,
+    (c, new_kit): (&'a Campaign, Option<&BrandKit>),
+    out: &mut Vec<Dropped<'a>>,
+) {
     for g in &old.ad_groups {
         let Some(kept) = c.ad_groups.iter().find(|n| same_name(&n.name, &g.name)) else {
             out.push(Dropped::AdGroup {
@@ -332,14 +370,65 @@ fn dropped_in<'a>(live: &'a Live, old: &'a Campaign, c: &'a Campaign, out: &mut 
                     match_type,
                 }),
         );
-    }
-    for g in &old.asset_groups {
-        if !c.asset_groups.iter().any(|n| same_name(&n.name, &g.name)) {
-            out.push(Dropped::AssetGroup {
+        let old_kit = live.baseline.brand_kit.as_ref();
+        if new_kit.is_some_and(|k| replaced_rsa(g, old_kit, kept, k)) {
+            out.push(Dropped::Ad {
                 campaign: c,
-                name: &g.name,
+                group: g,
+                kit: old_kit,
             });
         }
+    }
+    for g in &old.asset_groups {
+        match c.asset_groups.iter().find(|n| same_name(&n.name, &g.name)) {
+            None => out.push(Dropped::AssetGroup {
+                campaign: c,
+                name: &g.name,
+            }),
+            Some(kept) if replaced_asset_ad(c.kind, g, kept) => {
+                out.push(Dropped::AssetAd {
+                    campaign: c,
+                    group: g,
+                });
+            }
+            Some(_) => {}
+        }
+    }
+}
+
+/// The ad as the file wrote it, with no brand kit when the baseline had none.
+pub(crate) fn merged_or_plain(rsa: &Rsa, kit: Option<&BrandKit>) -> MergedRsa {
+    let plain = BrandKit {
+        headlines: Vec::new(),
+        descriptions: Vec::new(),
+        differentiators: Vec::new(),
+    };
+    merge_rsa(rsa, kit.unwrap_or(&plain))
+}
+
+/// The new ad of the group is not the one the baseline exported: Editor would add it and leave
+/// the old one serving. A baseline group with no ad text has no ad to pause.
+fn replaced_rsa(
+    old: &AdGroup,
+    old_kit: Option<&BrandKit>,
+    new: &AdGroup,
+    new_kit: &BrandKit,
+) -> bool {
+    let before = merged_or_plain(&old.rsa, old_kit);
+    !before.headlines.is_empty()
+        && (before != merge_rsa(&new.rsa, new_kit) || old.final_url != new.final_url)
+}
+
+/// What an App or Demand Gen ad row of the file carries differs. Pictures are not in the file, so
+/// a change of pictures alone changes nothing Editor imports.
+fn replaced_asset_ad(kind: CampaignKind, old: &AssetGroup, new: &AssetGroup) -> bool {
+    let texts = old.headlines != new.headlines || old.descriptions != new.descriptions;
+    match kind {
+        CampaignKind::AppInstalls => texts,
+        CampaignKind::DemandGen => {
+            texts || old.final_url != new.final_url || old.business_name != new.business_name
+        }
+        _ => false,
     }
 }
 
@@ -396,6 +485,12 @@ impl Ctx<'_> {
                     .under(campaign)
                     .set("Ad Group", name)
                     .set("Ad Group Status", PAUSED),
+                Dropped::Ad {
+                    campaign,
+                    group,
+                    kit,
+                } => self.rsa_row(campaign, group, &merged_or_plain(&group.rsa, kit), PAUSED),
+                Dropped::AssetAd { campaign, group } => self.asset_ad_row(campaign, group, PAUSED),
             })
             .collect();
         rows.extend(outside_to_pause(live, new).into_iter().map(|name| {
@@ -531,38 +626,54 @@ impl Ctx<'_> {
         let Some(kit) = self.kit else {
             return;
         };
-        let ad = merge_rsa(&ag.rsa, kit);
-        out.push(
-            self.in_group(c, &ag.name)
-                .set("Final URL", &ag.final_url)
-                .set("Ad type", "Responsive search ad")
-                .numbered("Headline", 1, &ad.headlines)
-                .numbered("Description", 1, &ad.descriptions)
-                .set("Path 1", ad.path1.unwrap_or_default())
-                .set("Path 2", ad.path2.unwrap_or_default())
-                .set("Status", ACTIVE),
-        );
+        out.push(self.rsa_row(c, ag, &merge_rsa(&ag.rsa, kit), ACTIVE));
+    }
+
+    /// The ad row of an ad group. A paused one names the old ad by its content: Editor has no
+    /// other key for it in an import file.
+    fn rsa_row(&self, c: &Campaign, ag: &AdGroup, ad: &MergedRsa, status: &str) -> Row {
+        let mut row = self
+            .in_group(c, &ag.name)
+            .set("Final URL", &ag.final_url)
+            .set("Ad type", "Responsive search ad")
+            .numbered("Headline", 1, &ad.headlines)
+            .numbered("Description", 1, &ad.descriptions)
+            .set("Path 1", ad.path1.clone().unwrap_or_default())
+            .set("Path 2", ad.path2.clone().unwrap_or_default());
+        row = row
+            .positions("Headline", &ad.headline_pins)
+            .positions("Description", &ad.description_pins);
+        row.set("Status", status)
     }
 
     /// App and Demand Gen: an ad group with one ad holding the texts.
-    fn group_with_ad(&self, c: &Campaign, g: &AssetGroup, ad_type: &str, out: &mut Vec<Row>) {
+    fn group_with_ad(&self, c: &Campaign, g: &AssetGroup, out: &mut Vec<Row>) {
         let mut group = self.group_row(c, &g.name, MIN_BID.into());
         if c.kind == CampaignKind::DemandGen {
             group = group.set("Languages", self.input.business.language_primary());
         }
         out.push(group);
+        out.push(self.asset_ad_row(c, g, ACTIVE));
+    }
+
+    /// The one ad of an App or Demand Gen ad group. A paused one names the old ad by its content.
+    fn asset_ad_row(&self, c: &Campaign, g: &AssetGroup, status: &str) -> Row {
+        let ad_type = match c.kind {
+            CampaignKind::DemandGen => "Demand Gen image ad",
+            _ => "App ad for installs",
+        };
         let mut ad = self
             .in_group(c, &g.name)
             .set("Ad type", ad_type)
             .numbered("Headline", 1, &g.headlines)
             .numbered("Description", 1, &g.descriptions)
-            .set("Status", ACTIVE);
+            .set("Status", status);
         if c.kind == CampaignKind::DemandGen {
             ad = ad
                 .set("Final URL", &g.final_url)
                 .set("Business name", &g.business_name);
         }
-        out.push(ad);
+        ad
     }
 
     fn asset_group(&self, c: &Campaign, g: &AssetGroup) -> Row {
@@ -607,11 +718,11 @@ impl Ctx<'_> {
             CampaignKind::AppInstalls => c
                 .asset_groups
                 .iter()
-                .for_each(|g| self.group_with_ad(c, g, "App ad for installs", &mut out)),
+                .for_each(|g| self.group_with_ad(c, g, &mut out)),
             CampaignKind::DemandGen => c
                 .asset_groups
                 .iter()
-                .for_each(|g| self.group_with_ad(c, g, "Demand Gen image ad", &mut out)),
+                .for_each(|g| self.group_with_ad(c, g, &mut out)),
             CampaignKind::PerformanceMax => {
                 out.extend(c.asset_groups.iter().map(|g| self.asset_group(c, g)));
             }
@@ -661,11 +772,18 @@ pub fn export_editor_live(
     if ctx.has_in_app_goal(account) {
         cols.extend(IN_APP_COLUMNS.map(String::from));
     }
-    let rows = account
+    let rows: Vec<Row> = account
         .campaigns
         .iter()
         .flat_map(|c| ctx.rows_of(c))
-        .chain(ctx.dropped(account));
+        .chain(ctx.dropped(account))
+        .collect();
+    if rows
+        .iter()
+        .any(|r| r.0.keys().any(|k| k.ends_with(" position")))
+    {
+        cols.extend(position_columns());
+    }
     Some(editor_sheet(EDITOR_FILE, &cols, rows))
 }
 
@@ -728,7 +846,7 @@ pub fn read_editor(bytes: &[u8]) -> Result<Vec<BTreeMap<String, String>>, String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::google::{AdGroup, BidStrategy, Intent};
+    use crate::google::{AdGroup, BidStrategy, Intent, Pin, Rsa};
     use crate::perf::{AdGroupPerf, KeywordPerf, Live, LiveStatus, ReportFile};
 
     fn demand_gen() -> Campaign {
@@ -1549,6 +1667,230 @@ mod tests {
             buy_neg,
             [("".into(), "Enabled".into())],
             "the campaign negative stays enabled next to the paused leftover positives"
+        );
+    }
+
+    fn kit() -> BrandKit {
+        BrandKit {
+            differentiators: vec![],
+            headlines: vec!["Kit headline".into()],
+            descriptions: vec!["Kit description".into()],
+        }
+    }
+
+    fn texts(v: &[&str]) -> Vec<String> {
+        v.iter().map(|t| (*t).to_string()).collect()
+    }
+
+    /// A Search campaign whose only group "tintos" carries `headlines` and one description.
+    fn with_ad(headlines: &[&str], pins: &[(&str, u8)]) -> Campaign {
+        let mut c = search("Catalogo", &[("tintos", &["malbec"])]);
+        c.ad_groups[0].rsa = Rsa {
+            headlines: texts(headlines),
+            descriptions: texts(&["Desc um"]),
+            path1: Some("vinhos".into()),
+            headline_pins: pins
+                .iter()
+                .map(|(t, p)| Pin {
+                    text: (*t).into(),
+                    position: *p,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        c
+    }
+
+    fn account_with(c: Campaign) -> Account {
+        Account {
+            brand_kit: Some(kit()),
+            campaigns: vec![c],
+        }
+    }
+
+    fn live_of(c: Campaign) -> Live {
+        let mut base = live(vec![c], &[("Catalogo", LiveStatus::Enabled)]);
+        base.baseline.brand_kit = Some(kit());
+        base
+    }
+
+    fn header_of(file: &CsvFile) -> Vec<String> {
+        let units: Vec<u16> = file.bytes[2..]
+            .chunks(2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .collect();
+        let text = String::from_utf16(&units).unwrap();
+        text.lines()
+            .next()
+            .unwrap()
+            .split('\t')
+            .map(String::from)
+            .collect()
+    }
+
+    fn ad_rows(account: &Account, base: &Live) -> Vec<BTreeMap<String, String>> {
+        let file = export_editor_live(&crate::testutil::input(), account, Some(base)).unwrap();
+        read_editor(&file.bytes)
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.contains_key("Ad type"))
+            .collect()
+    }
+
+    #[test]
+    fn a_run_without_pins_has_no_position_columns() {
+        let account = account_with(with_ad(&["A", "B", "C"], &[]));
+        let file = export_editor(&crate::testutil::input(), &account).unwrap();
+        assert!(header_of(&file).iter().all(|c| !c.contains("position")));
+    }
+
+    #[test]
+    fn a_pinned_headline_writes_its_position_in_the_ad_row() {
+        let account = account_with(with_ad(&["A", "Winner", "C"], &[("winner", 1)]));
+        let file = export_editor(&crate::testutil::input(), &account).unwrap();
+        let header = header_of(&file);
+        assert!(header.contains(&"Headline 2 position".to_string()));
+        assert!(header.contains(&"Description 1 position".to_string()));
+        let ad = read_editor(&file.bytes)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.contains_key("Ad type"))
+            .unwrap();
+        assert_eq!(cell(&ad, "Headline 2"), "Winner");
+        assert_eq!(cell(&ad, "Headline 2 position"), "1");
+        assert_eq!(cell(&ad, "Headline 1 position"), "");
+    }
+
+    #[test]
+    fn a_replaced_rsa_pauses_the_old_ad_by_its_content() {
+        let old = with_ad(&["Velho um", "Velho dois"], &[]);
+        let new = with_ad(&["Novo um", "Novo dois"], &[]);
+        let rows = ad_rows(&account_with(new), &live_of(old));
+        let paused: Vec<_> = rows
+            .iter()
+            .filter(|r| cell(r, "Status") == "Paused")
+            .collect();
+        assert_eq!(paused.len(), 1, "{rows:?}");
+        let p = paused[0];
+        assert_eq!(cell(p, "Ad type"), "Responsive search ad");
+        assert_eq!(cell(p, "Campaign"), "Catalogo");
+        assert_eq!(cell(p, "Ad Group"), "tintos");
+        assert_eq!(cell(p, "Headline 1"), "Velho um");
+        assert_eq!(cell(p, "Headline 3"), "Kit headline");
+        assert_eq!(cell(p, "Description 1"), "Desc um");
+        assert_eq!(cell(p, "Final URL"), "https://vinellu.com/app");
+        let enabled: Vec<_> = rows
+            .iter()
+            .filter(|r| cell(r, "Status") == "Enabled")
+            .collect();
+        assert_eq!(enabled.len(), 1);
+        assert_eq!(cell(enabled[0], "Headline 1"), "Novo um");
+    }
+
+    #[test]
+    fn an_rsa_that_did_not_change_is_not_paused() {
+        let same = with_ad(&["Igual um", "Igual dois"], &[]);
+        let rows = ad_rows(&account_with(same.clone()), &live_of(same));
+        assert!(
+            rows.iter().all(|r| cell(r, "Status") == "Enabled"),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_pin_alone_makes_a_new_ad_and_pauses_the_old_one() {
+        let old = with_ad(&["Um", "Winner"], &[]);
+        let new = with_ad(&["Um", "Winner"], &[("Winner", 1)]);
+        let rows = ad_rows(&account_with(new), &live_of(old));
+        let paused: Vec<_> = rows
+            .iter()
+            .filter(|r| cell(r, "Status") == "Paused")
+            .collect();
+        assert_eq!(paused.len(), 1, "{rows:?}");
+        assert_eq!(
+            cell(paused[0], "Headline 2 position"),
+            "",
+            "the old ad had no pin"
+        );
+    }
+
+    #[test]
+    fn the_old_ad_keeps_its_own_pins_in_the_paused_row() {
+        let old = with_ad(&["Um", "Winner"], &[("Winner", 2)]);
+        let new = with_ad(&["Outro", "Winner"], &[]);
+        let rows = ad_rows(&account_with(new), &live_of(old));
+        let p = rows.iter().find(|r| cell(r, "Status") == "Paused").unwrap();
+        assert_eq!(cell(p, "Headline 2 position"), "2");
+    }
+
+    #[test]
+    fn a_baseline_without_an_ad_has_nothing_to_pause() {
+        let old = search("Catalogo", &[("tintos", &["malbec"])]);
+        let new = with_ad(&["Novo um"], &[]);
+        let mut base = live(vec![old], &[("Catalogo", LiveStatus::Enabled)]);
+        base.baseline.brand_kit = None;
+        let rows = ad_rows(&account_with(new), &base);
+        assert!(
+            rows.iter().all(|r| cell(r, "Status") == "Enabled"),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn dropped_items_names_the_replaced_ad() {
+        let old = with_ad(&["Velho"], &[]);
+        let new = account_with(with_ad(&["Novo"], &[]));
+        let base = live_of(old);
+        let n = dropped_items(&base, &new)
+            .into_iter()
+            .filter(|d| matches!(d, Dropped::Ad { .. }))
+            .count();
+        assert_eq!(n, 1);
+    }
+
+    fn app_with(headlines: &[&str]) -> Campaign {
+        let mut c = app_campaign();
+        c.name = "Catalogo".into();
+        c.asset_groups[0].headlines = texts(headlines);
+        c
+    }
+
+    #[test]
+    fn a_replaced_app_ad_is_paused_and_a_kept_one_is_not() {
+        let rows = ad_rows(
+            &Account {
+                brand_kit: None,
+                campaigns: vec![app_with(&["Novo"])],
+            },
+            &{
+                let mut b = live(
+                    vec![app_with(&["Velho"])],
+                    &[("Catalogo", LiveStatus::Enabled)],
+                );
+                b.baseline.brand_kit = None;
+                b
+            },
+        );
+        let p = rows
+            .iter()
+            .find(|r| cell(r, "Status") == "Paused")
+            .expect("paused ad");
+        assert_eq!(cell(p, "Ad type"), "App ad for installs");
+        assert_eq!(cell(p, "Ad Group"), "tintos");
+        assert_eq!(cell(p, "Headline 1"), "Velho");
+        let same = ad_rows(
+            &Account {
+                brand_kit: None,
+                campaigns: vec![app_with(&["Igual"])],
+            },
+            &live(
+                vec![app_with(&["Igual"])],
+                &[("Catalogo", LiveStatus::Enabled)],
+            ),
+        );
+        assert!(
+            same.iter().all(|r| cell(r, "Status") == "Enabled"),
+            "{same:?}"
         );
     }
 }

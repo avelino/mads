@@ -12,7 +12,8 @@ use super::{
 };
 use crate::{
     google::{
-        Account, AdGroup, Campaign, CampaignKind, MatchType, contains_word_sequence, normalize,
+        Account, AdGroup, Campaign, CampaignKind, Cents, MAX_DESCRIPTION_PIN, MAX_HEADLINE_PIN,
+        MatchType, contains_word_sequence, normalize,
     },
     input::fold,
 };
@@ -33,7 +34,32 @@ const GROUP_STATUS: &[&str] = &[
 /// Exact names: the plain `Status` column of a keywords report is the serving status, such as
 /// Eligible or Limited, not Enabled or Paused.
 const KEYWORD_STATUS: &[&str] = &["status da palavra chave", "keyword status"];
-const ASSET_KIND: &[&str] = &["tipo de recurso", "asset type"];
+/// An RSA asset has a type, an app ad asset a field type.
+const ASSET_KIND: &[&str] = &[
+    "tipo de recurso",
+    "asset type",
+    "tipo de campo",
+    "field type",
+];
+/// Exact names: the plain `Status` column is the serving status, not Enabled or Paused.
+const ASSET_STATUS: &[&str] = &["status do recurso", "asset status"];
+/// Unverified against a real export: a cell like `Posição 1` or `Headline 1`.
+const ASSET_PIN: &[&str] = &[
+    "posicao fixada",
+    "pinned position",
+    "campo fixado",
+    "pinned field",
+];
+const AD_STATUS: &[&str] = &["status do anuncio", "ad status"];
+const AD_ID: &[&str] = &["codigo do anuncio", "id do anuncio", "ad id"];
+const AD_TYPE: &[&str] = &["tipo de anuncio", "ad type"];
+const AD_STRENGTH: &[&str] = &[
+    "qualidade do anuncio",
+    "forca do anuncio",
+    "eficacia do anuncio",
+    "ad strength",
+];
+const FINAL_URL: &[&str] = &["url final", "final url"];
 
 /// One file of the reports folder: its name and the table, or why it is not a report.
 pub type ReportInput = (String, Result<Table, String>);
@@ -144,6 +170,7 @@ fn missing_reports(reports: &[ReportFile]) -> Vec<ReportKind> {
         (Keywords, has(&[Keywords])),
         (SearchTerms, has(&[SearchTerms])),
         (Assets, has(&[Assets])),
+        (Ads, has(&[Ads])),
     ]
     .into_iter()
     .filter(|(_, present)| !present)
@@ -260,6 +287,7 @@ fn read(p: &mut Performance, pass: &mut Pass, t: &Table, account: &Account) {
                 group(c, &g).search_terms.push(term);
             }
             Assets => group(c, &row.text(AD_GROUP)).assets.push(asset(&row)),
+            Ads => group(c, &row.text(AD_GROUP)).ads.push(ad(&row)),
             ConversionActions => {
                 pass.actions_read = true;
                 conversions::add_row(c, &row);
@@ -447,14 +475,76 @@ fn blocked(c: &Campaign, ag: Option<&AdGroup>, term: &str) -> bool {
 }
 
 fn asset(row: &Row) -> AssetPerf {
+    let m = metrics(row);
+    let label_text = row.text_words(&[&["desempenho"], &["performance"]]);
     AssetPerf {
         text: row.text(ASSET),
         kind: row.text(ASSET_KIND),
-        label: row.text_words(&[&["desempenho"], &["performance"]]),
-        impressions: row
-            .number(&["impr", "impressions", "impressoes"])
-            .unwrap_or(0.0) as u64,
+        label: AssetLabel::parse(&label_text),
+        label_text,
+        impressions: m.impressions,
+        clicks: m.clicks,
+        cost: cents(m.cost),
+        conversions: m.conversions,
+        ctr_pct: m.ctr_pct,
+        pinned: pin(&row.text(ASSET_PIN), asset_pin_max(&row.text(ASSET_KIND))),
+        status: live_status(&row.text(ASSET_STATUS)),
     }
+}
+
+fn ad(row: &Row) -> AdPerf {
+    let texts = |patterns: &[&str], pins: &[&str], max: u8| -> Vec<AdText> {
+        let pins = row.numbered(pins);
+        row.numbered(patterns)
+            .into_iter()
+            .filter(|(_, text)| !text.is_empty())
+            .map(|(n, text)| AdText {
+                text,
+                pin: pins
+                    .iter()
+                    .find(|(m, _)| *m == n)
+                    .and_then(|(_, p)| pin(p, max)),
+            })
+            .collect()
+    };
+    AdPerf {
+        id: row.text(AD_ID),
+        status: live_status(&row.text(AD_STATUS)),
+        ad_type: row.text(AD_TYPE),
+        ad_strength: AdStrength::parse(&row.text(AD_STRENGTH)),
+        final_url: row.text(FINAL_URL),
+        headlines: texts(
+            &["titulo {}", "headline {}"],
+            &["posicao do titulo {}", "headline {} position"],
+            MAX_HEADLINE_PIN,
+        ),
+        descriptions: texts(
+            &["descricao {}", "description {}"],
+            &["posicao da descricao {}", "description {} position"],
+            MAX_DESCRIPTION_PIN,
+        ),
+        metrics: metrics(row),
+    }
+}
+
+/// The position in a pin cell (`1`, `Posição 2`, `Headline 3`), when Google has it: 1 to `max`.
+/// The digits of the cell read as one number, so `Posição 12` is no position.
+fn pin(cell: &str, max: u8) -> Option<u8> {
+    let digits: String = cell.chars().filter(char::is_ascii_digit).collect();
+    digits.parse::<u8>().ok().filter(|n| (1..=max).contains(n))
+}
+
+/// Descriptions pin to 1 or 2, every other asset text to 1 to 3.
+fn asset_pin_max(kind: &str) -> u8 {
+    if fold(kind).contains("descri") {
+        MAX_DESCRIPTION_PIN
+    } else {
+        MAX_HEADLINE_PIN
+    }
+}
+
+fn cents(units: f64) -> Cents {
+    Cents((units.max(0.0) * 100.0).round() as u64)
 }
 
 /// Enabled and going nowhere: Google says it has no ads, or a week passed without one impression.

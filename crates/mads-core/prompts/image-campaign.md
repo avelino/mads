@@ -42,7 +42,13 @@ Ratios: Performance Max needs at least 1 `landscape` and 1 `square`, and Google 
 When `get_brief` has `live` and `performance`, this campaign already runs. `live` names its asset groups as they ran, `performance` sums up what they got. Call `get_ad_group_performance` with an asset group name for its texts, pictures and the labels Google gave them. `upsert_asset_group` refuses an asset group that ran until you did, with `LIVE_DETAIL`.
 
 - Keep the asset group names and the image ids of pictures that stay: a kept id reuses its picture and costs nothing.
-- Keep texts Google labels Best or Good, rewrite the ones labeled Low.
+- Ads of an asset group (an image campaign or an App campaign), per text:
+  - `get_brief` gives each asset group an `ads` line (counts per rating and `findings`), and `get_ad_group_performance` its texts with label, impressions, clicks, cost, conversions and pinned position, and its ads with their ad strength. A finding `LowAssets` names the texts to replace.
+  - Replace the worst and no more, no A/B. Keep texts Google labels Best or Good, or that converted, word for word in the same list (`headlines`, `long_headlines`, `descriptions`): the tool puts back one you drop and warns with `W16`, in the place of the last text that is not proven.
+  - A text rated Low that ran (at least 100 impressions, or any cost) is refused again if you repeat it (`E40`): write another idea. Learning and pending texts have no verdict yet: leave them.
+  - With a thin campaign there are no findings: fix only what is broken.
+  - An App ad whose texts change is replaced: the import pauses the old one and the report says so. Changing only pictures changes no ad.
+  - An asset group has no rationale field: before `finish`, say in one line per asset group which texts you replaced and the numbers behind it (label, impressions, cost, conversions).
 - Read `thin_rule`: with too little data, fix only what is broken, such as an asset group with no ads.
 - A `stalled` campaign with no ads usually lacks its pictures in Google Ads: keep the briefs that ran, unchanged, so the same files come back to attach.
 

@@ -81,6 +81,12 @@ fn limits(kind: CampaignKind) -> TextLimits {
     }
 }
 
+/// The most headlines, long headlines and descriptions an asset group of this kind holds.
+pub fn max_asset_texts(kind: CampaignKind) -> (usize, usize, usize) {
+    let l = limits(kind);
+    (l.headlines.1, l.long_headlines.1, l.descriptions.1)
+}
+
 fn ratio_count(images: &[ImageBrief], r: AspectRatio) -> usize {
     images.iter().filter(|b| b.ratio == r).count()
 }

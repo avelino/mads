@@ -1,10 +1,10 @@
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 use serde::{Deserialize, Serialize};
 
 use super::{
-    CatalogItem, STRATEGY_MAX_CHARS, Strategy, StrategyIntent, normalize_url, parse_catalog,
-    strategy::product_key,
+    CatalogItem, STRATEGY_MAX_CHARS, Strategy, StrategyIntent, normalize_url, page_key,
+    parse_catalog, strategy::product_key,
 };
 use crate::{google::CampaignKind, money::Cents};
 
@@ -122,6 +122,20 @@ struct RawExport {
     decimal_comma: Option<bool>,
 }
 
+/// `lock_budget` is a list of names (hold the live budget) or a table of name to daily budget.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawLockBudget {
+    Names(Vec<String>),
+    Values(BTreeMap<String, f64>),
+}
+
+impl Default for RawLockBudget {
+    fn default() -> Self {
+        Self::Names(Vec::new())
+    }
+}
+
 /// Optional `[guardrails]`: limits `mads optimize` may not cross.
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -130,9 +144,11 @@ struct RawGuardrails {
     #[serde(default)]
     no_budget_increase: Vec<String>,
     #[serde(default)]
-    lock_budget: Vec<String>,
+    lock_budget: RawLockBudget,
     #[serde(default)]
     lock_final_urls: bool,
+    #[serde(default)]
+    final_url_allow: Vec<String>,
     #[serde(default)]
     lock_networks: bool,
 }
@@ -652,12 +668,19 @@ pub struct Guardrails {
     /// Campaigns that never get a daily budget above the one they run with.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub no_budget_increase: Vec<String>,
-    /// Campaigns whose daily budget never changes, up or down.
+    /// Campaigns whose daily budget never changes, up or down: they hold the budget they run with.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lock_budget: Vec<String>,
+    /// Campaigns held at a daily budget the advertiser sets (the table form of `lock_budget`),
+    /// keyed by the name as written.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lock_budget_at: BTreeMap<String, Cents>,
     /// A final URL a group ran with stays as it is.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lock_final_urls: bool,
+    /// With `lock_final_urls`: the pages a group may move to. Any other move is refused.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub final_url_allow: Vec<String>,
     /// Search stays on Google search: no Search Partners, no Display.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lock_networks: bool,
@@ -668,6 +691,15 @@ impl Guardrails {
         *self == Self::default()
     }
 
+    /// The entry of `final_url_allow`, as written, on the same page as `url` (`page_key`).
+    pub fn allowed_page(&self, url: &str) -> Option<&str> {
+        let key = page_key(url)?;
+        self.final_url_allow
+            .iter()
+            .find(|u| page_key(u).as_ref() == Some(&key))
+            .map(String::as_str)
+    }
+
     /// True when `name` is in `no_budget_increase`, compared through `normalize`.
     pub fn blocks_increase(&self, name: &str) -> bool {
         let name = crate::google::normalize(name);
@@ -676,12 +708,23 @@ impl Guardrails {
             .any(|n| crate::google::normalize(n) == name)
     }
 
-    /// True when `name` is in `lock_budget`, compared through `normalize`.
+    /// True when `name` is in `lock_budget`, in either form, compared through `normalize`.
     pub fn locks_budget(&self, name: &str) -> bool {
         let name = crate::google::normalize(name);
         self.lock_budget
             .iter()
             .any(|n| crate::google::normalize(n) == name)
+            || self.locked_value(&name).is_some()
+    }
+
+    /// The daily budget the table form of `lock_budget` sets for `name`, compared through
+    /// `normalize`. None for the list form: that one holds the live budget.
+    pub fn locked_value(&self, name: &str) -> Option<Cents> {
+        let name = crate::google::normalize(name);
+        self.lock_budget_at
+            .iter()
+            .find(|(n, _)| crate::google::normalize(n) == name)
+            .map(|(_, v)| *v)
     }
 }
 
@@ -955,14 +998,72 @@ fn check_guardrails(raw: RawGuardrails, daily: Cents) -> Result<Guardrails, Inpu
         })
         .transpose()?;
     check_campaign_names("guardrails.no_budget_increase", &raw.no_budget_increase)?;
-    check_campaign_names("guardrails.lock_budget", &raw.lock_budget)?;
+    let (lock_budget, lock_budget_at) = match raw.lock_budget {
+        RawLockBudget::Names(names) => {
+            check_campaign_names("guardrails.lock_budget", &names)?;
+            (names, BTreeMap::new())
+        }
+        RawLockBudget::Values(values) => (Vec::new(), check_locked_values(values)?),
+    };
+    let final_url_allow = check_final_url_allow(raw.final_url_allow)?;
     Ok(Guardrails {
         max_account_daily,
         no_budget_increase: raw.no_budget_increase,
-        lock_budget: raw.lock_budget,
+        lock_budget,
+        lock_budget_at,
         lock_final_urls: raw.lock_final_urls,
+        final_url_allow,
         lock_networks: raw.lock_networks,
     })
+}
+
+/// The most pages `guardrails.final_url_allow` lists.
+pub const MAX_FINAL_URL_ALLOW: usize = 20;
+
+/// `final_url_allow`: http or https URLs, none repeated once `page_key` folds them. Entries come
+/// back trimmed.
+fn check_final_url_allow(urls: Vec<String>) -> Result<Vec<String>, InputError> {
+    let key = "guardrails.final_url_allow";
+    if urls.len() > MAX_FINAL_URL_ALLOW {
+        let msg = format!("must have at most {MAX_FINAL_URL_ALLOW} pages");
+        return Err(invalid(key, msg));
+    }
+    let mut seen = Vec::new();
+    let mut out = Vec::new();
+    for (i, url) in urls.iter().enumerate() {
+        let at = format!("{key}[{i}]");
+        check_len(&at, url, 1, 2048)?;
+        let url = url.trim();
+        let page = page_key(url).ok_or_else(|| invalid(&at, "must be an http or https URL"))?;
+        if seen.contains(&page) {
+            return Err(invalid(&at, "repeats another page"));
+        }
+        seen.push(page);
+        out.push(url.to_string());
+    }
+    Ok(out)
+}
+
+/// The table form of `lock_budget`: each name like a list entry, each value a money key, no name
+/// repeated once folded by `normalize`.
+fn check_locked_values(
+    values: BTreeMap<String, f64>,
+) -> Result<BTreeMap<String, Cents>, InputError> {
+    let mut seen = Vec::new();
+    let mut out = BTreeMap::new();
+    for (name, v) in values {
+        let key = format!("guardrails.lock_budget.{name}");
+        check_len(&key, &name, 1, 80)?;
+        let cents = Cents::from_f64(v)
+            .ok_or_else(|| invalid(&key, "must be greater than 0 with at most 2 decimals"))?;
+        let folded = crate::google::normalize(&name);
+        if seen.contains(&folded) {
+            return Err(invalid(&key, "repeats another campaign"));
+        }
+        seen.push(folded);
+        out.insert(name, cents);
+    }
+    Ok(out)
 }
 
 /// A list of campaign names: none empty or too long, none repeated once folded by `normalize`.
@@ -1403,6 +1504,183 @@ currency = "BRL"
         );
         let g = parse_input_toml(&both).unwrap().guardrails;
         assert!(g.blocks_increase("Brand") && g.locks_budget("Brand"));
+    }
+
+    fn lock_table(body: &str) -> String {
+        format!("{MINIMAL}\n[guardrails]\nlock_budget = {{ {body} }}\n")
+    }
+
+    #[test]
+    fn lock_budget_takes_a_table_of_name_to_daily_budget() {
+        let g = parse_input_toml(&lock_table("\"Acme - Search\" = 616.49"))
+            .unwrap()
+            .guardrails;
+        assert!(g.lock_budget.is_empty());
+        assert_eq!(g.lock_budget_at["Acme - Search"], Cents(61649));
+        assert!(g.locks_budget("  acme -  SEARCH "));
+        assert_eq!(g.locked_value(" ACME - search "), Some(Cents(61649)));
+        assert!(!g.locks_budget("Acme - Brand"));
+        assert_eq!(g.locked_value("Acme - Brand"), None);
+        let whole = parse_input_toml(&lock_table("\"Brand\" = 20"))
+            .unwrap()
+            .guardrails;
+        assert_eq!(whole.locked_value("Brand"), Some(Cents(2000)));
+    }
+
+    #[test]
+    fn the_list_form_has_no_explicit_value() {
+        let toml = format!("{MINIMAL}\n[guardrails]\nlock_budget = [\"Acme - Search\"]\n");
+        let g = parse_input_toml(&toml).unwrap().guardrails;
+        assert!(g.locks_budget("Acme - Search"));
+        assert_eq!(g.locked_value("Acme - Search"), None);
+        assert!(g.lock_budget_at.is_empty());
+        let json = serde_json::to_value(&g).unwrap();
+        assert_eq!(json, serde_json::json!({"lock_budget": ["Acme - Search"]}));
+    }
+
+    #[test]
+    fn the_table_form_survives_workspace_json() {
+        let g = parse_input_toml(&lock_table("\"Brand\" = 15.5"))
+            .unwrap()
+            .guardrails;
+        let json = serde_json::to_string(&g).unwrap();
+        let back: Guardrails = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, g);
+    }
+
+    #[test]
+    fn lock_budget_values_are_money_keys() {
+        for bad in ["0", "-5", "1.234"] {
+            let toml = lock_table(&format!("\"Acme - Search\" = {bad}"));
+            assert_eq!(
+                err_key(&toml),
+                "guardrails.lock_budget.Acme - Search",
+                "value {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn lock_budget_table_names_are_checked_like_the_list() {
+        let blank = lock_table("\"\" = 10");
+        assert_eq!(err_key(&blank), "guardrails.lock_budget.");
+        let long = lock_table(&format!("\"{}\" = 10", "x".repeat(81)));
+        assert!(err_key(&long).starts_with("guardrails.lock_budget."));
+        let twice = lock_table("\"Brand\" = 10, \" brand \" = 12");
+        match parse_input_toml(&twice) {
+            Err(InputError::Invalid { key, message }) => {
+                assert!(key.starts_with("guardrails.lock_budget."), "{key}");
+                assert_eq!(message, "repeats another campaign");
+            }
+            other => panic!("expected Invalid, got {other:?}"),
+        }
+        let same = lock_table("\"Brand\" = 10, \"Brand\" = 12");
+        assert!(matches!(parse_input_toml(&same), Err(InputError::Parse(_))));
+    }
+
+    #[test]
+    fn a_table_name_in_no_budget_increase_is_blocked_and_locked() {
+        let toml = format!(
+            "{MINIMAL}\n[guardrails]\nno_budget_increase = [\"Brand\"]\nlock_budget = {{ \"Brand\" = 25 }}\n"
+        );
+        let g = parse_input_toml(&toml).unwrap().guardrails;
+        assert!(g.blocks_increase("Brand") && g.locks_budget("Brand"));
+    }
+
+    #[test]
+    fn parse_guardrails_toml_reads_the_table_form() {
+        let text = "[guardrails]\nlock_budget = { \"Brand\" = 18.5 }\n";
+        let g = parse_guardrails_toml(text, Cents(5000)).unwrap();
+        assert_eq!(g.locked_value("brand"), Some(Cents(1850)));
+        let bad = "[guardrails]\nlock_budget = { \"Brand\" = 0 }\n";
+        match parse_guardrails_toml(bad, Cents(5000)) {
+            Err(InputError::Invalid { key, .. }) => assert_eq!(key, "guardrails.lock_budget.Brand"),
+            other => panic!("expected Invalid, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn final_url_allow_parses_and_finds_a_page_by_its_key() {
+        let toml = format!(
+            "{MINIMAL}\n[guardrails]\nlock_final_urls = true\nfinal_url_allow = [\"https://example.com/app\", \" https://example.com/pricing/ \"]\n"
+        );
+        let g = parse_input_toml(&toml).unwrap().guardrails;
+        assert_eq!(
+            g.final_url_allow,
+            vec!["https://example.com/app", "https://example.com/pricing/"]
+        );
+        assert_eq!(
+            g.allowed_page("https://EXAMPLE.com/app/"),
+            Some("https://example.com/app")
+        );
+        assert_eq!(
+            g.allowed_page("https://example.com/pricing"),
+            Some("https://example.com/pricing/")
+        );
+        assert_eq!(g.allowed_page("https://example.com/plans"), None);
+        assert_eq!(g.allowed_page("not a url"), None);
+    }
+
+    #[test]
+    fn final_url_allow_rejects_an_empty_entry_a_non_url_and_a_repeat() {
+        let key = |list: &str| {
+            err_key(&format!(
+                "{MINIMAL}\n[guardrails]\nlock_final_urls = true\nfinal_url_allow = {list}\n"
+            ))
+        };
+        assert_eq!(key("[\"\"]"), "guardrails.final_url_allow[0]");
+        assert_eq!(key("[\"  \"]"), "guardrails.final_url_allow[0]");
+        assert_eq!(
+            key("[\"https://example.com/a\", \"example.com/app\"]"),
+            "guardrails.final_url_allow[1]"
+        );
+        assert_eq!(
+            key("[\"ftp://example.com/app\"]"),
+            "guardrails.final_url_allow[0]"
+        );
+        assert_eq!(
+            key("[\"https://example.com/app\", \"https://EXAMPLE.com/app/\"]"),
+            "guardrails.final_url_allow[1]"
+        );
+        let long = format!("[\"https://example.com/{}\"]", "a".repeat(2048));
+        assert_eq!(key(&long), "guardrails.final_url_allow[0]");
+    }
+
+    #[test]
+    fn final_url_allow_holds_at_most_twenty_pages() {
+        let list = |n: usize| {
+            let urls: Vec<String> = (0..n)
+                .map(|i| format!("\"https://example.com/{i}\""))
+                .collect();
+            format!(
+                "{MINIMAL}\n[guardrails]\nlock_final_urls = true\nfinal_url_allow = [{}]\n",
+                urls.join(", ")
+            )
+        };
+        assert!(parse_input_toml(&list(20)).is_ok());
+        assert_eq!(err_key(&list(21)), "guardrails.final_url_allow");
+    }
+
+    #[test]
+    fn final_url_allow_without_the_lock_parses() {
+        let toml =
+            format!("{MINIMAL}\n[guardrails]\nfinal_url_allow = [\"https://example.com/app\"]\n");
+        let g = parse_input_toml(&toml).unwrap().guardrails;
+        assert!(!g.lock_final_urls);
+        assert_eq!(g.final_url_allow, vec!["https://example.com/app"]);
+        assert!(!g.is_empty());
+    }
+
+    #[test]
+    fn parse_guardrails_toml_reads_final_url_allow() {
+        let text = "[guardrails]\nlock_final_urls = true\nfinal_url_allow = [\"https://example.com/app\"]\n";
+        let g = parse_guardrails_toml(text, Cents(5000)).unwrap();
+        assert_eq!(g.final_url_allow, vec!["https://example.com/app"]);
+        let bad = "[guardrails]\nfinal_url_allow = [\"\"]\n";
+        assert!(matches!(
+            parse_guardrails_toml(bad, Cents(5000)),
+            Err(InputError::Invalid { .. })
+        ));
     }
 
     #[test]

@@ -331,6 +331,17 @@ pub(crate) fn outside_to_pause<'a>(live: &'a Live, new: &Account) -> Vec<&'a str
         .collect()
 }
 
+/// Campaigns outside the run that `--outside-budget` gives a new daily budget, with it. A
+/// campaign the new account names is the plan's and takes its budget from there.
+pub(crate) fn outside_budgets<'a>(live: &'a Live, new: &Account) -> Vec<(&'a str, Cents)> {
+    live.performance
+        .outside_budget
+        .iter()
+        .filter(|b| !new.campaigns.iter().any(|c| same_name(&c.name, &b.name)))
+        .map(|b| (b.name.as_str(), b.daily))
+        .collect()
+}
+
 /// Ad groups the reports show enabled in a campaign that the run being optimized does not have:
 /// an older import left them serving next to this run's groups, competing for the same searches.
 pub(crate) fn stray_groups<'a>(live: &'a Live, old: &Campaign) -> Vec<&'a str> {
@@ -860,6 +871,13 @@ impl Ctx<'_> {
             Row::default()
                 .set("Campaign", name)
                 .set("Campaign Status", PAUSED)
+        }));
+        // Only the budget: an empty status and type leave the rest of the campaign as it is.
+        rows.extend(outside_budgets(live, new).into_iter().map(|(name, daily)| {
+            Row::default()
+                .set("Campaign", name)
+                .set("Budget", money(daily))
+                .set("Budget type", "Daily")
         }));
         rows
     }
@@ -1760,6 +1778,62 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_outside_campaign_with_a_planned_budget_gets_a_budget_only_row() {
+        let catalogo = || search("Catalogo", &[("tintos", &["malbec"])]);
+        let new = Account {
+            brand_kit: None,
+            campaigns: vec![catalogo()],
+        };
+        let mut base = live(vec![catalogo()], &[("catalogo", LiveStatus::Enabled)]);
+        base.performance.outside = vec![crate::perf::OutsideCampaign {
+            name: "Antiga".into(),
+            live_status: Some(LiveStatus::Enabled),
+            budget: Some(145.71),
+            ..Default::default()
+        }];
+        base.performance.outside_budget = vec![crate::perf::OutsideBudget {
+            name: "Antiga".into(),
+            daily: Cents(1500),
+        }];
+        let rows = |new: &Account| {
+            let file = export_editor_live(&crate::testutil::input(), new, Some(&base)).unwrap();
+            read_editor(&file.bytes)
+                .unwrap()
+                .into_iter()
+                .filter(|r| r.get("Campaign").map(String::as_str) == Some("Antiga"))
+                .collect::<Vec<_>>()
+        };
+        let found = rows(&new);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let cells: Vec<(&str, &str)> = found[0]
+            .iter()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(
+            cells,
+            [
+                ("Budget", "15.00"),
+                ("Budget type", "Daily"),
+                ("Campaign", "Antiga")
+            ]
+        );
+
+        // A plan that takes the name over writes the budget of the plan, not this row.
+        let taken = Account {
+            brand_kit: None,
+            campaigns: vec![catalogo(), search("antiga", &[("g", &["k"])])],
+        };
+        let found = rows(&taken);
+        assert!(
+            found
+                .iter()
+                .all(|r| r.get("Budget").is_none_or(|b| b != "15.00")),
+            "{found:?}"
+        );
+    }
+
     fn kperf(text: &str, m: ReportedMatch, status: Option<LiveStatus>) -> KeywordPerf {
         KeywordPerf {
             text: text.into(),
@@ -2290,6 +2364,69 @@ mod tests {
         assert_eq!(rows.len(), 1, "one RSA row, the new ad: {rows:?}");
         assert_eq!(cell(&rows[0], "Status"), "Enabled");
         assert_eq!(cell(&rows[0], "Headline 1"), "Novo um");
+    }
+
+    /// The Demand Gen campaign "Feed" with its group "tintos" on `url`.
+    fn feed_on(url: &str) -> Campaign {
+        let mut c = demand_gen();
+        c.asset_groups[0].final_url = url.into();
+        c
+    }
+
+    fn feed_live(c: Campaign) -> Live {
+        live(vec![c], &[("Feed", LiveStatus::Enabled)])
+    }
+
+    #[test]
+    fn a_demand_gen_group_moved_to_another_page_writes_the_new_ad_and_pauses_the_old_one() {
+        let base = feed_live(feed_on("https://vinellu.com/"));
+        let account = Account {
+            brand_kit: None,
+            campaigns: vec![feed_on("https://vinellu.com/app")],
+        };
+        let rows = ad_rows(&account, &base);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        let with = |status: &str| {
+            rows.iter()
+                .find(|r| cell(r, "Status") == status)
+                .unwrap_or_else(|| panic!("no {status} ad in {rows:?}"))
+        };
+        let (new, old) = (with("Enabled"), with("Paused"));
+        assert_eq!(cell(new, "Final URL"), "https://vinellu.com/app");
+        assert_eq!(cell(old, "Final URL"), "https://vinellu.com/");
+        for ad in [new, old] {
+            assert_eq!(cell(ad, "Ad type"), "Demand Gen image ad");
+            assert_eq!(cell(ad, "Campaign"), "Feed");
+            assert_eq!(cell(ad, "Ad Group"), "tintos");
+            assert_eq!(cell(ad, "Headline 1"), "H");
+            assert_eq!(cell(ad, "Description 1"), "D");
+        }
+    }
+
+    #[test]
+    fn a_demand_gen_group_kept_on_its_page_pauses_no_ad() {
+        let base = feed_live(feed_on("https://vinellu.com/app"));
+        let account = Account {
+            brand_kit: None,
+            campaigns: vec![feed_on("https://vinellu.com/app")],
+        };
+        let rows = ad_rows(&account, &base);
+        assert!(
+            rows.iter().all(|r| cell(r, "Status") != "Paused"),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_search_group_moved_to_another_page_runs_the_new_ad_as_a_test() {
+        let mut old = with_ad(&["Velho um", "Velho dois"], &[]);
+        old.ad_groups[0].final_url = "https://vinellu.com/".into();
+        let mut new = old.clone();
+        new.ad_groups[0].final_url = "https://vinellu.com/app".into();
+        let rows = ad_rows(&account_with(new), &live_of(old));
+        assert_eq!(rows.len(), 1, "the new ad only, nothing paused: {rows:?}");
+        assert_eq!(cell(&rows[0], "Status"), "Enabled");
+        assert_eq!(cell(&rows[0], "Final URL"), "https://vinellu.com/app");
     }
 
     #[test]

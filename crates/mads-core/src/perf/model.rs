@@ -59,6 +59,10 @@ pub struct Performance {
     /// the flag.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pause_outside_run: Vec<String>,
+    /// Campaigns outside the run that keep running with the daily budget `--outside-budget`
+    /// gives them. Guardrails count this amount in place of the live one. Empty without the flag.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outside_budget: Vec<OutsideBudget>,
     /// What changed in Google Ads since the base run exported its account.
     #[serde(default, skip_serializing_if = "Drift::is_empty")]
     pub drift: Drift,
@@ -93,6 +97,14 @@ pub struct OutsideCampaign {
     /// `OUTSIDE_COST_SHARE_PCT` and `THIN_CLICKS`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub spends_blind: bool,
+}
+
+/// The daily budget a campaign outside the run gets from `--outside-budget`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OutsideBudget {
+    /// The campaign as the reports spell it.
+    pub name: String,
+    pub daily: Cents,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -277,7 +277,7 @@ fn target_rule(b: &Budget) -> Option<String> {
 }
 
 /// The cap E27 enforces: `budget_cap`, except for a campaign whose lock E44 holds (see
-/// `holds_budget`). The view and E27 both read this, so they never disagree.
+/// `holds_budget`: a known live budget, or a value the table form sets). The view and E27 both read this, so they never disagree.
 pub(super) fn enforced_cap(
     live: &Live,
     b: &Budget,

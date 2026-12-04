@@ -1212,6 +1212,73 @@ fn optimize_guardrails_stop_a_cap_the_plan_cannot_meet_before_creating_a_run() {
 }
 
 #[test]
+fn optimize_outside_budget_counts_at_the_cap_and_changes_only_the_budget() {
+    let p = Project::new(SITE);
+    p.generate(&p.full_script(), &["--skip-url-check"])
+        .success();
+    let base = p.run_dir();
+    // The run spends 50 and Campanha antiga 10: 59.99 fails until the flag lowers it to 5.
+    let tight = guardrails_file(&p, "max_account_daily = 59.99\n");
+    optimize(&p, &base, &["--guardrails", &tight]).code(1);
+    assert_eq!(run_dirs(&p).len(), 1);
+    optimize(
+        &p,
+        &base,
+        &[
+            "--guardrails",
+            &tight,
+            "--outside-budget",
+            "Campanha antiga=5",
+        ],
+    )
+    .code(0);
+    let run = new_run(&p, &base);
+
+    let rows = editor_rows(&run);
+    let found: Vec<_> = rows
+        .iter()
+        .filter(|r| cell(r, "Campaign") == "Campanha antiga")
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    let row = found[0];
+    assert_eq!(cell(row, "Budget"), "5.00");
+    assert_eq!(cell(row, "Budget type"), "Daily");
+    assert_eq!(cell(row, "Campaign Status"), "");
+    assert_eq!(cell(row, "Campaign Type"), "");
+
+    let report = fs::read_to_string(run.join("report.md")).unwrap();
+    assert!(
+        report.contains("**Campanha antiga**: outside this run, daily budget 10,00 to 5,00"),
+        "{report}"
+    );
+    let json: Value =
+        serde_json::from_str(&fs::read_to_string(run.join("workspace.json")).unwrap()).unwrap();
+    assert_eq!(
+        json["live"]["performance"]["outside_budget"][0]["daily"], 500,
+        "{json}"
+    );
+}
+
+#[test]
+fn optimize_outside_budget_refuses_bad_flags_before_creating_a_run() {
+    let p = Project::new(SITE);
+    p.generate(&p.full_script(), &["--skip-url-check"])
+        .success();
+    let base = p.run_dir();
+    let out = optimize(&p, &base, &["--outside-budget", "Nope=5"]).code(1);
+    let stderr = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(stderr.contains("--outside-budget Nope"), "{stderr}");
+    for bad in [
+        "Campanha antiga=1.234",
+        "Campanha antiga=0",
+        "Campanha antiga",
+    ] {
+        optimize(&p, &base, &["--outside-budget", bad]).code(2);
+    }
+    assert_eq!(run_dirs(&p).len(), 1, "no run directory is created");
+}
+
+#[test]
 fn optimize_guardrails_at_the_cap_run_and_reach_the_new_run() {
     let p = Project::new(SITE);
     p.generate(&p.full_script(), &["--skip-url-check"])
@@ -1227,6 +1294,32 @@ fn optimize_guardrails_at_the_cap_run_and_reach_the_new_run() {
         "{json}"
     );
     assert_eq!(json["input"]["guardrails"]["lock_networks"], true);
+}
+
+#[test]
+fn optimize_guardrails_lock_a_budget_at_a_value() {
+    let p = Project::new(SITE);
+    p.generate(&p.full_script(), &["--skip-url-check"])
+        .success();
+    let base = p.run_dir();
+    // The plan of the script moves Marca from 20 to 15.
+    let at = guardrails_file(&p, "lock_budget = { \"Vinellu - Marca\" = 15 }\n");
+    optimize(&p, &base, &["--guardrails", &at]).code(0);
+    let run = new_run(&p, &base);
+    let json: Value =
+        serde_json::from_str(&fs::read_to_string(run.join("workspace.json")).unwrap()).unwrap();
+    let g = &json["input"]["guardrails"];
+    assert_eq!(g["lock_budget_at"]["Vinellu - Marca"], 1500, "{g}");
+    assert!(g.get("lock_budget").is_none(), "{g}");
+
+    let zero = guardrails_file(&p, "lock_budget = { \"Vinellu - Marca\" = 0 }\n");
+    let out = optimize(&p, &base, &["--guardrails", &zero]).code(2);
+    let stderr = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(
+        stderr.contains("guardrails.lock_budget.Vinellu - Marca"),
+        "{stderr}"
+    );
+    assert_eq!(run_dirs(&p).len(), 2, "a bad value creates nothing");
 }
 
 #[test]
@@ -1806,4 +1899,62 @@ fn optimize_replaces_an_app_ad_and_pauses_the_old_one() {
         .find(|r| cell(r, "Status") == "Enabled")
         .unwrap();
     assert_eq!(cell(new_ad, "Headline 1"), "Novo numero 1");
+}
+
+#[test]
+fn optimize_keeps_a_converting_app_ad_with_low_texts() {
+    let p = app_project();
+    let first = p.script(
+        "app.json",
+        json!({"plan": [app_plan()], "campaign:vinellu-marca": [brand_campaign(&p.site)], "campaign:vinellu-app": [app_campaign("Titulo")]}),
+    );
+    p.generate(&first, &["--skip-url-check", "--image-provider", "solid"])
+        .success();
+    let base = p.run_dir();
+    let second = p.script(
+        "app2.json",
+        json!({"plan": [app_plan()], "campaign:vinellu-marca": [with_detail(brand_campaign(&p.site), "marca")], "campaign:vinellu-app": [with_detail(app_campaign("Novo"), "app")]}),
+    );
+    let dir = p.dir.path().join("perf-app-converts");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("campanha.csv"),
+        "Relatório de campanha\n3 de outubro de 2026 - 5 de outubro de 2026\nStatus da campanha,Campanha,Orçamento,Status,Motivos do status,Custo,Conversões,Impr.,Cliques\nAtivada,Vinellu - App,\"30,00\",Qualificado,,\"40,00\",\"120,00\",\"1.200\",35\nAtivada,Vinellu - Marca,\"20,00\",Qualificado,,\"5,00\",\"0,00\",50,3\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("grupos.csv"),
+        "Relatório de grupos\n3 de outubro de 2026 - 5 de outubro de 2026\nGrupo de anúncios,Campanha,Custo,Conversões,Impr.,Cliques\napp,Vinellu - App,\"40,00\",\"120,00\",\"1.200\",35\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("recursos.csv"),
+        "Relatório de recursos\n3 de outubro de 2026 - 5 de outubro de 2026\nRecurso,Tipo de campo,Campanha,Grupo de anúncios,Desempenho,Impr.\nTitulo numero 1,Título,Vinellu - App,app,Baixo,200\n",
+    )
+    .unwrap();
+    p.mads()
+        .arg("optimize")
+        .arg(&base)
+        .arg("--reports")
+        .arg(&dir)
+        .args(["--provider", "replay", "--script"])
+        .arg(&second)
+        .args(["--out", "out", "--mission-retries", "0", "--skip-url-check"])
+        .args(["--image-provider", "solid", "--format", "plain"])
+        .assert()
+        .success();
+    let run = new_run(&p, &base);
+    let ads: Vec<EditorRow> = editor_rows(&run)
+        .into_iter()
+        .filter(|r| cell(r, "Ad Group") == "app" && cell(r, "Ad type") == "App ad for installs")
+        .collect();
+    assert!(ads.is_empty(), "no new ad, no paused one: {ads:?}");
+    let report = fs::read_to_string(run.join("report.md")).unwrap();
+    for needle in [
+        "app: the ad converts, so the import keeps it",
+        "Swap the texts rated Low by hand in Google Ads: `Titulo numero 1`",
+    ] {
+        assert!(report.contains(needle), "missing {needle} in\n{report}");
+    }
+    assert!(!report.contains("app: the old ad is paused"), "{report}");
 }

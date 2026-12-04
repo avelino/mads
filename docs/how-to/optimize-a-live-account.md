@@ -58,6 +58,7 @@ mads optimize out/<run-id> --reports perf/2026-11-03 --provider anthropic --mode
 | `--target-cps <n>` | The most you pay for one in-app action. |
 | `--app-events <CSV>` | Your analytics counts, see step 4. |
 | `--pause-outside-run` | See step 5. |
+| `--outside-budget <campaign>=<amount>` | A new daily budget for a campaign outside the run, see step 6. |
 | `--guardrails <TOML>` | The limits of step 6. |
 
 The full list and the rules for each value are in the [CLI reference](../reference/cli.md#mads-optimize).
@@ -111,6 +112,7 @@ max_account_daily = 120.00
 no_budget_increase = ["App installs"]
 lock_budget = ["Brand"]
 lock_final_urls = true
+final_url_allow = ["https://example.com/app"]
 lock_networks = true
 rewrite_only_on_findings = true
 ```
@@ -119,10 +121,12 @@ rewrite_only_on_findings = true
 mads optimize out/<run-id> --reports perf/2026-11-03 --guardrails guardrails.toml --provider anthropic --model <model-id>
 ```
 
-- `max_account_daily` caps the whole account, the enabled campaigns outside the run included. A raise that would go over it is refused (`E41`), even for a campaign that lost impression share to budget. When `budget.daily` and the campaigns outside the run already pass the cap, `optimize` exits `1` before it creates a run and says which `--daily-budget` fits, or that `--pause-outside-run` frees the money. A campaign outside the run that is enabled and has no budget in the reports cannot be counted. With a cap set, `optimize` exits `1` and names it: export a campaigns report with the budget column, or pass `--pause-outside-run`. A plan campaign with the same name as a campaign outside the run counts once.
+- `max_account_daily` caps the whole account, the enabled campaigns outside the run included. A raise that would go over it is refused (`E41`), even for a campaign that lost impression share to budget. When `budget.daily` and the campaigns outside the run already pass the cap, `optimize` exits `1` before it creates a run and says which `--daily-budget` fits, or that `--pause-outside-run` frees the money. A campaign outside the run that is enabled and has no budget in the reports cannot be counted. With a cap set, `optimize` exits `1` and names it: export a campaigns report with the budget column, or pass `--pause-outside-run` or `--outside-budget`. A plan campaign with the same name as a campaign outside the run counts once.
+- `--outside-budget "<campaign>=<amount>"` is for a campaign outside the run that the advertiser wants to keep, at a lower budget than it has. `E41` and the check before the run count that amount in place of the live one, and the import writes only a `Budget` row for the campaign (see [Editor file](../reference/editor-file.md)), so its status, keywords and ads stay. Use it instead of a low `--daily-budget` when the cap is tight because one outside campaign spends more than you want: the money it frees goes to the plan. The flag can be repeated, and the name must be a campaign of the reports that is enabled or has no status. Flags are not remembered between cycles, so pass it again.
 - `no_budget_increase` names the campaigns that never get a higher daily budget than they run with (`E42`).
-- `lock_budget` names the campaigns that keep exactly the daily budget they run with, up or down (`E44`). The lock wins over `no_budget_increase` and over the `E27` limit for the same campaign, when its budget is known.
+- `lock_budget` names the campaigns that keep exactly the daily budget they run with, up or down (`E44`). The lock wins over `no_budget_increase` and over the `E27` limit for the same campaign, when its budget is known. To move a campaign to a value and hold it there, write a table: `lock_budget = { "Brand" = 18.50 }`. The plan then gives that campaign 18.50 (a cut or a raise), even when no report knows its live budget.
 - `lock_final_urls` means the optimizer never rewrites a final URL. New and replacement ads keep the URL its live ads use, and a plan that names another page is refused (`E43`).
+- `final_url_allow` lists the pages a locked group may move to. A group that runs may leave its page for one of them, and no other. Without `lock_final_urls` the list does nothing. The page still has to be one the site allows (`E07`). A Demand Gen asset group that moves gets a new ad on the new page and its old ad is paused. A Search group that moves is a rewrite like any other, so it follows the rules of step 8.
 - `lock_networks` keeps Search campaigns on Google search, without Search Partners or Display.
 - `rewrite_only_on_findings` adds a new Search ad only for a finding. Without it, a rewrite with no finding runs as a test (see [Optimize the ads](#8-optimize-the-ads)). With it, that rewrite is left out of the files in every group and the next run starts from the ad that serves.
 
@@ -181,7 +185,8 @@ What it does with them.
 - It leaves texts rated Learning or Pending alone. They have no verdict yet.
 - A campaign with little data gets no ad findings.
 - A Search rewrite runs as a test. The new ad comes in enabled next to the old one and both serve for 28 days, so a weak guess does not cost you a working ad. The file pauses an ad only for a finding: the old Search ad when it ran texts Google rates Low or trails the best ad of its group, and any other live ad that trails it. When the group already serves three ads and no ad has a finding, the new ad is left out of the files and nothing is paused, because Google allows three enabled ads in a group. The report says so in one line. With `rewrite_only_on_findings` the new ad is left out in every group that has no finding, not only in a full one, and there is no test.
-- An App or Demand Gen ad whose texts change still replaces the old one: the file pauses it. Running those as a test is follow-up work.
+- An App ad group that converts (10 conversions or more in the reports, in a campaign with enough data) and whose only reason to rewrite is texts rated Low keeps its ad. The file has no new ad and no `Paused` row, and the report lists the Low texts so you swap them by hand in Google Ads. The ad group converts according to its ad group report, or else its ads report. With neither, the swap below happens. The agent of the asset group keeps the ad by sending its texts back exactly as they ran, which `E40` lets through because nothing changes. If you already swapped those texts in Google Ads and the Assets report shows it, the import leaves the ad alone too, and the report says the ad changed since the last run: start the next run from a fresh base run, or edit the ad by hand.
+- Any other App or Demand Gen ad whose texts change still replaces the old one: the file pauses it. Running those as a test is follow-up work.
 
 See the [Editor file](../reference/editor-file.md#rows-added-by-an-optimize-run).
 
@@ -210,6 +215,8 @@ Compared with the account that ran. Each campaign rationale and CPC reason is in
 - ad group rotulo-trapiche dropped, paused by the import
 ```
 
+A group that moved to another page has a line such as `rotulo-alamos: final URL https://vinellu.com/ to https://vinellu.com/app`.
+
 Two things to look for.
 
 - A plan that did nothing. The plan mission can finish on the account copied from the base run, with the live budgets, even when its `set_account_plan` call was refused. This happens with `E25`, when the plan drops an ad group that had impressions and the campaign rationale has no `Drop <group>: <reason>` line. The run still exits `0`. If every campaign reads `no change` or only shows budget moves, the plan was not applied. Open `transcripts/plan.jsonl` in the run directory to see the refusal, then run `optimize` again.
@@ -224,7 +231,7 @@ Do not upload the files in `google-ads/bulk/`, on the web or in Editor. They wou
 Two things stay as they are after the import, so check them in the Editor preview.
 
 - A responsive search ad with new texts comes in enabled next to the old one, and the old one stays enabled. With `rewrite_only_on_findings` it comes in only for a finding. After 28 days compare the two in Google Ads and pause the weaker by hand. Mads cannot see when a test began, so it does not end one for you. When the old ad ran texts Google rates Low, the file also carries a `Paused` row for it. Editor has no key for an ad in an import file, so the row names the old ad by its content. Check in the preview that this old ad shows as paused.
-- An App or Demand Gen ad with new texts comes with a `Paused` row for the old ad.
+- An App or Demand Gen ad with new texts comes with a `Paused` row for the old ad, except an App ad that converts and only has Low texts: it stays as it is and the report lists the texts to swap by hand.
 - A negative keyword the new run dropped stays in Google Ads. Remove it by hand.
 
 With `--layout drive-folders`, `optimize` writes the ads automation package instead of the Editor file. See [Use the automation package](use-the-automation-package.md).

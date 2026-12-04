@@ -18,11 +18,11 @@ use super::{
     normalize,
 };
 use crate::{
-    input::{App, AppGoal, Guardrails, Input},
+    input::{App, AppGoal, Guardrails, Input, fold},
     money::Cents,
     perf::{
-        AdFinding, AdGroupPerf, AdPerf, AdText, Live, LiveStatus, ReportKind, ReportedMatch,
-        ad_name,
+        AD_JUDGE_CONVERSIONS, AdFinding, AdGroupPerf, AdPerf, AdText, Live, LiveStatus, ReportKind,
+        ReportedMatch, ad_name,
     },
 };
 
@@ -235,15 +235,28 @@ pub(crate) enum Dropped<'a> {
         campaign: &'a Campaign,
         group: &'a AssetGroup,
     },
+    /// The ad of a kept App ad group that converts and whose only finding is texts rated Low: the
+    /// rewrite is left out of the files and nothing is paused. `group` is the baseline's. The
+    /// same when `edited`: the reports show the live ad no longer has the baseline's texts, so the
+    /// operator changed it in Google Ads and the baseline cannot say what to replace or pause.
+    AppAdHeld {
+        campaign: &'a Campaign,
+        group: &'a AssetGroup,
+        edited: bool,
+    },
 }
 
-/// The groups whose rewritten ad the files leave out (`Dropped::AdHeld`), as normalized
-/// (campaign, ad group) names.
-pub(crate) fn held_rsa(live: &Live, g: &Guardrails, new: &Account) -> Vec<(String, String)> {
+/// The groups whose rewritten ad the files leave out (`Dropped::AdHeld` for Search,
+/// `Dropped::AppAdHeld` for App), as normalized (campaign, group) names. A campaign has ad groups
+/// or asset groups, never both, so the two kinds of key cannot meet.
+pub(crate) fn held_ads(live: &Live, g: &Guardrails, new: &Account) -> Vec<(String, String)> {
     dropped_items(live, g, new)
         .into_iter()
         .filter_map(|d| match d {
             Dropped::AdHeld {
+                campaign, group, ..
+            } => Some((normalize(&campaign.name), normalize(&group.name))),
+            Dropped::AppAdHeld {
                 campaign, group, ..
             } => Some((normalize(&campaign.name), normalize(&group.name))),
             _ => None,
@@ -253,21 +266,29 @@ pub(crate) fn held_rsa(live: &Live, g: &Guardrails, new: &Account) -> Vec<(Strin
 
 /// Puts the ad the baseline exported back into every held group. `workspace.json` keeps the
 /// rewrite that no file carried, and a later plan that leaves the group alone would export it as
-/// a fourth enabled ad.
+/// a fourth enabled ad (Search) or swap the ad that converts (App). Pictures stay as planned.
 pub(crate) fn restore_held_ads(live: &Live, guard: &Guardrails, account: &mut Account) {
-    let held = held_rsa(live, guard, account);
+    let held = held_ads(live, guard, account);
     for c in &mut account.campaigns {
         let Some(base) = baseline_campaign(live, &c.name) else {
             continue;
         };
-        for g in &mut c.ad_groups {
-            let key = (normalize(&c.name), normalize(&g.name));
-            let Some(b) = base.ad_groups.iter().find(|b| same_name(&b.name, &g.name)) else {
-                continue;
-            };
-            if held.contains(&key) {
+        let campaign = normalize(&c.name);
+        let is_held = |name: &str| held.contains(&(campaign.clone(), normalize(name)));
+        for g in c.ad_groups.iter_mut().filter(|g| is_held(&g.name)) {
+            if let Some(b) = base.ad_groups.iter().find(|b| same_name(&b.name, &g.name)) {
                 g.rsa = b.rsa.clone();
                 g.final_url = b.final_url.clone();
+            }
+        }
+        for g in c.asset_groups.iter_mut().filter(|g| is_held(&g.name)) {
+            if let Some(b) = base
+                .asset_groups
+                .iter()
+                .find(|b| same_name(&b.name, &g.name))
+            {
+                g.headlines = b.headlines.clone();
+                g.descriptions = b.descriptions.clone();
             }
         }
     }
@@ -316,6 +337,17 @@ pub(crate) fn outside_to_pause<'a>(live: &'a Live, new: &Account) -> Vec<&'a str
             !in_run && enabled_outside(n.as_str())
         })
         .map(String::as_str)
+        .collect()
+}
+
+/// Campaigns outside the run that `--outside-budget` gives a new daily budget, with it. A
+/// campaign the new account names is the plan's and takes its budget from there.
+pub(crate) fn outside_budgets<'a>(live: &'a Live, new: &Account) -> Vec<(&'a str, Cents)> {
+    live.performance
+        .outside_budget
+        .iter()
+        .filter(|b| !new.campaigns.iter().any(|c| same_name(&c.name, &b.name)))
+        .map(|b| (b.name.as_str(), b.daily))
         .collect()
 }
 
@@ -486,9 +518,19 @@ fn dropped_in<'a>(
                 name: &g.name,
             }),
             Some(kept) if replaced_asset_ad(c.kind, g, kept) => {
-                out.push(Dropped::AssetAd {
-                    campaign: c,
-                    group: g,
+                let edited =
+                    c.kind == CampaignKind::AppInstalls && app_ad_edited(live, &old.name, g);
+                out.push(if edited || app_ad_hold(live, c.kind, &old.name, &g.name) {
+                    Dropped::AppAdHeld {
+                        campaign: c,
+                        group: g,
+                        edited,
+                    }
+                } else {
+                    Dropped::AssetAd {
+                        campaign: c,
+                        group: g,
+                    }
                 });
             }
             Some(_) => {}
@@ -715,6 +757,86 @@ fn replaced_asset_ad(kind: CampaignKind, old: &AssetGroup, new: &AssetGroup) -> 
     }
 }
 
+/// The texts of an App ad group that Google rates Low after they ran, in a campaign with enough
+/// data to judge. Empty when the reports have no such group.
+pub(crate) fn low_texts(live: &Live, campaign: &str, group: &str) -> Vec<String> {
+    let Some(perf) = live.performance.campaign(campaign).filter(|p| !p.thin) else {
+        return Vec::new();
+    };
+    perf.ad_groups
+        .iter()
+        .filter(|a| same_name(&a.name, group))
+        .flat_map(|a| a.ad_findings(false))
+        .filter_map(|f| match f {
+            AdFinding::LowAssets { texts } => Some(texts),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// The App ad of a group is not worth a rewrite: the group converts (`AD_JUDGE_CONVERSIONS` or
+/// more in the reports, in a campaign that is not thin), texts rated Low are its only finding and
+/// no ad trails. The operator swaps those texts by hand. Any other finding, a trailing ad, still
+/// lets the swap through. `guard_ran_assets` lets such a group keep its texts through `E40`.
+pub(crate) fn app_ad_hold(live: &Live, kind: CampaignKind, campaign: &str, group: &str) -> bool {
+    if kind != CampaignKind::AppInstalls || low_texts(live, campaign, group).is_empty() {
+        return false;
+    }
+    let Some(perf) = live.performance.campaign(campaign) else {
+        return false;
+    };
+    let groups: Vec<&AdGroupPerf> = perf
+        .ad_groups
+        .iter()
+        .filter(|a| same_name(&a.name, group))
+        .collect();
+    let trailing = groups
+        .iter()
+        .flat_map(|a| a.ad_findings(false))
+        .any(|f| matches!(f, AdFinding::TrailingAd { .. }));
+    let conversions: f64 = groups.iter().map(|a| a.conversions()).sum();
+    conversions >= AD_JUDGE_CONVERSIONS && !trailing
+}
+
+/// The live ad of an App group was changed in Google Ads after the baseline exported it. The
+/// Assets report lists texts the ad serves now (paused and removed ones do not count): one of the
+/// baseline's texts is gone from them and a text the baseline never had is there, which is what
+/// a swap by hand leaves. A report that only omits some assets lists nothing new, so it is not an
+/// edit.
+fn app_ad_edited(live: &Live, campaign: &str, g: &AssetGroup) -> bool {
+    let Some(perf) = live.performance.campaign(campaign) else {
+        return false;
+    };
+    let serving: BTreeSet<String> = perf
+        .ad_groups
+        .iter()
+        .filter(|a| same_name(&a.name, &g.name))
+        .flat_map(|a| &a.assets)
+        .filter(|a| !matches!(a.status, Some(LiveStatus::Paused | LiveStatus::Removed)))
+        .filter(|a| is_text_asset(&a.kind))
+        .map(|a| normalize(&a.text))
+        .filter(|t| !t.is_empty())
+        .collect();
+    let ran: BTreeSet<String> = g
+        .headlines
+        .iter()
+        .chain(&g.long_headlines)
+        .chain(&g.descriptions)
+        .map(|t| normalize(t))
+        .collect();
+    ran.iter().any(|t| !serving.contains(t)) && serving.iter().any(|t| !ran.contains(t))
+}
+
+/// An Assets report row of a headline or a description, in either language. Pictures and the
+/// rest are not texts.
+fn is_text_asset(kind: &str) -> bool {
+    let kind = fold(kind);
+    ["titul", "headline", "descri"]
+        .iter()
+        .any(|k| kind.contains(k))
+}
+
 impl Ctx<'_> {
     /// A campaign the plan keeps is one worth the money, so it is exported enabled even when it
     /// is paused in the account: the plan leaves out what should stay off, and the import pauses
@@ -780,7 +902,9 @@ impl Ctx<'_> {
                         &merged_or_plain(&group.rsa, kit),
                         PAUSED,
                     ),
-                    Dropped::AdTest { .. } | Dropped::AdHeld { .. } => return None,
+                    Dropped::AdTest { .. } | Dropped::AdHeld { .. } | Dropped::AppAdHeld { .. } => {
+                        return None;
+                    }
                     Dropped::LiveAd {
                         campaign,
                         group,
@@ -803,6 +927,13 @@ impl Ctx<'_> {
             Row::default()
                 .set("Campaign", name)
                 .set("Campaign Status", PAUSED)
+        }));
+        // Only the budget: an empty status and type leave the rest of the campaign as it is.
+        rows.extend(outside_budgets(live, new).into_iter().map(|(name, daily)| {
+            Row::default()
+                .set("Campaign", name)
+                .set("Budget", money(daily))
+                .set("Budget type", "Daily")
         }));
         rows
     }
@@ -970,7 +1101,12 @@ impl Ctx<'_> {
             group = group.set("Languages", self.input.business.language_primary());
         }
         out.push(group);
-        out.push(self.asset_ad_row(c, g, ACTIVE));
+        if !self
+            .held
+            .contains(&(normalize(&c.name), normalize(&g.name)))
+        {
+            out.push(self.asset_ad_row(c, g, ACTIVE));
+        }
     }
 
     /// The one ad of an App or Demand Gen ad group. A paused one names the old ad by its content.
@@ -1085,7 +1221,7 @@ pub fn export_editor_live(
         status: input.export.status.as_str(),
         live,
         held: live
-            .map(|l| held_rsa(l, &input.guardrails, account))
+            .map(|l| held_ads(l, &input.guardrails, account))
             .unwrap_or_default(),
     };
     let mut cols = editor_columns();
@@ -1700,6 +1836,62 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_outside_campaign_with_a_planned_budget_gets_a_budget_only_row() {
+        let catalogo = || search("Catalogo", &[("tintos", &["malbec"])]);
+        let new = Account {
+            brand_kit: None,
+            campaigns: vec![catalogo()],
+        };
+        let mut base = live(vec![catalogo()], &[("catalogo", LiveStatus::Enabled)]);
+        base.performance.outside = vec![crate::perf::OutsideCampaign {
+            name: "Antiga".into(),
+            live_status: Some(LiveStatus::Enabled),
+            budget: Some(145.71),
+            ..Default::default()
+        }];
+        base.performance.outside_budget = vec![crate::perf::OutsideBudget {
+            name: "Antiga".into(),
+            daily: Cents(1500),
+        }];
+        let rows = |new: &Account| {
+            let file = export_editor_live(&crate::testutil::input(), new, Some(&base)).unwrap();
+            read_editor(&file.bytes)
+                .unwrap()
+                .into_iter()
+                .filter(|r| r.get("Campaign").map(String::as_str) == Some("Antiga"))
+                .collect::<Vec<_>>()
+        };
+        let found = rows(&new);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let cells: Vec<(&str, &str)> = found[0]
+            .iter()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(
+            cells,
+            [
+                ("Budget", "15.00"),
+                ("Budget type", "Daily"),
+                ("Campaign", "Antiga")
+            ]
+        );
+
+        // A plan that takes the name over writes the budget of the plan, not this row.
+        let taken = Account {
+            brand_kit: None,
+            campaigns: vec![catalogo(), search("antiga", &[("g", &["k"])])],
+        };
+        let found = rows(&taken);
+        assert!(
+            found
+                .iter()
+                .all(|r| r.get("Budget").is_none_or(|b| b != "15.00")),
+            "{found:?}"
+        );
+    }
+
     fn kperf(text: &str, m: ReportedMatch, status: Option<LiveStatus>) -> KeywordPerf {
         KeywordPerf {
             text: text.into(),
@@ -2240,6 +2432,69 @@ mod tests {
         assert_eq!(cell(&rows[0], "Headline 1"), "Novo um");
     }
 
+    /// The Demand Gen campaign "Feed" with its group "tintos" on `url`.
+    fn feed_on(url: &str) -> Campaign {
+        let mut c = demand_gen();
+        c.asset_groups[0].final_url = url.into();
+        c
+    }
+
+    fn feed_live(c: Campaign) -> Live {
+        live(vec![c], &[("Feed", LiveStatus::Enabled)])
+    }
+
+    #[test]
+    fn a_demand_gen_group_moved_to_another_page_writes_the_new_ad_and_pauses_the_old_one() {
+        let base = feed_live(feed_on("https://vinellu.com/"));
+        let account = Account {
+            brand_kit: None,
+            campaigns: vec![feed_on("https://vinellu.com/app")],
+        };
+        let rows = ad_rows(&account, &base);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        let with = |status: &str| {
+            rows.iter()
+                .find(|r| cell(r, "Status") == status)
+                .unwrap_or_else(|| panic!("no {status} ad in {rows:?}"))
+        };
+        let (new, old) = (with("Enabled"), with("Paused"));
+        assert_eq!(cell(new, "Final URL"), "https://vinellu.com/app");
+        assert_eq!(cell(old, "Final URL"), "https://vinellu.com/");
+        for ad in [new, old] {
+            assert_eq!(cell(ad, "Ad type"), "Demand Gen image ad");
+            assert_eq!(cell(ad, "Campaign"), "Feed");
+            assert_eq!(cell(ad, "Ad Group"), "tintos");
+            assert_eq!(cell(ad, "Headline 1"), "H");
+            assert_eq!(cell(ad, "Description 1"), "D");
+        }
+    }
+
+    #[test]
+    fn a_demand_gen_group_kept_on_its_page_pauses_no_ad() {
+        let base = feed_live(feed_on("https://vinellu.com/app"));
+        let account = Account {
+            brand_kit: None,
+            campaigns: vec![feed_on("https://vinellu.com/app")],
+        };
+        let rows = ad_rows(&account, &base);
+        assert!(
+            rows.iter().all(|r| cell(r, "Status") != "Paused"),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_search_group_moved_to_another_page_runs_the_new_ad_as_a_test() {
+        let mut old = with_ad(&["Velho um", "Velho dois"], &[]);
+        old.ad_groups[0].final_url = "https://vinellu.com/".into();
+        let mut new = old.clone();
+        new.ad_groups[0].final_url = "https://vinellu.com/app".into();
+        let rows = ad_rows(&account_with(new), &live_of(old));
+        assert_eq!(rows.len(), 1, "the new ad only, nothing paused: {rows:?}");
+        assert_eq!(cell(&rows[0], "Status"), "Enabled");
+        assert_eq!(cell(&rows[0], "Final URL"), "https://vinellu.com/app");
+    }
+
     #[test]
     fn a_replaced_rsa_whose_low_text_ran_pauses_the_old_ad_by_its_content() {
         let old = with_ad(&["Velho um", "Velho dois"], &[]);
@@ -2530,7 +2785,7 @@ mod tests {
             "{on:?}"
         );
         assert_eq!(
-            held_rsa(&base, &guard, &new),
+            held_ads(&base, &guard, &new),
             vec![(normalize("Catalogo"), normalize("tintos"))]
         );
         let rows = ad_rows_with(&only_on_findings(), &new, &base);
@@ -2860,6 +3115,278 @@ mod tests {
         assert!(
             same.iter().all(|r| cell(r, "Status") == "Enabled"),
             "{same:?}"
+        );
+    }
+
+    /// What the reports say about the asset group "tintos" of the App campaign "Catalogo": its
+    /// conversions, the texts rated Low and whether the campaign is thin.
+    fn app_report(base: &mut Live, conversions: f64, low: &[&str], thin: bool) {
+        with_low_texts(base, low);
+        let p = &mut base.performance.campaigns[0];
+        p.thin = thin;
+        p.ad_groups[0].metrics = Some(crate::perf::Metrics {
+            impressions: 90_000,
+            clicks: 4_000,
+            conversions,
+            ..Default::default()
+        });
+    }
+
+    fn app_base(headlines: &[&str]) -> Live {
+        let mut b = live(
+            vec![app_with(headlines)],
+            &[("Catalogo", LiveStatus::Enabled)],
+        );
+        b.baseline.brand_kit = None;
+        b
+    }
+
+    fn app_account(headlines: &[&str]) -> Account {
+        Account {
+            brand_kit: None,
+            campaigns: vec![app_with(headlines)],
+        }
+    }
+
+    fn count_of(items: &[Dropped], f: fn(&Dropped) -> bool) -> usize {
+        items.iter().filter(|d| f(d)).count()
+    }
+
+    fn is_held(d: &Dropped) -> bool {
+        matches!(d, Dropped::AppAdHeld { .. })
+    }
+
+    fn is_asset_ad(d: &Dropped) -> bool {
+        matches!(d, Dropped::AssetAd { .. })
+    }
+
+    #[test]
+    fn a_converting_app_ad_with_low_texts_is_held() {
+        let mut base = app_base(&["Velho"]);
+        app_report(&mut base, 6596.0, &["Velho"], false);
+        let new = app_account(&["Novo"]);
+        let items = dropped_items(&base, &Guardrails::default(), &new);
+        assert_eq!(
+            (count_of(&items, is_held), count_of(&items, is_asset_ad)),
+            (1, 0),
+            "{items:?}"
+        );
+        let rows = ad_rows(&new, &base);
+        assert!(rows.is_empty(), "no ad row, new or paused: {rows:?}");
+    }
+
+    #[test]
+    fn an_app_ad_with_low_texts_under_the_conversion_bar_is_swapped() {
+        let mut base = app_base(&["Velho"]);
+        app_report(&mut base, AD_JUDGE_CONVERSIONS - 1.0, &["Velho"], false);
+        let new = app_account(&["Novo"]);
+        let items = dropped_items(&base, &Guardrails::default(), &new);
+        assert_eq!(
+            (count_of(&items, is_held), count_of(&items, is_asset_ad)),
+            (0, 1)
+        );
+        let rows = ad_rows(&new, &base);
+        assert_eq!(
+            (
+                status_count(&rows, "Enabled"),
+                status_count(&rows, "Paused")
+            ),
+            (1, 1)
+        );
+    }
+
+    #[test]
+    fn a_converting_app_ad_in_a_thin_campaign_is_swapped() {
+        let mut base = app_base(&["Velho"]);
+        app_report(&mut base, 6596.0, &["Velho"], true);
+        let new = app_account(&["Novo"]);
+        let items = dropped_items(&base, &Guardrails::default(), &new);
+        assert_eq!(
+            (count_of(&items, is_held), count_of(&items, is_asset_ad)),
+            (0, 1)
+        );
+    }
+
+    #[test]
+    fn a_converting_app_group_with_no_low_text_is_swapped() {
+        let mut base = app_base(&["Velho"]);
+        app_report(&mut base, 6596.0, &[], false);
+        let new = app_account(&["Novo"]);
+        let items = dropped_items(&base, &Guardrails::default(), &new);
+        assert_eq!(
+            (count_of(&items, is_held), count_of(&items, is_asset_ad)),
+            (0, 1)
+        );
+    }
+
+    #[test]
+    fn a_converting_app_ad_named_by_a_trailing_ad_finding_is_swapped() {
+        let mut base = app_base(&["Velho"]);
+        app_report(&mut base, 6596.0, &["Velho"], false);
+        let ad = |id: &str, conversions: f64| {
+            let mut a = crate::perf::AdPerf {
+                id: id.into(),
+                status: Some(LiveStatus::Enabled),
+                ..Default::default()
+            };
+            a.metrics.impressions = 5_000;
+            a.metrics.clicks = 200;
+            a.metrics.conversions = conversions;
+            a
+        };
+        base.performance.campaigns[0].ad_groups[0].ads = vec![ad("1", 40.0), ad("2", 4.0)];
+        let new = app_account(&["Novo"]);
+        let items = dropped_items(&base, &Guardrails::default(), &new);
+        assert_eq!(
+            (count_of(&items, is_held), count_of(&items, is_asset_ad)),
+            (0, 1),
+            "{items:?}"
+        );
+    }
+
+    /// The report lists these texts of the group "tintos" as headlines the ad serves now, none rated.
+    fn live_headlines(base: &mut Live, shown: &[(&str, Option<LiveStatus>)]) {
+        let assets = shown
+            .iter()
+            .map(|(t, status)| crate::perf::AssetPerf {
+                text: (*t).into(),
+                kind: "Headline".into(),
+                label: crate::perf::AssetLabel::Learning,
+                label_text: String::new(),
+                impressions: 10,
+                clicks: 0,
+                cost: Cents(0),
+                conversions: 0.0,
+                ctr_pct: None,
+                pinned: None,
+                status: *status,
+            })
+            .collect();
+        base.performance.campaigns[0].ad_groups[0].assets = assets;
+    }
+
+    fn held_edited(items: &[Dropped]) -> Vec<bool> {
+        items
+            .iter()
+            .filter_map(|d| match d {
+                Dropped::AppAdHeld { edited, .. } => Some(*edited),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_app_ad_with_every_baseline_text_still_live_is_held_as_before() {
+        let mut base = app_base(&["Velho"]);
+        app_report(&mut base, 6596.0, &["Velho"], false);
+        let new = app_account(&["Novo"]);
+        let items = dropped_items(&base, &Guardrails::default(), &new);
+        assert_eq!(held_edited(&items), [false], "{items:?}");
+    }
+
+    #[test]
+    fn an_app_ad_whose_low_text_was_swapped_in_google_ads_is_held_as_edited() {
+        let mut base = app_base(&["Velho"]);
+        app_report(&mut base, 6596.0, &[], false);
+        live_headlines(
+            &mut base,
+            &[
+                ("Velho", Some(LiveStatus::Paused)),
+                ("Trocado a mao", Some(LiveStatus::Enabled)),
+            ],
+        );
+        let new = app_account(&["Novo"]);
+        let items = dropped_items(&base, &Guardrails::default(), &new);
+        assert_eq!(held_edited(&items), [true], "{items:?}");
+        assert_eq!(count_of(&items, is_asset_ad), 0, "{items:?}");
+        let rows = ad_rows(&new, &base);
+        assert!(rows.is_empty(), "no new ad, no paused one: {rows:?}");
+        assert_eq!(
+            held_ads(&base, &Guardrails::default(), &new),
+            [(normalize("Catalogo"), normalize("tintos"))]
+        );
+    }
+
+    #[test]
+    fn a_report_that_lists_no_text_the_baseline_lacks_does_not_make_an_app_ad_edited() {
+        let mut base = app_base(&["Velho", "Outro"]);
+        app_report(&mut base, 6596.0, &[], false);
+        live_headlines(&mut base, &[("Velho", None)]);
+        let new = app_account(&["Novo"]);
+        let items = dropped_items(&base, &Guardrails::default(), &new);
+        assert_eq!(held_edited(&items), Vec::<bool>::new(), "{items:?}");
+        assert_eq!(count_of(&items, is_asset_ad), 1, "{items:?}");
+    }
+
+    #[test]
+    fn the_conversions_of_an_app_group_come_from_its_ads_without_a_group_report() {
+        let mut base = app_base(&["Velho"]);
+        app_report(&mut base, 0.0, &["Velho"], false);
+        let g = &mut base.performance.campaigns[0].ad_groups[0];
+        g.metrics = None;
+        let mut ad = crate::perf::AdPerf {
+            status: Some(LiveStatus::Enabled),
+            ..Default::default()
+        };
+        ad.metrics.conversions = 6596.0;
+        g.ads = vec![ad];
+        let new = app_account(&["Novo"]);
+        let items = dropped_items(&base, &Guardrails::default(), &new);
+        assert_eq!(count_of(&items, is_held), 1, "{items:?}");
+    }
+
+    #[test]
+    fn a_converting_demand_gen_ad_with_low_texts_is_still_paused() {
+        let feed = |h: &str| {
+            let mut c = app_with(&[h]);
+            c.kind = CampaignKind::DemandGen;
+            c
+        };
+        let mut base = live(vec![feed("Velho")], &[("Catalogo", LiveStatus::Enabled)]);
+        base.baseline.brand_kit = None;
+        app_report(&mut base, 6596.0, &["Velho"], false);
+        let new = Account {
+            brand_kit: None,
+            campaigns: vec![feed("Novo")],
+        };
+        let items = dropped_items(&base, &Guardrails::default(), &new);
+        assert_eq!(
+            (count_of(&items, is_held), count_of(&items, is_asset_ad)),
+            (0, 1)
+        );
+        let rows = ad_rows(&new, &base);
+        assert_eq!(status_count(&rows, "Paused"), 1, "{rows:?}");
+    }
+
+    #[test]
+    fn restore_held_ads_puts_the_baseline_app_texts_back() {
+        let mut base = app_base(&["Velho"]);
+        app_report(&mut base, 6596.0, &["Velho"], false);
+        let mut account = app_account(&["Novo"]);
+        account.campaigns[0].asset_groups[0].descriptions = texts(&["Outra descricao"]);
+        restore_held_ads(&base, &Guardrails::default(), &mut account);
+        let g = &account.campaigns[0].asset_groups[0];
+        let before = &base.baseline.campaigns[0].asset_groups[0];
+        assert_eq!(g.headlines, before.headlines);
+        assert_eq!(g.descriptions, before.descriptions);
+        assert_eq!(
+            count_of(
+                &dropped_items(&base, &Guardrails::default(), &account),
+                is_held
+            ),
+            0
+        );
+    }
+
+    #[test]
+    fn restore_held_ads_leaves_a_swapped_app_group_alone() {
+        let mut base = app_base(&["Velho"]);
+        app_report(&mut base, 2.0, &["Velho"], false);
+        let mut account = app_account(&["Novo"]);
+        restore_held_ads(&base, &Guardrails::default(), &mut account);
+        assert_eq!(
+            account.campaigns[0].asset_groups[0].headlines,
+            texts(&["Novo"])
         );
     }
 }

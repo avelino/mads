@@ -7,9 +7,10 @@ use super::{
     headline_1, is_automated,
 };
 use crate::google::editor::{
-    Dropped, baseline_campaign, dropped_items, is_live, outside_to_pause, same_name,
+    Dropped, baseline_campaign, dropped_items, is_live, money, outside_budgets, outside_to_pause,
+    same_name,
 };
-use crate::google::{Account, AdGroup, Campaign, CampaignKind, Keyword};
+use crate::google::{Account, AdGroup, Campaign, CampaignKind, Cents, Keyword};
 use crate::input::Input;
 use crate::perf::Live;
 
@@ -103,23 +104,43 @@ pub(super) fn dropped(live: &Live, account: &Account, input: &Input, p: &mut Pac
             | Dropped::AdTest { .. }
             | Dropped::AdHeld { .. }
             | Dropped::LiveAd { .. }
-            | Dropped::AssetAd { .. } => {}
+            | Dropped::AssetAd { .. }
+            | Dropped::AppAdHeld { .. } => {}
         }
     }
     for name in outside_to_pause(live, account) {
         p.campaigns.push(paused_campaign(live, name));
     }
+    for (name, daily) in outside_budgets(live, account) {
+        p.campaigns.push(budgeted_campaign(live, name, daily));
+    }
 }
 
 /// Only the key and the name: the row pauses the campaign and changes nothing else.
 fn paused_campaign(live: &Live, name: &str) -> CampaignRow {
+    CampaignRow {
+        action: StructAction::Pause,
+        ..named_campaign(live, name)
+    }
+}
+
+/// Only the key, the name and the budget: an `Edit` row with no status leaves the rest alone.
+fn budgeted_campaign(live: &Live, name: &str, daily: Cents) -> CampaignRow {
+    CampaignRow {
+        budget: money(daily),
+        budget_type: "Daily".into(),
+        action: StructAction::Edit,
+        ..named_campaign(live, name)
+    }
+}
+
+fn named_campaign(live: &Live, name: &str) -> CampaignRow {
     let key = baseline_campaign(live, name)
         .map(|c| c.slug.clone())
         .unwrap_or_else(|| crate::input::slugify(name));
     CampaignRow {
         key,
         name: name.into(),
-        action: StructAction::Pause,
         ..CampaignRow::default()
     }
 }

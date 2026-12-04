@@ -143,7 +143,9 @@ Editor never deletes on import, so a missing row would leave the old entity serv
 | Responsive search ad replaced in a kept group that already serves three ads, no finding, or in any group with `guardrails.rewrite_only_on_findings` | Nothing: no new ad row and no `Paused` row. The report says the rewrite was left out. |
 | A live ad that trails the best ad of its group and is not the ad the run exported | A `Paused` row for that ad, named by the content the Ads report gave. If the plan also rewrote the ad, the new ad comes in when the group has room for it once that ad is paused. |
 | App or Demand Gen ad replaced in a kept ad group | The `Paused` row, with the old headlines and descriptions. Demand Gen also repeats `Final URL` and `Business name`. |
+| App ad replaced in a kept ad group that converts, when texts rated Low are the only reason | Nothing: no new `App ad for installs` row and no `Paused` row. The ad group row stays. The report lists the Low texts to swap by hand. The same holds when the Assets report shows the live ad was changed in Google Ads since the base run: then the report asks for a fresh base run. |
 | Campaign outside the run | Campaign row with `Campaign Status` `Paused`, only with `--pause-outside-run`, only for the enabled ones the run flagged, never a removed one |
+| Campaign outside the run named by `--outside-budget` | Campaign row with `Budget` (two decimals) and `Budget type` `Daily`, and every other cell empty, so the import changes the budget only. No row when the new account has a campaign of that name. |
 
 Keyword baseline:
 

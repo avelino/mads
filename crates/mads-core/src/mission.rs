@@ -269,8 +269,10 @@ mod tests {
             "room_for_the_run",
             "no_budget_increase",
             "lock_budget",
+            "locked_budget",
             "wins over `budget_cap`",
             "lock_final_urls",
+            "final_url_allow",
             "E43",
             "E44",
             "rewrite_only_on_findings",
@@ -312,6 +314,7 @@ mod tests {
             "W16",
             "no A/B",
             "pauses the old one",
+            "keep the ad",
         ] {
             assert!(m.system.contains(needle), "image prompt misses {needle}");
         }

@@ -40,7 +40,7 @@ The import also acts on what a plan leaves out. Every live campaign, ad group, k
 
 Two cases decide who keeps control of the account.
 
-- **Campaigns outside the run are left alone.** `--pause-outside-run` is the only way mads writes to them, and then only a `Paused` row for an enabled campaign that spends without converting. A removed campaign never gets a row.
+- **Campaigns outside the run are left alone.** Two flags write to them, and nothing else does: `--pause-outside-run` writes a `Paused` row for an enabled campaign that spends without converting, and `--outside-budget` writes a `Budget` row for a campaign you name. A removed campaign never gets a row.
 - **A bid strategy you changed in Google Ads stays.** When the live account bids with another strategy than the plan, the strategy cell is left empty and the import changes nothing there.
 
 A campaign the new plan keeps is exported as enabled, even when it is paused in the account. The plan drops what should stay off, so keeping a campaign is a decision to run it.
@@ -58,7 +58,7 @@ Then four rules hold the agents back, whatever they want.
 
 - `E25` refuses to drop an ad group that had impressions, unless the plan says why. Editor matches by name, so a rename restarts its Quality Score.
 - `E27` refuses more budget for a stalled, untracked or over-target campaign.
-- With `[guardrails]`, `E41` refuses a plan that takes the account over its daily cap, campaigns outside the run included, `E42` refuses a raise for a campaign you listed, `E44` refuses any change to a locked budget, and `E43` refuses a changed final URL when URLs are locked.
+- With `[guardrails]`, `E41` refuses a plan that takes the account over its daily cap, campaigns outside the run included, `E42` refuses a raise for a campaign you listed, `E44` refuses any change to a locked budget, and `E43` refuses a changed final URL when URLs are locked, unless the page is in `final_url_allow`.
 - `E28` refuses a higher bid in an untracked campaign, because more clicks that never register as conversions only cost more.
 
 Last, mads compares the live account with what the base run exported. A budget that moved by more than 20 percent, a changed bid strategy, a pause, a removal or a dropped campaign enabled again all become findings in the report. The reports cannot say who made the change, and the report says so.

@@ -139,6 +139,14 @@ pub struct OptimizeArgs {
     /// campaign is never touched.
     #[arg(long)]
     pub pause_outside_run: bool,
+    /// Give a campaign outside the run that keeps running a new daily budget, as `CAMPAIGN=AMOUNT`
+    /// in the account currency. The cap of guardrails.max_account_daily (E41) counts this amount in
+    /// place of the live one, and the import changes only the budget of the campaign. The name is
+    /// split at the last `=`, must be a campaign of the reports outside the run that is not paused
+    /// or removed, and cannot be one that --pause-outside-run pauses. Repeat the flag for more
+    /// campaigns.
+    #[arg(long, value_name = "CAMPAIGN=AMOUNT")]
+    pub outside_budget: Vec<String>,
     /// business.toml, or any TOML file with a `[guardrails]` table: the limits the plan may not
     /// cross (a daily cap for the whole account, campaigns that get no budget raise, locked budgets,
     /// locked final URLs and networks). It replaces the guardrails of the base run, which has the ones
@@ -475,6 +483,28 @@ mod tests {
             panic!("expected optimize")
         };
         assert_eq!((o.target_cps, o.app_events), (None, None));
+    }
+
+    #[test]
+    fn optimize_outside_budget_repeats_and_keeps_the_text_as_given() {
+        let cli = Cli::try_parse_from([
+            "mads",
+            "optimize",
+            "out/x",
+            "--reports",
+            "perf",
+            "--outside-budget",
+            "Old=15",
+            "--outside-budget",
+            "A=B: c=20.5",
+        ])
+        .unwrap();
+        let Command::Optimize(o) = cli.command else {
+            panic!("expected optimize")
+        };
+        assert_eq!(o.outside_budget, ["Old=15", "A=B: c=20.5"]);
+        let help = arg_help("optimize", "outside_budget").unwrap_or_default();
+        assert!(help.contains("E41"), "{help}");
     }
 
     #[test]

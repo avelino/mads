@@ -101,10 +101,11 @@ The whole table is optional. These are limits that `mads optimize` enforces in v
 
 | Key | Type | Default | Rule and effect |
 |---|---|---|---|
-| `max_account_daily` | number | none | Money key, and at least `budget.daily`. The most the whole account may spend a day: the plan plus the enabled campaigns outside the run, at the budget the campaigns report shows. A campaign with no status in the report counts. An enabled campaign outside the run with no budget in the reports cannot be counted: `E41` names it, and `mads optimize` stops before it creates a run. Over the cap, `E41`. `mads optimize` also stops before it creates a run when `budget.daily` alone leaves no room. |
+| `max_account_daily` | number | none | Money key, and at least `budget.daily`. The most the whole account may spend a day: the plan plus the enabled campaigns outside the run, at the budget the campaigns report shows, or the one `mads optimize --outside-budget` gives it. A campaign with no status in the report counts. An enabled campaign outside the run with no budget in the reports cannot be counted: `E41` names it, and `mads optimize` stops before it creates a run. Over the cap, `E41`. `mads optimize` also stops before it creates a run when `budget.daily` alone leaves no room. |
 | `no_budget_increase` | string array | `[]` | Campaign names. Each entry 1 to 80 characters, and two entries that match after `normalize` are an error. A listed campaign gets no more daily budget than it runs with: the live budget when the campaigns report has one, otherwise the budget the reports give a campaign outside the run that the plan names, otherwise the one the base run exported. A campaign with no known budget is not checked. A name that no campaign has protects nothing. Over it, `E42`. |
-| `lock_budget` | string array | `[]` | Campaign names, with the same checks as `no_budget_increase`. A listed campaign keeps exactly the daily budget it runs with, up or down, resolved in the same order. A campaign with no known budget is not checked, and neither is one the plan leaves out. A name in both lists is checked only by the lock, so it gets one `E44`. The lock also skips `E27` for that campaign when its budget is known. With no known budget `E27` stays. Locked budgets count in `budget.daily` and in `max_account_daily`. Any other value, `E44`. |
+| `lock_budget` | string array or table of name to number | `[]` | An array of campaign names, with the same checks as `no_budget_increase`. A listed campaign keeps exactly the daily budget it runs with, up or down, resolved in the same order. A campaign with no known budget is not checked, and neither is one the plan leaves out. A table of campaign name to daily budget moves a campaign to that value and holds it there. Each name has the same checks, each value is a money key (greater than 0, at most 2 decimals), and a bad value is reported as `guardrails.lock_budget.<name>`. A table value holds even when no report knows the live budget. A name in both lists is checked only by the lock, so it gets one `E44`. The lock also skips `E27` for that campaign when its budget is known, or when the table sets it. With the array form and no known budget `E27` stays. Locked budgets count in `budget.daily` and in `max_account_daily`. Any other value, `E44`. |
 | `lock_final_urls` | bool | `false` | The optimizer never rewrites a final URL. A group keeps the URL its enabled ads run with in the Ads report (the base run's URL when the report has no enabled ad for it), in new ads and in replacement ads, and a plan that writes another page, even another page of the site, gets `E43`. Groups with no enabled ad in the report and none in the base run are free. |
+| `final_url_allow` | string array | `[]` | Pages a locked group may move to. At most 20 entries, each 1 to 2048 characters and an http or https URL, and no two on the same page after a trailing `/` is dropped. Used only with `lock_final_urls`, and ignored without it. A group that runs may move from the URL it runs with to a listed page, and the plan writes the entry as listed. The page still has to pass `E07` and the focus, so a listed page the site does not have is refused. Any other move, `E43`. |
 | `lock_networks` | bool | `false` | Search campaigns stay on Google search, without Search Partners or Display. The export writes `Google search` for every Search campaign whatever the account reports, so this key states the rule and the plan has no network field to check. |
 | `rewrite_only_on_findings` | bool | `false` | A Search ad is rewritten only for a finding: a text rated Low that ran, or an ad that trails the best one of its group. A rewrite with no finding is left out of the files in every group, not only in one that serves three ads. No test ad is added and nothing is paused, and the next `mads optimize` starts from the ad that serves. It also holds a rewrite when the report shows the old ad paused, and one in a group with no Ads report, since only a text rated Low can be a finding there. App and Demand Gen ads are not affected. |
 
@@ -116,16 +117,25 @@ max_account_daily = 120.00
 no_budget_increase = ["App installs"]
 lock_budget = ["Brand"]
 lock_final_urls = true
+final_url_allow = ["https://example.com/app"]
 lock_networks = true
 rewrite_only_on_findings = true
+```
+
+To move a campaign to a value and hold it there, give `lock_budget` a table instead of an array. The array and the table cannot be mixed in one key.
+
+```toml
+[guardrails]
+lock_budget = { "App installs" = 616.49 }
 ```
 
 Pick the key that matches the limit:
 
 - `max_account_daily` for a hard ceiling on what the whole account spends.
 - `no_budget_increase` for a campaign that may shrink but not grow.
-- `lock_budget` for a campaign whose budget is set somewhere else, such as a contract or another team.
+- `lock_budget` for a campaign whose budget is set somewhere else, such as a contract or another team. Use the table form to set the value yourself.
 - `lock_final_urls` when someone else owns the landing pages.
+- `final_url_allow` with `lock_final_urls` when a group has to move to a known page and the rest stay put.
 - `lock_networks` to state that Search stays on Google search.
 - `rewrite_only_on_findings` when a new Search ad needs a reason, such as a catalog whose ads should not change without one.
 
@@ -396,6 +406,7 @@ guardrails.max_account_daily: must be greater than 0 with at most 2 decimals
 guardrails.max_account_daily: must be at least budget.daily (50)
 guardrails.no_budget_increase[1]: repeats another campaign
 guardrails.lock_budget[1]: repeats another campaign
+guardrails.lock_budget.App installs: must be greater than 0 with at most 2 decimals
 app.store: one app per store: a second app of the same store cannot have its own campaign
 app.id: Google Play takes a package name such as com.example.app, the App Store a numeric id
 ```

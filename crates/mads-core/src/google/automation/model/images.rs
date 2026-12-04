@@ -2,8 +2,10 @@
 //! the `Image Campaigns` and `Image Assets` tabs and the pictures they name.
 
 use super::{ImageAssetRow, ImageCampaignRow, Package, PictureCopy, StructAction, store_of};
-use crate::google::editor::{Dropped, baseline_campaign, dropped_items, money};
-use crate::google::{Account, AspectRatio, AssetGroup, BidStrategy, Campaign, CampaignKind};
+use crate::google::editor::{Dropped, baseline_campaign, dropped_items, held_ads, money};
+use crate::google::{
+    Account, AspectRatio, AssetGroup, BidStrategy, Campaign, CampaignKind, normalize,
+};
 use crate::images::logo_rel_path;
 use crate::input::{AppStore, Guardrails, Input};
 use crate::perf::Live;
@@ -48,6 +50,10 @@ fn missing(input: &Input, c: &Campaign) -> Vec<&'static str> {
 pub(super) fn add(input: &Input, account: &Account, live: Option<&Live>, p: &mut Package) {
     let logo = logo_rel_path(input);
     let mut needs_logo = false;
+    // An App ad that converts stays as it is: its rewritten texts are not sent, its pictures are.
+    let held = live
+        .map(|l| held_ads(l, &input.guardrails, account))
+        .unwrap_or_default();
     for c in &account.campaigns {
         let Some(kind) = campaign_type(c.kind) else {
             continue;
@@ -65,7 +71,14 @@ pub(super) fn add(input: &Input, account: &Account, live: Option<&Live>, p: &mut
             });
         needs_logo |= brand.is_some();
         for g in &c.asset_groups {
-            assets(c, g, brand.as_ref(), &mut p.image_assets, &mut p.pictures);
+            let texts = !held.contains(&(normalize(&c.name), normalize(&g.name)));
+            assets(
+                c,
+                g,
+                (brand.as_ref(), texts),
+                &mut p.image_assets,
+                &mut p.pictures,
+            );
         }
     }
     if let Some(from) = logo.filter(|_| needs_logo) {
@@ -176,11 +189,12 @@ struct Brand<'a> {
     name: &'a str,
 }
 
-/// Rows of one asset group: texts, then business name and logo, then one per picture.
+/// Rows of one asset group: texts, then business name and logo, then one per picture. `texts` is
+/// false for a held App ad: its rewritten texts stay out, the pictures go.
 fn assets(
     c: &Campaign,
     g: &AssetGroup,
-    brand: Option<&Brand>,
+    (brand, texts): (Option<&Brand>, bool),
     rows: &mut Vec<ImageAssetRow>,
     copies: &mut Vec<PictureCopy>,
 ) {
@@ -196,7 +210,7 @@ fn assets(
         ("LONG_HEADLINE", &g.long_headlines),
         ("DESCRIPTION", &g.descriptions),
     ] {
-        rows.extend(values.iter().map(|v| row(field, v, "")));
+        rows.extend(values.iter().filter(|_| texts).map(|v| row(field, v, "")));
     }
     if c.kind == CampaignKind::PerformanceMax {
         rows.extend(g.search_themes.iter().map(|v| row("SEARCH_THEME", v, "")));

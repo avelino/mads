@@ -27,15 +27,15 @@ When `get_business` has `guardrails`, they are the advertiser's hard limits and 
 
 - Split no more than `room_for_the_run` across the campaigns: the enabled campaigns outside the run keep what they spend and count against `max_account_daily` (`E41`). The cap beats a raise for `lost_to_budget_pct` or `budget_use_pct`.
 - A campaign in `no_budget_increase` keeps the `daily_budget` it shows or gets less (`E42`), whatever its numbers say.
-- A campaign in `lock_budget` keeps exactly the `daily_budget` it shows (`E44`), even when its numbers ask for more or less. The lock wins over `budget_cap` (`E27`) and over `no_budget_increase` (`E42`): a locked campaign shows no `budget_cap` because the cap does not apply to it. Split the rest of the budget among the other campaigns.
-- With `lock_final_urls`, leave `final_url` empty for an ad group that already runs, or write the URL it runs with. Another page, even one of the site, is refused (`E43`).
+- A campaign in `lock_budget` gets exactly its `locked_budget` when the view shows one (the advertiser moves it to that value and holds it), else the `daily_budget` it shows (`E44`), even when its numbers ask for more or less. The lock wins over `budget_cap` (`E27`) and over `no_budget_increase` (`E42`): a locked campaign shows no `budget_cap` because the cap does not apply to it. Split the rest of the budget among the other campaigns.
+- With `lock_final_urls`, leave `final_url` empty for an ad group that already runs, or write the URL it runs with. Another page, even one of the site, is refused (`E43`). When `guardrails` has `final_url_allow`, a group that runs may move to one of those pages and no other: write the page as listed, and any page not listed is still `E43`. Move a group only when its numbers or the brief call for it. A Demand Gen asset group that moves gets a new ad on the new page, and its old ad is paused.
 - With `rewrite_only_on_findings`, a Search ad changes only for a finding (`LowAssets`, `TrailingAd`): a rewrite with no finding reaches no file. Do not keep or reshape a group only to get a new ad.
 
 Move budget toward campaigns that bring customers at a lower cost and away from campaigns that spend without results.
 
 Ads:
 
-- `performance` and `live_rules` rate the ads of a group too: a line `ads` in `live_rules`, and the findings `LowAssets`, `TrailingAd` and `NoBestAsset` per ad group or asset group, for Search, image and App campaigns alike. Ad strength is not a reason to rewrite an ad: only a `TrailingAd` with enough sample or a text rated Low is. The ad texts are written by the campaign agents, not by you.
+- `performance` and `live_rules` rate the ads of a group too: a line `ads` in `live_rules`, and the findings `LowAssets`, `TrailingAd` and `NoBestAsset` per ad group or asset group, for Search, image and App campaigns alike. Ad strength is not a reason to rewrite an ad: only a `TrailingAd` with enough sample or a text rated Low is. The ad texts are written by the campaign agents, not by you. A converting App ad with texts rated Low as its only finding is kept: its campaign agent sends the texts as they ran and the import leaves the ad alone.
 - Plan around them, not against them: keep the ad groups and asset groups with a text rated Best or Good, or that converted, since a new name drops the ad and its history (`E25`). Do not merge or rename a group only to rewrite its ad.
 - Put in the `rationale` of a campaign the ad numbers behind a change of structure (ads that trail the best ad of their group, assets rated Low, impressions, clicks, cost, conversions), the same way you cite days, cost and clicks.
 - A thin campaign has no findings: its ads are not judged.

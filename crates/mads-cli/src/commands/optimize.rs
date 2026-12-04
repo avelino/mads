@@ -4,7 +4,7 @@ use mads_core::{
     google::Cents,
     input::{Guardrails, apps_from_specs, parse_guardrails_toml},
     optimize::{Overrides, prepare},
-    perf::{DRIFT_SOURCE, Performance},
+    perf::{DRIFT_SOURCE, OutsideBudget, Performance},
     run::saved_layout,
     workspace::Workspace,
 };
@@ -33,6 +33,7 @@ pub async fn run(args: OptimizeArgs, format: Format) -> anyhow::Result<i32> {
     let target_cpa = money("--target-cpa", args.target_cpa)?;
     let target_cpi = money("--target-cpi", args.target_cpi)?;
     let target_cpa_in_app = money("--target-cps", args.target_cps)?;
+    let outside_budget = outside_budgets(&args.outside_budget)?;
     let apps = (!args.apps.is_empty())
         .then(|| apps_from_specs(&args.apps))
         .transpose()
@@ -59,6 +60,7 @@ pub async fn run(args: OptimizeArgs, format: Format) -> anyhow::Result<i32> {
             target_cpa_in_app,
             app_events: args.app_events,
             pause_outside_run: args.pause_outside_run,
+            outside_budget,
             guardrails,
         },
     )
@@ -83,6 +85,37 @@ pub async fn run(args: OptimizeArgs, format: Format) -> anyhow::Result<i32> {
         format,
     )
     .await
+}
+
+/// Each `--outside-budget CAMPAIGN=AMOUNT`, split at the last `=` so a name may hold one. The
+/// amount is a money value like the other budget flags.
+fn outside_budgets(specs: &[String]) -> Result<Vec<OutsideBudget>, CliError> {
+    specs
+        .iter()
+        .map(|spec| {
+            let fail = |why: &str| CliError {
+                code: 2,
+                message: format!("--outside-budget {spec}: {why}"),
+            };
+            let (name, amount) = spec
+                .rsplit_once('=')
+                .ok_or_else(|| fail("use CAMPAIGN=AMOUNT"))?;
+            let name = name.trim();
+            if name.is_empty() {
+                return Err(fail("the campaign name is empty"));
+            }
+            let daily = amount
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .and_then(Cents::from_f64)
+                .ok_or_else(|| fail("the amount must be greater than 0 with at most 2 decimals"))?;
+            Ok(OutsideBudget {
+                name: name.into(),
+                daily,
+            })
+        })
+        .collect()
 }
 
 /// The `[guardrails]` table of a TOML file. A file that cannot be read or is not valid stops the
@@ -150,6 +183,40 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn an_outside_budget_splits_at_the_last_equals_sign() {
+        let one = |spec: &str| outside_budgets(&[spec.to_string()]);
+        let got = one("Campanha antiga=15.5").unwrap();
+        assert_eq!(
+            (got[0].name.as_str(), got[0].daily),
+            ("Campanha antiga", Cents(1550))
+        );
+        let got = one(" A=B: c = 20 ").unwrap();
+        assert_eq!(
+            (got[0].name.as_str(), got[0].daily),
+            ("A=B: c", Cents(2000))
+        );
+        assert!(outside_budgets(&[]).unwrap().is_empty());
+        let two = outside_budgets(&["a=1".into(), "b=2".into()]).unwrap();
+        assert_eq!(two.len(), 2);
+    }
+
+    #[test]
+    fn a_bad_outside_budget_exits_2() {
+        for bad in [
+            "x=0", "x=-1", "x=1.234", "x=abc", "x=", "x=NaN", "=5", "semigual",
+        ] {
+            let err = outside_budgets(&[bad.to_string()]).unwrap_err();
+            assert_eq!(err.code, 2, "{bad}");
+            assert!(err.message.contains(bad), "{}", err.message);
+        }
+        let msg = outside_budgets(&["x=0".to_string()]).unwrap_err().message;
+        assert!(
+            msg.contains("greater than 0 with at most 2 decimals"),
+            "{msg}"
+        );
+    }
 
     #[test]
     fn the_summary_names_the_app_events_before_the_missions_start() {

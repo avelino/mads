@@ -1,6 +1,6 @@
 use super::{
     Account, AdGroup, BidStrategy, Campaign, Dropped, Keyword, MatchType, SEARCH_NETWORKS,
-    dropped_items, held_rsa, live_rsa, merge_rsa, merged_or_plain, normalize, paused_in_reports,
+    dropped_items, held_ads, live_rsa, merge_rsa, merged_or_plain, normalize, paused_in_reports,
     position_columns,
 };
 use crate::input::{Guardrails, Input};
@@ -183,7 +183,7 @@ pub fn export_csvs(
     let mut negatives = Sheet::new(NEGATIVE_HEADER)?;
     let mut ads: Vec<Vec<String>> = Vec::new();
     let held = live
-        .map(|l| held_rsa(l, &input.guardrails, account))
+        .map(|l| held_ads(l, &input.guardrails, account))
         .unwrap_or_default();
 
     for c in account.campaigns.iter().filter(|c| !c.kind.has_images()) {

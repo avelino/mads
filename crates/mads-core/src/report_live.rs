@@ -4,13 +4,14 @@ use std::fmt::Write as _;
 
 use crate::{
     google::{
-        Account, AdGroup, AssetGroup, Campaign, Dropped, Keyword, MAX_ENABLED_RSA, Pin,
-        dropped_items, gone_keywords, normalize, outside_to_pause, stray_in,
+        Account, AdGroup, AssetGroup, Campaign, CampaignKind, Cents, Dropped, Keyword,
+        MAX_ENABLED_RSA, Pin, app_ad_hold, dropped_items, gone_keywords, low_texts, normalize,
+        outside_budgets, outside_to_pause, stray_in,
     },
-    input::Guardrails,
+    input::{Guardrails, page_key},
     perf::{
-        AD_TEST_DAYS, DRIFT_SOURCE, Drift, JUDGE_CONVERSIONS, Live, LiveStatus, THIN_CLICKS,
-        THIN_DAYS,
+        AD_TEST_DAYS, DRIFT_SOURCE, Drift, JUDGE_CONVERSIONS, Live, LiveStatus, OutsideCampaign,
+        THIN_CLICKS, THIN_DAYS,
     },
 };
 
@@ -42,7 +43,7 @@ pub(crate) fn performance(md: &mut String, live: &Live) {
     let left: Vec<&str> = p
         .ignored_campaigns
         .iter()
-        .filter(|n| !p.is_paused_outside(n))
+        .filter(|n| !p.is_paused_outside(n) && p.planned_outside_budget(n).is_none())
         .map(String::as_str)
         .collect();
     if !left.is_empty() {
@@ -139,6 +140,27 @@ pub(crate) fn changes(
             "**{name}**: outside this run, paused by the import (`--pause-outside-run`).\n"
         );
     }
+    for (name, daily) in outside_budgets(live, account) {
+        let now = daily.format_cpc(comma);
+        let line = match live
+            .performance
+            .outside
+            .iter()
+            .find(|o| same(&o.name, name))
+        {
+            Some(OutsideCampaign {
+                budget: Some(b), ..
+            }) => {
+                let was = Cents((b * 100.0).round() as u64).format_cpc(comma);
+                format!("daily budget {was} to {now}")
+            }
+            _ => format!("daily budget set to {now}"),
+        };
+        let _ = writeln!(
+            md,
+            "**{name}**: outside this run, {line} by the import (`--outside-budget`).\n"
+        );
+    }
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -158,6 +180,12 @@ enum OldAd {
     /// A Search rewrite held back, `Dropped::AdHeld`: no exporter writes the new ad or a pause.
     /// `full` is the group having no room, otherwise `rewrite_only_on_findings` held it.
     Held { full: bool },
+    /// An App ad that converts, with texts rated Low as its only finding, `Dropped::AppAdHeld`:
+    /// no exporter writes a new ad or a pause, and the Low texts are for the operator to swap.
+    AppKept,
+    /// The same hold, `Dropped::AppAdHeld { edited: true }`: the live ad no longer has the texts the
+    /// base run exported, so the operator changed it in Google Ads.
+    AppEdited,
 }
 
 /// The groups whose ad the import replaces, keyed by campaign and group name, normalized, and
@@ -182,6 +210,18 @@ fn replaced_ads(live: &Live, guard: &Guardrails, account: &Account) -> Replaced 
                 group,
                 full,
             } => (campaign, group.name.as_str(), OldAd::Held { full }),
+            Dropped::AppAdHeld {
+                campaign,
+                group,
+                edited,
+            } => {
+                let state = if edited {
+                    OldAd::AppEdited
+                } else {
+                    OldAd::AppKept
+                };
+                (campaign, group.name.as_str(), state)
+            }
             Dropped::LiveAd {
                 campaign,
                 group,
@@ -288,7 +328,7 @@ fn campaign(
     {
         lines.push(format!("ad group {} dropped, paused by the import", x.name));
     }
-    lines.extend(asset_groups(o, c, replaced));
+    lines.extend(asset_groups(live, o, c, replaced));
     lines.extend(negatives("campaign", &o.negatives, &c.negatives));
     let head = if paused {
         format!("**{}** is paused in Google Ads and comes enabled", c.name)
@@ -307,12 +347,30 @@ fn campaign(
 }
 
 /// Asset groups of image and app campaigns: Editor pauses the dropped ones like ad groups.
-fn asset_groups(o: &Campaign, c: &Campaign, replaced: &Replaced) -> Vec<String> {
+fn asset_groups(live: &Live, o: &Campaign, c: &Campaign, replaced: &Replaced) -> Vec<String> {
     let mut out = Vec::new();
     for g in &c.asset_groups {
         match o.asset_groups.iter().find(|x| same(&x.name, &g.name)) {
             None => out.push(format!("new asset group {}", g.name)),
+            Some(_) if old_ad(replaced, &c.name, &g.name) == OldAd::AppKept => {
+                out.push(app_ad_kept(live, &c.name, &g.name));
+            }
+            Some(_) if old_ad(replaced, &c.name, &g.name) == OldAd::AppEdited => {
+                out.push(app_ad_edited(&g.name));
+            }
+            // The plan sent the texts back as they ran: nothing is rewritten, but the Low ones
+            // still wait for the operator.
+            Some(_)
+                if old_ad(replaced, &c.name, &g.name) == OldAd::Kept
+                    && app_ad_hold(live, c.kind, &c.name, &g.name) =>
+            {
+                out.push(app_ad_kept(live, &c.name, &g.name));
+            }
             Some(x) => {
+                if c.kind == CampaignKind::DemandGen {
+                    // An App ad links to the store, so its URL is not a page the plan moved.
+                    out.extend(url_move(&g.name, &x.final_url, &g.final_url));
+                }
                 out.extend(asset_texts(x, g));
                 if old_ad(replaced, &c.name, &g.name) == OldAd::Paused {
                     out.push(old_ad_paused(&g.name));
@@ -368,6 +426,7 @@ fn group(o: &AdGroup, g: &AdGroup, comma: bool, gone: &[String], old_ad: OldAd) 
         out.push(held_line(&g.name, full));
         return out;
     }
+    out.extend(url_move(&g.name, &o.final_url, &g.final_url));
     out.extend(text_diff(
         &g.name,
         "headlines",
@@ -398,7 +457,7 @@ fn group(o: &AdGroup, g: &AdGroup, comma: bool, gone: &[String], old_ad: OldAd) 
             "{}: the new ad runs next to the old one for {AD_TEST_DAYS} days, both enabled. When the test should end, compare them in Google Ads and pause the weaker one by hand",
             g.name
         )),
-        OldAd::Kept | OldAd::Held { .. } => {}
+        OldAd::Kept | OldAd::Held { .. } | OldAd::AppKept | OldAd::AppEdited => {}
     }
     out
 }
@@ -414,6 +473,35 @@ fn held_line(group: &str, full: bool) -> String {
     format!(
         "{group}: the new ad is left out of the files because {why} and nothing has a finding, so no ad is added or paused for it"
     )
+}
+
+/// A held App ad: it converts, so the import leaves it as it is. The new texts are not in the
+/// files, and the Low ones are listed to swap by hand in Google Ads.
+fn app_ad_kept(live: &Live, campaign: &str, group: &str) -> String {
+    let low: Vec<String> = low_texts(live, campaign, group)
+        .iter()
+        .map(|t| format!("`{t}`"))
+        .collect();
+    format!(
+        "{group}: the ad converts, so the import keeps it: no new ad and the old one is not paused. Swap the texts rated Low by hand in Google Ads: {}",
+        list(&low)
+    )
+}
+
+/// A held App ad that was changed in Google Ads since the base run: the base run's texts are not
+/// the ones that serve, so a swap or a pause written from them could hit nothing.
+fn app_ad_edited(group: &str) -> String {
+    format!(
+        "{group}: the ad changed in Google Ads since the last run, so the import leaves it alone: no new ad and the old one is not paused. The next run needs a fresh base run, or edit the ad by hand"
+    )
+}
+
+/// The page a kept group moves to, when it is another page than the one the base run exported
+/// (`page_key`, so a trailing slash is no move). A group that ran on another page in the live
+/// account may show the base run URL as the old one.
+fn url_move(name: &str, old: &str, new: &str) -> Option<String> {
+    let moved = !old.trim().is_empty() && !new.trim().is_empty() && page_key(old) != page_key(new);
+    moved.then(|| format!("{name}: final URL {old} to {new}"))
 }
 
 fn old_ad_paused(group: &str) -> String {
@@ -938,6 +1026,245 @@ mod tests {
         }
     }
 
+    /// `replaced_ad_fixture` with the group "tintos" on `old` before and `new` now.
+    fn moved_search_group(old: &str, new: &str) -> (Live, Account) {
+        let (mut live, mut acc) = replaced_ad_fixture();
+        live.baseline.campaigns[0].ad_groups[0].final_url = old.into();
+        acc.campaigns[0].ad_groups[0].final_url = new.into();
+        (live, acc)
+    }
+
+    fn changes_md(live: &Live, acc: &Account) -> String {
+        let mut md = String::new();
+        changes(&mut md, live, acc, false, &Guardrails::default());
+        md
+    }
+
+    #[test]
+    fn a_search_group_moved_to_another_page_says_from_where_to_where() {
+        let (live, acc) =
+            moved_search_group("https://example.com/plans", "https://example.com/app");
+        let md = changes_md(&live, &acc);
+        let line = "tintos: final URL https://example.com/plans to https://example.com/app";
+        assert_eq!(md.matches(line).count(), 1, "{md}");
+    }
+
+    #[test]
+    fn a_trailing_slash_is_not_a_move() {
+        let (live, acc) =
+            moved_search_group("https://example.com/plans", "https://EXAMPLE.com/plans/");
+        let md = changes_md(&live, &acc);
+        assert!(!md.contains("final URL"), "{md}");
+    }
+
+    #[test]
+    fn a_group_with_no_url_before_or_now_claims_no_move() {
+        let (live, acc) = moved_search_group("", "https://example.com/app");
+        assert!(!changes_md(&live, &acc).contains("final URL"));
+        let (live, acc) = moved_search_group("https://example.com/plans", "");
+        assert!(!changes_md(&live, &acc).contains("final URL"));
+    }
+
+    #[test]
+    fn a_held_rewrite_claims_no_move() {
+        use crate::perf::LiveStatus::Enabled;
+        let (mut live, acc) =
+            moved_search_group("https://example.com/plans", "https://example.com/app");
+        with_report_ads(
+            &mut live,
+            vec![
+                serving_ad("1", &["Keep", "Old low"], Enabled),
+                serving_ad("2", &["Dois"], Enabled),
+                serving_ad("3", &["Tres"], Enabled),
+            ],
+        );
+        let md = changes_md(&live, &acc);
+        assert!(md.contains("the new ad is left out of the files"), "{md}");
+        assert!(!md.contains("final URL"), "{md}");
+    }
+
+    fn feed(kind: crate::google::CampaignKind, url: &str) -> Campaign {
+        let mut c = campaign("Feed", 1000, vec![]);
+        c.kind = kind;
+        let mut g = asset_group("loja", &["A", "B"]);
+        g.final_url = url.into();
+        c.asset_groups = vec![g];
+        c
+    }
+
+    fn feed_report(kind: crate::google::CampaignKind, old: &str, new: &str) -> String {
+        let (mut live, mut acc) = fixture();
+        live.baseline.campaigns = vec![feed(kind, old)];
+        live.performance.campaigns.clear();
+        live_enabled(&mut live, "Feed");
+        acc.campaigns = vec![feed(kind, new)];
+        changes_md(&live, &acc)
+    }
+
+    #[test]
+    fn a_demand_gen_group_moved_to_another_page_says_so_and_that_the_old_ad_is_paused() {
+        let md = feed_report(
+            crate::google::CampaignKind::DemandGen,
+            "https://example.com/",
+            "https://example.com/app",
+        );
+        for needle in [
+            "loja: final URL https://example.com/ to https://example.com/app",
+            "loja: the old ad is paused by the import",
+        ] {
+            assert!(md.contains(needle), "missing {needle} in\n{md}");
+        }
+        let same = feed_report(
+            crate::google::CampaignKind::DemandGen,
+            "https://example.com/app",
+            "https://example.com/app/",
+        );
+        assert!(!same.contains("final URL"), "{same}");
+    }
+
+    #[test]
+    fn an_app_group_links_to_the_store_so_its_url_is_not_a_move() {
+        let md = feed_report(
+            crate::google::CampaignKind::AppInstalls,
+            "https://play.google.com/store/apps/details?id=a",
+            "https://play.google.com/store/apps/details?id=b",
+        );
+        assert!(!md.contains("final URL"), "{md}");
+    }
+
+    #[test]
+    fn a_converting_app_ad_with_low_texts_is_kept_and_lists_them_to_swap_by_hand() {
+        let mut old = campaign("App", 1000, vec![]);
+        old.kind = crate::google::CampaignKind::AppInstalls;
+        old.asset_groups = vec![asset_group("loja", &["A", "B"])];
+        let mut new = campaign("App", 1000, vec![]);
+        new.kind = crate::google::CampaignKind::AppInstalls;
+        new.asset_groups = vec![asset_group("loja", &["A", "C"])];
+        let (mut live, mut acc) = fixture();
+        live.baseline.campaigns = vec![old];
+        live.performance.campaigns.clear();
+        live_enabled(&mut live, "App");
+        live.performance.campaigns[0].ad_groups = vec![crate::perf::AdGroupPerf {
+            name: "loja".into(),
+            metrics: Some(crate::perf::Metrics {
+                conversions: 6596.0,
+                ..Default::default()
+            }),
+            assets: vec![crate::perf::AssetPerf {
+                text: "B".into(),
+                kind: "Headline".into(),
+                label: crate::perf::AssetLabel::Low,
+                label_text: String::new(),
+                impressions: 500,
+                clicks: 0,
+                cost: crate::money::Cents(0),
+                conversions: 0.0,
+                ctr_pct: None,
+                pinned: None,
+                status: None,
+            }],
+            ..Default::default()
+        }];
+        acc.campaigns = vec![new];
+        let mut md = String::new();
+        changes(&mut md, &live, &acc, false, &Guardrails::default());
+        let kept = "loja: the ad converts, so the import keeps it: no new ad and the old one is not paused. Swap the texts rated Low by hand in Google Ads: `B`";
+        assert_eq!(md.matches(kept).count(), 1, "{md}");
+        assert!(!md.contains("the old ad is paused"), "{md}");
+        assert!(!md.contains("headlines kept"), "{md}");
+    }
+
+    #[test]
+    fn a_converting_app_ad_sent_back_unchanged_still_lists_the_low_texts_to_swap() {
+        let mut old = campaign("App", 1000, vec![]);
+        old.kind = crate::google::CampaignKind::AppInstalls;
+        old.asset_groups = vec![asset_group("loja", &["A", "B"])];
+        let new = old.clone();
+        let (mut live, mut acc) = fixture();
+        live.baseline.campaigns = vec![old];
+        live.performance.campaigns.clear();
+        live_enabled(&mut live, "App");
+        let low = |conversions| crate::perf::AdGroupPerf {
+            name: "loja".into(),
+            metrics: Some(crate::perf::Metrics {
+                conversions,
+                ..Default::default()
+            }),
+            assets: vec![crate::perf::AssetPerf {
+                text: "B".into(),
+                kind: "Headline".into(),
+                label: crate::perf::AssetLabel::Low,
+                label_text: String::new(),
+                impressions: 500,
+                clicks: 0,
+                cost: crate::money::Cents(0),
+                conversions: 0.0,
+                ctr_pct: None,
+                pinned: None,
+                status: None,
+            }],
+            ..Default::default()
+        };
+        live.performance.campaigns[0].ad_groups = vec![low(6596.0)];
+        acc.campaigns = vec![new];
+        let mut md = String::new();
+        changes(&mut md, &live, &acc, false, &Guardrails::default());
+        let kept = "loja: the ad converts, so the import keeps it: no new ad and the old one is not paused. Swap the texts rated Low by hand in Google Ads: `B`";
+        assert_eq!(md.matches(kept).count(), 1, "{md}");
+        // Not eligible: the same unchanged group says nothing.
+        live.performance.campaigns[0].ad_groups = vec![low(1.0)];
+        let mut md = String::new();
+        changes(&mut md, &live, &acc, false, &Guardrails::default());
+        assert!(!md.contains("Swap the texts rated Low"), "{md}");
+    }
+
+    #[test]
+    fn an_app_ad_swapped_in_google_ads_says_it_changed_and_needs_a_fresh_base_run() {
+        let mut old = campaign("App", 1000, vec![]);
+        old.kind = crate::google::CampaignKind::AppInstalls;
+        old.asset_groups = vec![asset_group("loja", &["A", "B"])];
+        let mut new = campaign("App", 1000, vec![]);
+        new.kind = crate::google::CampaignKind::AppInstalls;
+        new.asset_groups = vec![asset_group("loja", &["A", "C"])];
+        let (mut live, mut acc) = fixture();
+        live.baseline.campaigns = vec![old];
+        live.performance.campaigns.clear();
+        live_enabled(&mut live, "App");
+        let shown = |text: &str, status| crate::perf::AssetPerf {
+            text: text.into(),
+            kind: "Headline".into(),
+            label: crate::perf::AssetLabel::Learning,
+            label_text: String::new(),
+            impressions: 10,
+            clicks: 0,
+            cost: crate::money::Cents(0),
+            conversions: 0.0,
+            ctr_pct: None,
+            pinned: None,
+            status,
+        };
+        live.performance.campaigns[0].ad_groups = vec![crate::perf::AdGroupPerf {
+            name: "loja".into(),
+            metrics: Some(crate::perf::Metrics {
+                conversions: 6596.0,
+                ..Default::default()
+            }),
+            assets: vec![
+                shown("A", None),
+                shown("B", Some(LiveStatus::Paused)),
+                shown("Trocado a mao", Some(LiveStatus::Enabled)),
+            ],
+            ..Default::default()
+        }];
+        acc.campaigns = vec![new];
+        let mut md = String::new();
+        changes(&mut md, &live, &acc, false, &Guardrails::default());
+        let edited = "loja: the ad changed in Google Ads since the last run, so the import leaves it alone: no new ad and the old one is not paused. The next run needs a fresh base run, or edit the ad by hand";
+        assert_eq!(md.matches(edited).count(), 1, "{md}");
+        assert!(!md.contains("the old ad is paused"), "{md}");
+        assert!(!md.contains("Swap the texts rated Low"), "{md}");
+    }
+
     #[test]
     fn changes_name_a_strategy_changed_by_hand_and_groups_of_older_imports() {
         let (mut live, new) = fixture();
@@ -1168,5 +1495,38 @@ mod tests {
             md.contains("**Rotulos antigo**: outside this run, paused by the import"),
             "{md}"
         );
+    }
+
+    #[test]
+    fn an_outside_budget_is_in_the_report_and_not_among_the_campaigns_left_alone() {
+        let (mut live, new) = fixture();
+        let outside = |name: &str, budget| crate::perf::OutsideCampaign {
+            name: name.into(),
+            live_status: Some(LiveStatus::Enabled),
+            budget,
+            ..Default::default()
+        };
+        live.performance.outside = vec![
+            outside("Rotulos antigo", Some(145.71)),
+            outside("Sem orcamento", None),
+        ];
+        live.performance.ignored_campaigns = vec!["Rotulos antigo".into(), "Sem orcamento".into()];
+        live.performance.outside_budget = ["Rotulos antigo", "Sem orcamento"]
+            .map(|name| crate::perf::OutsideBudget {
+                name: name.into(),
+                daily: Cents(1500),
+            })
+            .to_vec();
+        let mut md = String::new();
+        changes(&mut md, &live, &new, true, &Guardrails::default());
+        for needle in [
+            "**Rotulos antigo**: outside this run, daily budget 145,71 to 15,00 by the import (`--outside-budget`).",
+            "**Sem orcamento**: outside this run, daily budget set to 15,00 by the import (`--outside-budget`).",
+        ] {
+            assert!(md.contains(needle), "missing {needle} in\n{md}");
+        }
+        let mut md = String::new();
+        performance(&mut md, &live);
+        assert!(!md.contains("left as they are"), "{md}");
     }
 }

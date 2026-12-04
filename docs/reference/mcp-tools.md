@@ -121,7 +121,7 @@ The `reason` of `image_campaigns` and `app_campaigns` is one of these.
 | `demand_gen` | `maximize_clicks`, `maximize_conversions` | none |
 | `app_installs` | `maximize_conversions` | `[app]` in `business.toml` |
 
-In a `mads optimize` run with `[guardrails]`, `get_business` has a `guardrails` key: `max_account_daily`, `outside_daily` (what the enabled campaigns outside the run spend), `room_for_the_run` (the cap minus `outside_daily`), `no_budget_increase` and `lock_budget` (each name with the `daily_budget` it runs with), `lock_final_urls`, `lock_networks`, `rewrite_only_on_findings` and a `rule` line. Keys the table does not set are left out.
+In a `mads optimize` run with `[guardrails]`, `get_business` has a `guardrails` key: `max_account_daily`, `outside_daily` (what the enabled campaigns outside the run spend), `room_for_the_run` (the cap minus `outside_daily`), `no_budget_increase` and `lock_budget` (each name with the `daily_budget` it runs with, and for the table form of `lock_budget` also the `locked_budget` the plan has to give it), `lock_final_urls`, `final_url_allow` (the pages a locked group may move to, only when the lock is on and the list is not empty), `lock_networks`, `rewrite_only_on_findings` and a `rule` line. Keys the table does not set are left out.
 
 In a `mads optimize` run, `live_account.campaigns` lists each campaign as it ran with `name`, `kind`, `intent`, `daily_budget`, `bid_strategy` and `ad_groups` (names). `performance` has these keys.
 
@@ -154,7 +154,7 @@ Each entry of `performance.campaigns` has the campaign totals without ad group d
 | `accidental_display_clicks` | Only when `true`. |
 | `app` | With app events. `store`, `app_installs_seen`, `in_app_actions`, `install_to_action_pct`, `cost_per_in_app_action`, `store_vs_app_install_ratio`, `store_cost`. |
 | `vs_target` | `within`, `over` or `no_result`. Only with a target and enough numbers. |
-| `budget_cap` | Only when `E27` limits the campaign. The most daily budget it may get. Left out for a campaign of `guardrails.lock_budget` whose budget is known: its budget is in `guardrails.lock_budget` and `E44` holds it. |
+| `budget_cap` | Only when `E27` limits the campaign. The most daily budget it may get. Left out for a campaign of `guardrails.lock_budget` whose budget is known, or that the table form holds at a value: its budget is in `guardrails.lock_budget` and `E44` holds it. |
 
 `performance.campaigns[].vs_target` uses `target_cpi` for App campaigns and `target_cpa` for the others. With app events and `target_cpa_in_app`, an App campaign is judged by in-app actions. See [How optimize decides](../explanation/how-optimize-decides.md).
 
@@ -273,6 +273,7 @@ Only in `mads optimize`. Read only. Works for Search, Performance Max, Demand Ge
 | `performance.cost_without_conversions` | Cost of terms with no conversion. |
 | `performance.assets` | Labels Google gave the texts. Only when an assets report was read. |
 | `performance.metrics` | Group totals. Only when an ad groups report was read. |
+| `keep_ad` | A sentence, only on an App asset group that converts with texts rated Low as its only finding. Sending `live.headlines`, `live.long_headlines` and `live.descriptions` to `upsert_asset_group` unchanged keeps the ad and passes `E40`. |
 
 Metrics with a zero or missing value are left out. A name that neither the run nor the reports know fails with `NOT_FOUND`, and the message lists the groups that ran.
 

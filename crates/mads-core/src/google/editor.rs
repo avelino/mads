@@ -21,8 +21,8 @@ use crate::{
     input::{App, AppGoal, Input},
     money::Cents,
     perf::{
-        AdFinding, AdGroupPerf, AdPerf, AdText, Live, LiveStatus, ReportKind, ReportedMatch,
-        ad_name,
+        AD_JUDGE_CONVERSIONS, AdFinding, AdGroupPerf, AdPerf, AdText, Live, LiveStatus, ReportKind,
+        ReportedMatch, ad_name,
     },
 };
 
@@ -233,15 +233,25 @@ pub(crate) enum Dropped<'a> {
         campaign: &'a Campaign,
         group: &'a AssetGroup,
     },
+    /// The ad of a kept App ad group that converts and whose only finding is texts rated Low: the
+    /// rewrite is left out of the files and nothing is paused. `group` is the baseline's.
+    AppAdHeld {
+        campaign: &'a Campaign,
+        group: &'a AssetGroup,
+    },
 }
 
-/// The groups whose rewritten ad the files leave out (`Dropped::AdHeld`), as normalized
-/// (campaign, ad group) names.
-pub(crate) fn held_rsa(live: &Live, new: &Account) -> Vec<(String, String)> {
+/// The groups whose rewritten ad the files leave out (`Dropped::AdHeld` for Search,
+/// `Dropped::AppAdHeld` for App), as normalized (campaign, group) names. A campaign has ad groups
+/// or asset groups, never both, so the two kinds of key cannot meet.
+pub(crate) fn held_ads(live: &Live, new: &Account) -> Vec<(String, String)> {
     dropped_items(live, new)
         .into_iter()
         .filter_map(|d| match d {
             Dropped::AdHeld { campaign, group } => {
+                Some((normalize(&campaign.name), normalize(&group.name)))
+            }
+            Dropped::AppAdHeld { campaign, group } => {
                 Some((normalize(&campaign.name), normalize(&group.name)))
             }
             _ => None,
@@ -251,21 +261,29 @@ pub(crate) fn held_rsa(live: &Live, new: &Account) -> Vec<(String, String)> {
 
 /// Puts the ad the baseline exported back into every held group. `workspace.json` keeps the
 /// rewrite that no file carried, and a later plan that leaves the group alone would export it as
-/// a fourth enabled ad.
+/// a fourth enabled ad (Search) or swap the ad that converts (App). Pictures stay as planned.
 pub(crate) fn restore_held_ads(live: &Live, account: &mut Account) {
-    let held = held_rsa(live, account);
+    let held = held_ads(live, account);
     for c in &mut account.campaigns {
         let Some(base) = baseline_campaign(live, &c.name) else {
             continue;
         };
-        for g in &mut c.ad_groups {
-            let key = (normalize(&c.name), normalize(&g.name));
-            let Some(b) = base.ad_groups.iter().find(|b| same_name(&b.name, &g.name)) else {
-                continue;
-            };
-            if held.contains(&key) {
+        let campaign = normalize(&c.name);
+        let is_held = |name: &str| held.contains(&(campaign.clone(), normalize(name)));
+        for g in c.ad_groups.iter_mut().filter(|g| is_held(&g.name)) {
+            if let Some(b) = base.ad_groups.iter().find(|b| same_name(&b.name, &g.name)) {
                 g.rsa = b.rsa.clone();
                 g.final_url = b.final_url.clone();
+            }
+        }
+        for g in c.asset_groups.iter_mut().filter(|g| is_held(&g.name)) {
+            if let Some(b) = base
+                .asset_groups
+                .iter()
+                .find(|b| same_name(&b.name, &g.name))
+            {
+                g.headlines = b.headlines.clone();
+                g.descriptions = b.descriptions.clone();
             }
         }
     }
@@ -479,9 +497,16 @@ fn dropped_in<'a>(
                 name: &g.name,
             }),
             Some(kept) if replaced_asset_ad(c.kind, g, kept) => {
-                out.push(Dropped::AssetAd {
-                    campaign: c,
-                    group: g,
+                out.push(if keeps_app_ad(live, c.kind, (old, g)) {
+                    Dropped::AppAdHeld {
+                        campaign: c,
+                        group: g,
+                    }
+                } else {
+                    Dropped::AssetAd {
+                        campaign: c,
+                        group: g,
+                    }
                 });
             }
             Some(_) => {}
@@ -703,6 +728,48 @@ fn replaced_asset_ad(kind: CampaignKind, old: &AssetGroup, new: &AssetGroup) -> 
     }
 }
 
+/// The texts of an App ad group that Google rates Low after they ran, in a campaign with enough
+/// data to judge. Empty when the reports have no such group.
+pub(crate) fn low_texts(live: &Live, campaign: &str, group: &str) -> Vec<String> {
+    let Some(perf) = live.performance.campaign(campaign).filter(|p| !p.thin) else {
+        return Vec::new();
+    };
+    perf.ad_groups
+        .iter()
+        .filter(|a| same_name(&a.name, group))
+        .flat_map(|a| a.ad_findings(false))
+        .filter_map(|f| match f {
+            AdFinding::LowAssets { texts } => Some(texts),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// The rewrite of an App ad is held: the group converts (`AD_JUDGE_CONVERSIONS` or more in the
+/// reports, in a campaign that is not thin), texts rated Low are its only reason, and the ad that
+/// converts is not worth pausing for them. The operator swaps those texts by hand. Any other
+/// finding on the group, a trailing ad, still lets the swap through.
+fn keeps_app_ad(live: &Live, kind: CampaignKind, (old, g): (&Campaign, &AssetGroup)) -> bool {
+    if kind != CampaignKind::AppInstalls || low_texts(live, &old.name, &g.name).is_empty() {
+        return false;
+    }
+    let Some(perf) = live.performance.campaign(&old.name) else {
+        return false;
+    };
+    let groups: Vec<&AdGroupPerf> = perf
+        .ad_groups
+        .iter()
+        .filter(|a| same_name(&a.name, &g.name))
+        .collect();
+    let trailing = groups
+        .iter()
+        .flat_map(|a| a.ad_findings(false))
+        .any(|f| matches!(f, AdFinding::TrailingAd { .. }));
+    let conversions: f64 = groups.iter().map(|a| a.conversions()).sum();
+    conversions >= AD_JUDGE_CONVERSIONS && !trailing
+}
+
 impl Ctx<'_> {
     /// A campaign the plan keeps is one worth the money, so it is exported enabled even when it
     /// is paused in the account: the plan leaves out what should stay off, and the import pauses
@@ -768,7 +835,9 @@ impl Ctx<'_> {
                         &merged_or_plain(&group.rsa, kit),
                         PAUSED,
                     ),
-                    Dropped::AdTest { .. } | Dropped::AdHeld { .. } => return None,
+                    Dropped::AdTest { .. } | Dropped::AdHeld { .. } | Dropped::AppAdHeld { .. } => {
+                        return None;
+                    }
                     Dropped::LiveAd {
                         campaign,
                         group,
@@ -958,7 +1027,12 @@ impl Ctx<'_> {
             group = group.set("Languages", self.input.business.language_primary());
         }
         out.push(group);
-        out.push(self.asset_ad_row(c, g, ACTIVE));
+        if !self
+            .held
+            .contains(&(normalize(&c.name), normalize(&g.name)))
+        {
+            out.push(self.asset_ad_row(c, g, ACTIVE));
+        }
     }
 
     /// The one ad of an App or Demand Gen ad group. A paused one names the old ad by its content.
@@ -1072,7 +1146,7 @@ pub fn export_editor_live(
         kit: account.brand_kit.as_ref(),
         status: input.export.status.as_str(),
         live,
-        held: live.map(|l| held_rsa(l, account)).unwrap_or_default(),
+        held: live.map(|l| held_ads(l, account)).unwrap_or_default(),
     };
     let mut cols = editor_columns();
     if ctx.has_in_app_goal(account) {
@@ -2695,6 +2769,198 @@ mod tests {
         assert!(
             same.iter().all(|r| cell(r, "Status") == "Enabled"),
             "{same:?}"
+        );
+    }
+
+    /// What the reports say about the asset group "tintos" of the App campaign "Catalogo": its
+    /// conversions, the texts rated Low and whether the campaign is thin.
+    fn app_report(base: &mut Live, conversions: f64, low: &[&str], thin: bool) {
+        with_low_texts(base, low);
+        let p = &mut base.performance.campaigns[0];
+        p.thin = thin;
+        p.ad_groups[0].metrics = Some(crate::perf::Metrics {
+            impressions: 90_000,
+            clicks: 4_000,
+            conversions,
+            ..Default::default()
+        });
+    }
+
+    fn app_base(headlines: &[&str]) -> Live {
+        let mut b = live(
+            vec![app_with(headlines)],
+            &[("Catalogo", LiveStatus::Enabled)],
+        );
+        b.baseline.brand_kit = None;
+        b
+    }
+
+    fn app_account(headlines: &[&str]) -> Account {
+        Account {
+            brand_kit: None,
+            campaigns: vec![app_with(headlines)],
+        }
+    }
+
+    fn count_of(items: &[Dropped], f: fn(&Dropped) -> bool) -> usize {
+        items.iter().filter(|d| f(d)).count()
+    }
+
+    fn is_held(d: &Dropped) -> bool {
+        matches!(d, Dropped::AppAdHeld { .. })
+    }
+
+    fn is_asset_ad(d: &Dropped) -> bool {
+        matches!(d, Dropped::AssetAd { .. })
+    }
+
+    #[test]
+    fn a_converting_app_ad_with_low_texts_is_held() {
+        let mut base = app_base(&["Velho"]);
+        app_report(&mut base, 6596.0, &["Velho"], false);
+        let new = app_account(&["Novo"]);
+        let items = dropped_items(&base, &new);
+        assert_eq!(
+            (count_of(&items, is_held), count_of(&items, is_asset_ad)),
+            (1, 0),
+            "{items:?}"
+        );
+        let rows = ad_rows(&new, &base);
+        assert!(rows.is_empty(), "no ad row, new or paused: {rows:?}");
+    }
+
+    #[test]
+    fn an_app_ad_with_low_texts_under_the_conversion_bar_is_swapped() {
+        let mut base = app_base(&["Velho"]);
+        app_report(&mut base, AD_JUDGE_CONVERSIONS - 1.0, &["Velho"], false);
+        let new = app_account(&["Novo"]);
+        let items = dropped_items(&base, &new);
+        assert_eq!(
+            (count_of(&items, is_held), count_of(&items, is_asset_ad)),
+            (0, 1)
+        );
+        let rows = ad_rows(&new, &base);
+        assert_eq!(
+            (
+                status_count(&rows, "Enabled"),
+                status_count(&rows, "Paused")
+            ),
+            (1, 1)
+        );
+    }
+
+    #[test]
+    fn a_converting_app_ad_in_a_thin_campaign_is_swapped() {
+        let mut base = app_base(&["Velho"]);
+        app_report(&mut base, 6596.0, &["Velho"], true);
+        let new = app_account(&["Novo"]);
+        let items = dropped_items(&base, &new);
+        assert_eq!(
+            (count_of(&items, is_held), count_of(&items, is_asset_ad)),
+            (0, 1)
+        );
+    }
+
+    #[test]
+    fn a_converting_app_group_with_no_low_text_is_swapped() {
+        let mut base = app_base(&["Velho"]);
+        app_report(&mut base, 6596.0, &[], false);
+        let new = app_account(&["Novo"]);
+        let items = dropped_items(&base, &new);
+        assert_eq!(
+            (count_of(&items, is_held), count_of(&items, is_asset_ad)),
+            (0, 1)
+        );
+    }
+
+    #[test]
+    fn a_converting_app_ad_named_by_a_trailing_ad_finding_is_swapped() {
+        let mut base = app_base(&["Velho"]);
+        app_report(&mut base, 6596.0, &["Velho"], false);
+        let ad = |id: &str, conversions: f64| {
+            let mut a = crate::perf::AdPerf {
+                id: id.into(),
+                status: Some(LiveStatus::Enabled),
+                ..Default::default()
+            };
+            a.metrics.impressions = 5_000;
+            a.metrics.clicks = 200;
+            a.metrics.conversions = conversions;
+            a
+        };
+        base.performance.campaigns[0].ad_groups[0].ads = vec![ad("1", 40.0), ad("2", 4.0)];
+        let new = app_account(&["Novo"]);
+        let items = dropped_items(&base, &new);
+        assert_eq!(
+            (count_of(&items, is_held), count_of(&items, is_asset_ad)),
+            (0, 1),
+            "{items:?}"
+        );
+    }
+
+    #[test]
+    fn the_conversions_of_an_app_group_come_from_its_ads_without_a_group_report() {
+        let mut base = app_base(&["Velho"]);
+        app_report(&mut base, 0.0, &["Velho"], false);
+        let g = &mut base.performance.campaigns[0].ad_groups[0];
+        g.metrics = None;
+        let mut ad = crate::perf::AdPerf {
+            status: Some(LiveStatus::Enabled),
+            ..Default::default()
+        };
+        ad.metrics.conversions = 6596.0;
+        g.ads = vec![ad];
+        let new = app_account(&["Novo"]);
+        let items = dropped_items(&base, &new);
+        assert_eq!(count_of(&items, is_held), 1, "{items:?}");
+    }
+
+    #[test]
+    fn a_converting_demand_gen_ad_with_low_texts_is_still_paused() {
+        let feed = |h: &str| {
+            let mut c = app_with(&[h]);
+            c.kind = CampaignKind::DemandGen;
+            c
+        };
+        let mut base = live(vec![feed("Velho")], &[("Catalogo", LiveStatus::Enabled)]);
+        base.baseline.brand_kit = None;
+        app_report(&mut base, 6596.0, &["Velho"], false);
+        let new = Account {
+            brand_kit: None,
+            campaigns: vec![feed("Novo")],
+        };
+        let items = dropped_items(&base, &new);
+        assert_eq!(
+            (count_of(&items, is_held), count_of(&items, is_asset_ad)),
+            (0, 1)
+        );
+        let rows = ad_rows(&new, &base);
+        assert_eq!(status_count(&rows, "Paused"), 1, "{rows:?}");
+    }
+
+    #[test]
+    fn restore_held_ads_puts_the_baseline_app_texts_back() {
+        let mut base = app_base(&["Velho"]);
+        app_report(&mut base, 6596.0, &["Velho"], false);
+        let mut account = app_account(&["Novo"]);
+        account.campaigns[0].asset_groups[0].descriptions = texts(&["Outra descricao"]);
+        restore_held_ads(&base, &mut account);
+        let g = &account.campaigns[0].asset_groups[0];
+        let before = &base.baseline.campaigns[0].asset_groups[0];
+        assert_eq!(g.headlines, before.headlines);
+        assert_eq!(g.descriptions, before.descriptions);
+        assert_eq!(count_of(&dropped_items(&base, &account), is_held), 0);
+    }
+
+    #[test]
+    fn restore_held_ads_leaves_a_swapped_app_group_alone() {
+        let mut base = app_base(&["Velho"]);
+        app_report(&mut base, 2.0, &["Velho"], false);
+        let mut account = app_account(&["Novo"]);
+        restore_held_ads(&base, &mut account);
+        assert_eq!(
+            account.campaigns[0].asset_groups[0].headlines,
+            texts(&["Novo"])
         );
     }
 }

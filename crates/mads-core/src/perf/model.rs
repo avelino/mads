@@ -657,6 +657,16 @@ impl AdGroupPerf {
         out
     }
 
+    /// Conversions of the group: the ad group report, else the ads report (an App group has no
+    /// keywords to sum), else the keywords.
+    pub(crate) fn conversions(&self) -> f64 {
+        match (&self.metrics, self.ads.is_empty()) {
+            (Some(m), _) => m.conversions,
+            (None, false) => self.ads.iter().map(|a| a.metrics.conversions).sum(),
+            (None, true) => self.totals().conversions,
+        }
+    }
+
     /// The ad group report's totals, or the sum of the keywords without it.
     pub fn totals(&self) -> Metrics {
         if let Some(m) = &self.metrics {

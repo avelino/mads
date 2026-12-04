@@ -103,7 +103,8 @@ pub(super) fn dropped(live: &Live, account: &Account, input: &Input, p: &mut Pac
             | Dropped::AdTest { .. }
             | Dropped::AdHeld { .. }
             | Dropped::LiveAd { .. }
-            | Dropped::AssetAd { .. } => {}
+            | Dropped::AssetAd { .. }
+            | Dropped::AppAdHeld { .. } => {}
         }
     }
     for name in outside_to_pause(live, account) {

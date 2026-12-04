@@ -2,8 +2,10 @@
 //! the `Image Campaigns` and `Image Assets` tabs and the pictures they name.
 
 use super::{ImageAssetRow, ImageCampaignRow, Package, PictureCopy, StructAction, store_of};
-use crate::google::editor::{Dropped, baseline_campaign, dropped_items, money};
-use crate::google::{Account, AspectRatio, AssetGroup, BidStrategy, Campaign, CampaignKind};
+use crate::google::editor::{Dropped, baseline_campaign, dropped_items, held_ads, money};
+use crate::google::{
+    Account, AspectRatio, AssetGroup, BidStrategy, Campaign, CampaignKind, normalize,
+};
 use crate::images::logo_rel_path;
 use crate::input::{AppStore, Input};
 use crate::perf::Live;
@@ -48,6 +50,8 @@ fn missing(input: &Input, c: &Campaign) -> Vec<&'static str> {
 pub(super) fn add(input: &Input, account: &Account, live: Option<&Live>, p: &mut Package) {
     let logo = logo_rel_path(input);
     let mut needs_logo = false;
+    // An App ad that converts stays as it is: its rewritten texts are not sent.
+    let held = live.map(|l| held_ads(l, account)).unwrap_or_default();
     for c in &account.campaigns {
         let Some(kind) = campaign_type(c.kind) else {
             continue;
@@ -65,6 +69,9 @@ pub(super) fn add(input: &Input, account: &Account, live: Option<&Live>, p: &mut
             });
         needs_logo |= brand.is_some();
         for g in &c.asset_groups {
+            if held.contains(&(normalize(&c.name), normalize(&g.name))) {
+                continue;
+            }
             assets(c, g, brand.as_ref(), &mut p.image_assets, &mut p.pictures);
         }
     }

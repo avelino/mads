@@ -143,6 +143,7 @@ Editor never deletes on import, so a missing row would leave the old entity serv
 | Responsive search ad replaced in a kept group that already serves three ads, no finding | Nothing: no new ad row and no `Paused` row. The report says the rewrite was left out. |
 | A live ad that trails the best ad of its group and is not the ad the run exported | A `Paused` row for that ad, named by the content the Ads report gave. If the plan also rewrote the ad, the new ad comes in when the group has room for it once that ad is paused. |
 | App or Demand Gen ad replaced in a kept ad group | The `Paused` row, with the old headlines and descriptions. Demand Gen also repeats `Final URL` and `Business name`. |
+| App ad replaced in a kept ad group that converts, when texts rated Low are the only reason | Nothing: no new `App ad for installs` row and no `Paused` row. The ad group row stays. The report lists the Low texts to swap by hand. |
 | Campaign outside the run | Campaign row with `Campaign Status` `Paused`, only with `--pause-outside-run`, only for the enabled ones the run flagged, never a removed one |
 
 Keyword baseline:

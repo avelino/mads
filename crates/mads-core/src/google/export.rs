@@ -1,6 +1,6 @@
 use super::{
     Account, AdGroup, BidStrategy, Campaign, Dropped, Keyword, MatchType, SEARCH_NETWORKS,
-    dropped_items, held_rsa, live_rsa, merge_rsa, merged_or_plain, normalize, paused_in_reports,
+    dropped_items, held_ads, live_rsa, merge_rsa, merged_or_plain, normalize, paused_in_reports,
     position_columns,
 };
 use crate::input::Input;
@@ -182,7 +182,7 @@ pub fn export_csvs(
     let mut keywords = Sheet::new(KEYWORD_HEADER)?;
     let mut negatives = Sheet::new(NEGATIVE_HEADER)?;
     let mut ads: Vec<Vec<String>> = Vec::new();
-    let held = live.map(|l| held_rsa(l, account)).unwrap_or_default();
+    let held = live.map(|l| held_ads(l, account)).unwrap_or_default();
 
     for c in account.campaigns.iter().filter(|c| !c.kind.has_images()) {
         let suffix = input.export.url_suffix.replace("{mads_campaign}", &c.slug);

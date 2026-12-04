@@ -458,3 +458,46 @@ fn live_image_campaigns_are_edited_added_or_paused() {
         .collect();
     assert_eq!(search, [("Antiga Search", StructAction::Pause)]);
 }
+
+#[test]
+fn a_held_app_ad_sends_no_texts_to_the_live_account() {
+    let mut i = with_logo();
+    i.apps = vec![App::installs(AppStore::GooglePlay, "com.vinellu.app")];
+    let mut old = image_campaign("App", "app", CampaignKind::AppInstalls);
+    old.asset_groups[0].headlines = vec!["Old text".into()];
+    let mut performance = Performance::default();
+    performance.campaigns.push(CampaignPerf {
+        name: "App".into(),
+        live_status: Some(LiveStatus::Enabled),
+        ad_groups: vec![crate::perf::AdGroupPerf {
+            name: "Wine lovers".into(),
+            metrics: Some(crate::perf::Metrics {
+                conversions: 200.0,
+                ..Default::default()
+            }),
+            assets: vec![crate::perf::AssetPerf {
+                text: "Old text".into(),
+                kind: "Headline".into(),
+                label: crate::perf::AssetLabel::Low,
+                label_text: String::new(),
+                impressions: 500,
+                clicks: 0,
+                cost: Cents(0),
+                conversions: 0.0,
+                ctr_pct: None,
+                pinned: None,
+                status: None,
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let live = Live {
+        baseline: account_with(vec![old]),
+        performance,
+    };
+    let new = image_campaign("App", "app", CampaignKind::AppInstalls);
+    let p = package(&i, &account_with(vec![new]), Some(&live)).expect("package");
+    assert!(p.image_assets.is_empty(), "{:?}", p.image_assets);
+    assert_eq!(p.image_campaigns.len(), 1);
+}

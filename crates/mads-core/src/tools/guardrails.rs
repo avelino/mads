@@ -239,6 +239,9 @@ pub(super) fn view(input: &Input, live: &Live) -> Option<Value> {
         "lock_final_urls": g.lock_final_urls,
         "lock_networks": g.lock_networks,
     });
+    if g.lock_final_urls && !g.final_url_allow.is_empty() {
+        out["final_url_allow"] = json!(g.final_url_allow);
+    }
     if let Some(cap) = g.max_account_daily {
         let outside = live.performance.outside_enabled_daily();
         out["max_account_daily"] = json!(cents_to_f64(cap));

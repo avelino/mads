@@ -3292,6 +3292,71 @@ async fn a_plan_that_changes_a_locked_final_url_is_refused_e43() {
     );
 }
 
+fn lock_urls_allowing(pages: &[&str]) -> crate::input::Guardrails {
+    crate::input::Guardrails {
+        final_url_allow: pages.iter().map(|p| p.to_string()).collect(),
+        ..lock_urls()
+    }
+}
+
+#[tokio::test]
+async fn a_locked_group_may_move_to_a_page_in_final_url_allow() {
+    let ws = acme_live(lock_urls_allowing(&["https://example.com/pricing"])).await;
+    let t = plan_tools(&ws).await;
+    // The trailing slash makes no difference, and the plan stores the entry as written.
+    let moved = with_url(acme_plan(30.0, 20.0), "https://example.com/pricing/");
+    let out = t.call("set_account_plan", moved).await;
+    assert!(!out.is_error, "{}", out.content);
+    assert_eq!(first_group_url(&ws).await, "https://example.com/pricing");
+}
+
+#[tokio::test]
+async fn a_page_outside_final_url_allow_is_still_e43_with_a_hint() {
+    let ws = acme_live(lock_urls_allowing(&["https://example.com/pricing"])).await;
+    let t = plan_tools(&ws).await;
+    t.call("set_account_plan", acme_plan(30.0, 20.0)).await;
+    let before = ws.lock().await.account.clone();
+    let moved = with_url(acme_plan(30.0, 20.0), "https://example.com/");
+    let out = t.call("set_account_plan", moved).await;
+    assert_eq!(error_codes(&out), ["E43"], "{}", out.content);
+    let text = out.content.to_string();
+    assert!(text.contains("runs on https://example.com/plans"), "{text}");
+    assert!(text.contains("final_url_allow"), "{text}");
+    assert!(text.contains("https://example.com/pricing"), "{text}");
+    assert_eq!(ws.lock().await.account, before);
+
+    let ws = acme_live(lock_urls()).await;
+    let moved = with_url(acme_plan(30.0, 20.0), "https://example.com/pricing");
+    let out = plan_tools(&ws).await.call("set_account_plan", moved).await;
+    assert_eq!(error_codes(&out), ["E43"], "{}", out.content);
+    assert!(
+        !out.content.to_string().contains("final_url_allow"),
+        "no hint when nothing is listed: {}",
+        out.content
+    );
+}
+
+#[tokio::test]
+async fn a_listed_page_still_has_to_pass_e07() {
+    let ws = acme_live(lock_urls_allowing(&["https://example.com/app"])).await;
+    let moved = with_url(acme_plan(30.0, 20.0), "https://example.com/app");
+    let out = plan_tools(&ws).await.call("set_account_plan", moved).await;
+    assert_eq!(error_codes(&out), ["E07"], "{}", out.content);
+}
+
+#[tokio::test]
+async fn final_url_allow_does_nothing_without_the_lock() {
+    let guardrails = crate::input::Guardrails {
+        lock_final_urls: false,
+        ..lock_urls_allowing(&["https://example.com/pricing"])
+    };
+    let ws = acme_live(guardrails).await;
+    let moved = with_url(acme_plan(30.0, 20.0), "https://example.com/");
+    let out = plan_tools(&ws).await.call("set_account_plan", moved).await;
+    assert!(!out.is_error, "{}", out.content);
+    assert_eq!(first_group_url(&ws).await, "https://example.com/");
+}
+
 fn acme_rsa_args() -> Value {
     json!({
         "name": "plans", "default_cpc": 1.5, "cpc_rationale": "what it ran with",
@@ -3403,6 +3468,36 @@ async fn a_locked_final_url_holds_for_a_demand_gen_asset_group_e43() {
     let guard = ws.lock().await;
     let group = &guard.account.campaigns[0].asset_groups[0];
     assert_eq!(group.final_url, "https://example.com/plans");
+}
+
+#[tokio::test]
+async fn a_demand_gen_asset_group_moves_to_an_allowed_page() {
+    let ws = acme_demand_gen_live().await;
+    ws.lock().await.input.guardrails = lock_urls_allowing(&["https://example.com/pricing"]);
+    let plan_t = MissionTools::new(ws.clone(), MissionKind::Plan, image_settings(), None)
+        .await
+        .unwrap();
+    let moved = with_url(demand_gen_plan(), "https://example.com/pricing");
+    let out = plan_t.call("set_account_plan", moved).await;
+    assert!(!out.is_error, "{}", out.content);
+    let kind = MissionKind::Campaign {
+        slug: "acme-search".into(),
+    };
+    let t = MissionTools::new(ws.clone(), kind, image_settings(), None)
+        .await
+        .unwrap();
+    t.call("get_ad_group_performance", json!({"ad_group": "plans"}))
+        .await;
+    let args = json!({"name": "plans", "business_name": "Acme",
+        "headlines": texts("New title", 5),
+        "long_headlines": [],
+        "descriptions": ["Every Acme plan in one page", "Compare plans and start today"],
+        "search_themes": []});
+    let out = t.call("upsert_asset_group", args).await;
+    assert!(!out.is_error, "{}", out.content);
+    let guard = ws.lock().await;
+    let group = &guard.account.campaigns[0].asset_groups[0];
+    assert_eq!(group.final_url, "https://example.com/pricing");
 }
 
 #[tokio::test]
@@ -3522,6 +3617,39 @@ async fn a_demand_gen_asset_group_is_locked_to_its_live_url_e43() {
     let out = t.call("set_account_plan", old).await;
     assert_eq!(error_codes(&out), ["E43"], "{}", out.content);
     assert_eq!(ws.lock().await.account, before);
+}
+
+#[tokio::test]
+async fn get_business_lists_the_pages_a_locked_group_may_move_to() {
+    let guardrails = lock_urls_allowing(&["https://example.com/pricing"]);
+    let ws = acme_live(guardrails.clone()).await;
+    let out = plan_tools(&ws).await.call("get_business", json!({})).await;
+    let g = &out.content["result"]["guardrails"];
+    assert_eq!(g["final_url_allow"], json!(["https://example.com/pricing"]));
+
+    let no_list = acme_live(lock_urls()).await;
+    let out = plan_tools(&no_list)
+        .await
+        .call("get_business", json!({}))
+        .await;
+    assert!(
+        out.content["result"]["guardrails"]
+            .get("final_url_allow")
+            .is_none()
+    );
+
+    // Without the lock the list has no effect, so the plan is not told about it.
+    let off = crate::input::Guardrails {
+        lock_final_urls: false,
+        ..guardrails
+    };
+    let ws = acme_live(off).await;
+    let out = plan_tools(&ws).await.call("get_business", json!({})).await;
+    assert!(
+        out.content["result"]["guardrails"]
+            .get("final_url_allow")
+            .is_none()
+    );
 }
 
 #[tokio::test]

@@ -271,6 +271,7 @@ mod tests {
             "locked_budget",
             "wins over `budget_cap`",
             "lock_final_urls",
+            "final_url_allow",
             "E43",
             "E44",
         ] {

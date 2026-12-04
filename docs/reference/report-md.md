@@ -100,6 +100,7 @@ Compares the new account with the account that ran. One block per campaign.
 | `**<name>**: no change.` | Nothing differs. |
 | `**<name>**` with bullets | Budget, ad group, keyword, asset group and negative changes. |
 | `<group>: headlines kept <n>, removed <texts>, new <texts>` | The ad texts that changed. The same for `descriptions`, and for the long headlines of an asset group. |
+| `<group>: final URL <old> to <new>` | A kept Search ad group or Demand Gen asset group moves to another page (a trailing `/` is no move). It is the base run URL on the left. A held Search rewrite and an App group get no such line. |
 | `<group>: headline pins <text> at <n>` | The pins changed. `pins removed` when the new ad has none. The same for `description pins`. |
 | `<group>: the new ad runs next to the old one for <n> days, both enabled. When the test should end, ...` | A Search group got a new ad and the old one ran no text rated Low. The file has no row for the old ad. The line tells you to pause the weaker ad by hand. |
 | `<group>: the new ad is left out of the files because the group already serves 3 ads and nothing has a finding, ...` | A Search ad was rewritten in a group that serves three ads, and no ad has a finding. The files carry no new ad and no `Paused` row for the group. |

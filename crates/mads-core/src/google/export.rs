@@ -28,6 +28,8 @@ pub enum ExportError {
     Xlsx(String),
     #[error("automation package over capacity: {0}")]
     Capacity(String),
+    #[error("automation package: the campaign row '{0}' has no key")]
+    CampaignKey(String),
 }
 
 impl From<csv::Error> for ExportError {

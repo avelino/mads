@@ -134,10 +134,22 @@ fn budgeted_campaign(live: &Live, name: &str, daily: Cents) -> CampaignRow {
     }
 }
 
+/// The key of a campaign outside the run. A name with no ASCII letter or digit has an empty slug
+/// and S1 would blank its row, so it keeps the name: a slug is never empty, so no other key
+/// equals it.
+fn outside_key(name: &str) -> String {
+    let slug = crate::input::slugify(name);
+    if slug.is_empty() {
+        name.trim().to_string()
+    } else {
+        slug
+    }
+}
+
 fn named_campaign(live: &Live, name: &str) -> CampaignRow {
     let key = baseline_campaign(live, name)
         .map(|c| c.slug.clone())
-        .unwrap_or_else(|| crate::input::slugify(name));
+        .unwrap_or_else(|| outside_key(name));
     CampaignRow {
         key,
         name: name.into(),

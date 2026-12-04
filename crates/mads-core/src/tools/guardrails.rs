@@ -7,7 +7,7 @@ use super::output::cents_to_f64;
 use crate::{
     google::{Campaign, Cents, Issue, normalize},
     input::{Guardrails, Input},
-    perf::{AdPerf, Live, LiveStatus, no_budget_message},
+    perf::{AdPerf, Live, LiveStatus, no_budget_message, no_campaigns_report_message},
 };
 
 /// E41, E42 and E44 of a plan on a live account.
@@ -25,6 +25,14 @@ fn account_cap(campaigns: &[Campaign], live: &Live, g: &Guardrails, issues: &mut
     let Some(cap) = g.max_account_daily else {
         return;
     };
+    if live.performance.campaigns_unread() {
+        issues.push(Issue::error(
+            "E41",
+            "campaigns",
+            no_campaigns_report_message(),
+        ));
+        return;
+    }
     let (outside, unknown) = outside_spend(campaigns, live);
     if !unknown.is_empty() {
         let msg = no_budget_message(&unknown.join(", "));
@@ -176,10 +184,14 @@ pub(super) fn locked_url<'a>(live: &'a Live, campaign: &str, group: &str) -> Opt
 
 /// The URL of the enabled ad of the group with the most impressions in the Ads report (the first
 /// one on a tie). An ad with no status counts as running, like a campaign outside the run. The
-/// report reads an asset group of Demand Gen as an ad group.
+/// report reads an asset group of Demand Gen as an ad group. A campaign the plan takes over from
+/// outside the run is read from the Ads rows kept for it.
 fn live_url<'a>(live: &'a Live, campaign: &str, group: &str) -> Option<&'a str> {
     let key = normalize(group);
-    let perf = live.performance.campaign(campaign)?;
+    let perf = live
+        .performance
+        .campaign(campaign)
+        .or_else(|| live.performance.outside_ads_of(campaign))?;
     let running = |ad: &&AdPerf| {
         !matches!(ad.status, Some(LiveStatus::Paused | LiveStatus::Removed))
             && !ad.final_url.trim().is_empty()

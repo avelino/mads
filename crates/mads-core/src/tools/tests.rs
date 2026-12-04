@@ -2741,6 +2741,60 @@ fn cap(cents: u64) -> crate::input::Guardrails {
 }
 
 #[tokio::test]
+async fn a_cap_with_no_campaigns_report_read_fails_e41() {
+    let ws = acme_live(cap(99_999)).await;
+    ws.lock()
+        .await
+        .live
+        .as_mut()
+        .unwrap()
+        .performance
+        .missing_reports = vec![crate::perf::ReportKind::Campaigns];
+    let before = ws.lock().await.account.clone();
+    let t = plan_tools(&ws).await;
+    let out = t.call("set_account_plan", acme_plan(30.0, 20.0)).await;
+    assert_eq!(error_codes(&out), ["E41"], "{}", out.content);
+    assert!(
+        out.content.to_string().contains("Campaigns report"),
+        "{}",
+        out.content
+    );
+    assert_eq!(
+        ws.lock().await.account,
+        before,
+        "a refused call changes nothing"
+    );
+
+    ws.lock()
+        .await
+        .live
+        .as_mut()
+        .unwrap()
+        .performance
+        .missing_reports = Vec::new();
+    let out = t.call("set_account_plan", acme_plan(30.0, 20.0)).await;
+    assert!(
+        !out.is_error,
+        "a campaigns report was read: {}",
+        out.content
+    );
+
+    let ws = acme_live(Default::default()).await;
+    ws.lock()
+        .await
+        .live
+        .as_mut()
+        .unwrap()
+        .performance
+        .missing_reports = vec![crate::perf::ReportKind::Campaigns];
+    let out = plan_tools(&ws)
+        .await
+        .call("set_account_plan", acme_plan(30.0, 20.0))
+        .await;
+    assert!(!out.is_error, "no cap, no check: {}", out.content);
+}
+
+#[tokio::test]
 async fn the_account_cap_counts_enabled_campaigns_outside_the_run_e41() {
     // 50 in the run and 25 outside: the paused 100 spends nothing.
     let ws = acme_live(cap(7500)).await;
@@ -3043,6 +3097,60 @@ async fn the_live_budget_is_what_a_locked_campaign_runs_with_e44() {
     assert!(!out.is_error, "{}", out.content);
     let out = t.call("set_account_plan", acme_plan(30.0, 20.0)).await;
     assert_eq!(error_codes(&out), ["E44"], "{}", out.content);
+}
+
+/// `normalize` is not idempotent for J + combining caron, so a lock on such a name must be
+/// compared against a name normalized exactly once.
+fn acme_plan_named(search: f64, brand: f64, brand_name: &str) -> Value {
+    let mut plan = acme_plan(search, brand);
+    plan["campaigns"][1]["name"] = json!(brand_name);
+    plan
+}
+
+#[tokio::test]
+async fn a_table_lock_on_a_name_with_a_combining_mark_holds_e44() {
+    let name = "Acme J\u{030c} - Brand";
+    let ws = acme_live(lock_at(&[(name, 2000)])).await;
+    let t = plan_tools(&ws).await;
+    let before = ws.lock().await.account.clone();
+    let out = t
+        .call("set_account_plan", acme_plan_named(32.0, 18.0, name))
+        .await;
+    assert_eq!(error_codes(&out), ["E44"], "{}", out.content);
+    assert_eq!(
+        ws.lock().await.account,
+        before,
+        "a refused call changes nothing"
+    );
+    let out = t
+        .call("set_account_plan", acme_plan_named(30.0, 20.0, name))
+        .await;
+    assert!(
+        !out.is_error,
+        "the locked value is accepted: {}",
+        out.content
+    );
+}
+
+#[tokio::test]
+async fn a_list_lock_on_a_name_with_a_combining_mark_holds_e44() {
+    let name = "Acme J\u{030c} - Brand";
+    let ws = acme_live(lock(&[name])).await;
+    {
+        let mut guard = ws.lock().await;
+        let campaign = &mut guard.live.as_mut().unwrap().performance.campaigns[1];
+        campaign.name = name.into();
+        campaign.budget = Some(20.0);
+    }
+    let t = plan_tools(&ws).await;
+    let out = t
+        .call("set_account_plan", acme_plan_named(32.0, 18.0, name))
+        .await;
+    assert_eq!(error_codes(&out), ["E44"], "{}", out.content);
+    let out = t
+        .call("set_account_plan", acme_plan_named(30.0, 20.0, name))
+        .await;
+    assert!(!out.is_error, "flat is accepted: {}", out.content);
 }
 
 #[tokio::test]
@@ -3822,4 +3930,75 @@ async fn get_business_gives_the_room_the_guardrails_leave_the_run() {
         "{}",
         out.content
     );
+}
+
+/// The Ads rows of `Acme - Legacy`, a campaign outside the run, and a budget that sums with it.
+async fn acme_legacy_running_on(ws: &SharedWorkspace, url: &str) {
+    use crate::perf::{AdGroupPerf, AdPerf, CampaignPerf, LiveStatus, Metrics};
+    let mut guard = ws.lock().await;
+    guard.input.budget.daily = crate::money::Cents(7500);
+    guard.live.as_mut().unwrap().performance.outside_ads = vec![CampaignPerf {
+        name: "Acme - Legacy".into(),
+        ad_groups: vec![AdGroupPerf {
+            name: "legacy".into(),
+            ads: vec![AdPerf {
+                status: Some(LiveStatus::Enabled),
+                final_url: url.into(),
+                metrics: Metrics {
+                    impressions: 10,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    }];
+}
+
+fn legacy_on(url: &str) -> Value {
+    let mut plan = acme_plan_with_legacy(25.0);
+    plan["campaigns"][2]["ad_groups"][0]["final_url"] = json!(url);
+    plan
+}
+
+#[tokio::test]
+async fn a_takeover_of_an_outside_campaign_keeps_the_url_it_runs_with_e43() {
+    let ws = acme_live(lock_urls()).await;
+    acme_legacy_running_on(&ws, "https://example.com/pricing").await;
+    let t = plan_tools(&ws).await;
+    let before = ws.lock().await.account.clone();
+    let out = t
+        .call("set_account_plan", legacy_on("https://example.com/plans"))
+        .await;
+    assert_eq!(error_codes(&out), ["E43"], "{}", out.content);
+    assert!(
+        out.content
+            .to_string()
+            .contains("https://example.com/pricing"),
+        "{}",
+        out.content
+    );
+    assert_eq!(
+        ws.lock().await.account,
+        before,
+        "a refused call changes nothing"
+    );
+
+    let out = t.call("set_account_plan", legacy_on("")).await;
+    assert!(!out.is_error, "{}", out.content);
+    let guard = ws.lock().await;
+    let legacy = &guard.account.campaigns[2].planned_ad_groups[0];
+    assert_eq!(legacy.final_url, "https://example.com/pricing");
+}
+
+#[tokio::test]
+async fn a_takeover_may_change_its_url_without_the_lock() {
+    let ws = acme_live(Default::default()).await;
+    acme_legacy_running_on(&ws, "https://example.com/pricing").await;
+    let out = plan_tools(&ws)
+        .await
+        .call("set_account_plan", legacy_on("https://example.com/plans"))
+        .await;
+    assert!(!out.is_error, "{}", out.content);
 }

@@ -763,3 +763,41 @@ fn an_outside_campaign_with_a_planned_budget_is_an_edit_row_with_only_the_budget
     );
     assert!(row.campaign_type.is_empty() && !row.automated, "{row:?}");
 }
+
+/// `slugify` of a name with no ASCII letter or digit is empty: the row keeps the name as its
+/// key, because the S1 sheet identifies a campaign by it.
+#[test]
+fn an_outside_campaign_with_a_non_ascii_name_keeps_a_key() {
+    let mut live = live();
+    live.performance.outside = vec![crate::perf::OutsideCampaign {
+        name: "品牌".into(),
+        live_status: Some(LiveStatus::Enabled),
+        budget: Some(145.71),
+        spends_blind: true,
+        ..Default::default()
+    }];
+    live.performance.outside_budget = vec![crate::perf::OutsideBudget {
+        name: "品牌".into(),
+        daily: Cents(1500),
+    }];
+    let p = package(&input(), &new_plan(), Some(&live)).expect("package");
+    let edit = p.campaigns.last().unwrap();
+    assert_eq!((edit.name.as_str(), edit.key.as_str()), ("品牌", "品牌"));
+    assert_eq!(edit.action, StructAction::Edit);
+    assert_eq!(edit.budget, "15.00");
+    assert!(
+        super::super::outputs::output_files(&p).is_ok(),
+        "survives S1"
+    );
+
+    live.performance.outside_budget.clear();
+    live.performance.pause_outside_run = vec!["品牌".into()];
+    let p = package(&input(), &new_plan(), Some(&live)).expect("package");
+    let pause = p.campaigns.last().unwrap();
+    assert_eq!((pause.name.as_str(), pause.key.as_str()), ("品牌", "品牌"));
+    assert_eq!(pause.action, StructAction::Pause);
+    assert!(
+        super::super::outputs::output_files(&p).is_ok(),
+        "survives S1"
+    );
+}

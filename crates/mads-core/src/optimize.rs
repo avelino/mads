@@ -7,14 +7,14 @@ use std::{
 };
 
 use crate::{
-    google::{Account, CampaignKind, Cents, normalize, restore_held_ads},
+    google::{Account, CampaignKind, Cents, ExportLayout, normalize, restore_held_ads},
     images::EDITOR_DIR,
     input::{App, ExportStatus, Guardrails, Input},
     perf::{
         AppEvents, Base, Live, LiveStatus, OutsideBudget, Performance, ReportInput,
         attach_app_events, digest, drift_since, read_table,
     },
-    run::{PLATFORM_DIR, RunDir},
+    run::{PLATFORM_DIR, RunDir, saved_layout},
     workspace::{MissionStatus, Workspace},
 };
 
@@ -44,6 +44,8 @@ pub enum OptimizeError {
     },
     #[error("{}", crate::perf::no_budget_message(names))]
     OutsideNoBudget { names: String },
+    #[error("{}", crate::perf::no_campaigns_report_message())]
+    NoCampaignsReport,
     #[error("--outside-budget {0}")]
     OutsideBudget(String),
     #[error("cannot read app events {0}: {1}")]
@@ -106,8 +108,11 @@ pub fn prepare(
     // The digest reads the store of each App campaign, so it starts from the account that names them.
     let mut account = old.account.clone();
     // A rewrite the base run held back reached no file: the group still serves its old ad.
+    // Drive-folders writes the planned Search ad whatever the hold said, so only App holds
+    // are put back for it. A run with no saved layout restores everything.
     if let Some(l) = &old.live {
-        restore_held_ads(l, &old.input.guardrails, &mut account);
+        let search_held = saved_layout(base) != Some(ExportLayout::DriveFolders);
+        restore_held_ads(l, &old.input.guardrails, &mut account, search_held);
     }
     name_app_stores(&mut account, &old.input);
     let mut performance = digest(&files, &account);
@@ -126,8 +131,12 @@ pub fn prepare(
             .map(|o| o.name.clone())
             .collect();
     }
-    performance.outside_budget =
-        plan_outside_budgets(&overrides.outside_budget, &performance, &account)?;
+    performance.outside_budget = plan_outside_budgets(
+        &overrides.outside_budget,
+        &performance,
+        &account,
+        &input.guardrails,
+    )?;
     // The plan sums to the budget and cannot change the campaigns outside the run, so no plan
     // could fix this one: stop before the missions spend tokens on it.
     check_account_cap(&input, &performance)?;
@@ -186,6 +195,7 @@ fn plan_outside_budgets(
     requested: &[OutsideBudget],
     performance: &Performance,
     account: &Account,
+    guardrails: &Guardrails,
 ) -> Result<Vec<OutsideBudget>, OptimizeError> {
     let mut planned: Vec<OutsideBudget> = Vec::new();
     for want in requested {
@@ -197,6 +207,11 @@ fn plan_outside_budgets(
         if account.campaigns.iter().any(|c| normalize(&c.name) == key) {
             return Err(refuse(
                 "the campaign is in the run, so the plan sets its budget",
+            ));
+        }
+        if guardrails.locks_budget(&want.name) {
+            return Err(refuse(
+                "the campaign is in guardrails.lock_budget, so its budget is locked and --outside-budget cannot change it",
             ));
         }
         if performance.is_paused_outside(&want.name) {
@@ -240,6 +255,9 @@ fn check_account_cap(input: &Input, performance: &Performance) -> Result<(), Opt
     let Some(cap) = input.guardrails.max_account_daily else {
         return Ok(());
     };
+    if performance.campaigns_unread() {
+        return Err(OptimizeError::NoCampaignsReport);
+    }
     let unknown = performance.outside_without_budget();
     if !unknown.is_empty() {
         return Err(OptimizeError::OutsideNoBudget {
@@ -564,6 +582,33 @@ mod tests {
         };
         let headlines = next_headlines(tmp.path(), &base, &off);
         assert_eq!(headlines, vec!["Velho".to_string()]);
+    }
+
+    fn save_layout(base: &Path, layout: Option<&str>) {
+        let json = layout.map_or("{}".to_string(), |l| format!(r#"{{"layout":"{l}"}}"#));
+        std::fs::write(base.join("run.json"), json).unwrap();
+    }
+
+    #[test]
+    fn a_held_rewrite_exported_with_drive_folders_is_the_ad_the_next_run_starts_from() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = base_run(tmp.path(), MissionStatus::Finished);
+        hold_a_rewrite(&base, 3, false);
+        save_layout(&base, Some("drive-folders"));
+        let headlines = next_headlines(tmp.path(), &base, &Overrides::default());
+        assert_eq!(headlines, vec!["Novo".to_string()], "that layout wrote it");
+    }
+
+    #[test]
+    fn a_held_rewrite_exported_in_the_bulk_layout_or_with_no_layout_is_taken_back() {
+        for layout in [Some("bulk"), None] {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = base_run(tmp.path(), MissionStatus::Finished);
+            hold_a_rewrite(&base, 3, false);
+            save_layout(&base, layout);
+            let headlines = next_headlines(tmp.path(), &base, &Overrides::default());
+            assert_eq!(headlines, vec!["Velho".to_string()], "{layout:?}");
+        }
     }
 
     #[test]
@@ -1100,6 +1145,67 @@ mod tests {
             assert!(text.contains(name) && text.contains(why), "{name}: {text}");
             assert!(!out.exists(), "{name}: no run directory");
         }
+    }
+
+    #[test]
+    fn an_outside_budget_is_refused_for_a_campaign_in_lock_budget() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = base_run(tmp.path(), MissionStatus::Finished);
+        let perf = reports(tmp.path(), &[("c.csv", OUTSIDE_REPORT)]);
+        let list = crate::input::Guardrails {
+            lock_budget: vec!["  antiga ".into()],
+            ..Default::default()
+        };
+        let table = crate::input::Guardrails {
+            lock_budget_at: [("ANTIGA".to_string(), Cents(5000))].into(),
+            ..Default::default()
+        };
+        for (i, guardrails) in [list, table].into_iter().enumerate() {
+            let mut at = with_outside(&[("Antiga", 1500)]);
+            at.guardrails = Some(guardrails);
+            let out = tmp.path().join(format!("new{i}"));
+            let err = prepare(&base, &perf, &out, &at).err().unwrap();
+            let text = err.to_string();
+            assert!(matches!(err, OptimizeError::OutsideBudget(_)), "{text}");
+            assert!(text.contains("Antiga"), "{text}");
+            assert!(text.contains("guardrails.lock_budget"), "{text}");
+            assert!(!out.exists(), "no run directory");
+        }
+    }
+
+    #[test]
+    fn a_lock_on_another_campaign_leaves_outside_budget_working() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = base_run(tmp.path(), MissionStatus::Finished);
+        let perf = reports(tmp.path(), &[("c.csv", OUTSIDE_REPORT)]);
+        let mut at = with_outside(&[("antiga", 1500)]);
+        at.guardrails = Some(crate::input::Guardrails {
+            lock_budget: vec!["Vinellu - Marca".into()],
+            ..Default::default()
+        });
+        let p = prepare(&base, &perf, &tmp.path().join("new"), &at).unwrap();
+        let ws = Workspace::load(&p.run_dir.join("workspace.json")).unwrap();
+        assert_eq!(ws.live.unwrap().performance.outside_budget.len(), 1);
+    }
+
+    /// A report that is not a campaigns one: it says nothing of what the outside campaigns spend.
+    const TERMS_ONLY: &str = "Relatório de termos de pesquisa\n3 de outubro de 2026 - 5 de outubro de 2026\nTermo de pesquisa,Tipo de corresp.,Adicionada/excluída,Campanha,Grupo de anúncios,Cliques,Impr.,Custo,Conversões\nvinho malbec,Correspondência de frase,Nenhum,Vinellu - Marca,Uvas,5,106,\"5,85\",\"0,00\"\n";
+
+    #[test]
+    fn a_cap_with_no_campaigns_report_stops_the_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = base_run(tmp.path(), MissionStatus::Finished);
+        let perf = reports(tmp.path(), &[("t.csv", TERMS_ONLY)]);
+        let out = tmp.path().join("new");
+        let capped_run = with_cap(Some(capped(100_000)), None, false);
+        let err = prepare(&base, &perf, &out, &capped_run).err().unwrap();
+        let text = err.to_string();
+        assert!(matches!(err, OptimizeError::NoCampaignsReport), "{text}");
+        assert!(text.contains("Campaigns report"), "{text}");
+        assert!(!out.exists(), "no run directory");
+
+        let uncapped = with_cap(None, None, false);
+        assert!(prepare(&base, &perf, &tmp.path().join("b"), &uncapped).is_ok());
     }
 
     #[test]

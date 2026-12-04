@@ -716,20 +716,25 @@ impl Guardrails {
 
     /// True when `name` is in `lock_budget`, in either form, compared through `normalize`.
     pub fn locks_budget(&self, name: &str) -> bool {
-        let name = crate::google::normalize(name);
+        let key = crate::google::normalize(name);
         self.lock_budget
             .iter()
-            .any(|n| crate::google::normalize(n) == name)
-            || self.locked_value(&name).is_some()
+            .any(|n| crate::google::normalize(n) == key)
+            || self.locked_at(&key).is_some()
     }
 
     /// The daily budget the table form of `lock_budget` sets for `name`, compared through
     /// `normalize`. None for the list form: that one holds the live budget.
     pub fn locked_value(&self, name: &str) -> Option<Cents> {
-        let name = crate::google::normalize(name);
+        self.locked_at(&crate::google::normalize(name))
+    }
+
+    /// `locked_value` for a key that is already normalized. `normalize` is not idempotent
+    /// (NFC after lowercase can compose a mark), so each side goes through it exactly once.
+    fn locked_at(&self, key: &str) -> Option<Cents> {
         self.lock_budget_at
             .iter()
-            .find(|(n, _)| crate::google::normalize(n) == name)
+            .find(|(n, _)| crate::google::normalize(n) == key)
             .map(|(_, v)| *v)
     }
 }
@@ -1532,6 +1537,23 @@ currency = "BRL"
             .unwrap()
             .guardrails;
         assert_eq!(whole.locked_value("Brand"), Some(Cents(2000)));
+    }
+
+    // J + combining caron has no precomposed capital, so a second `normalize` pass would
+    // compose it to U+01F0 and miss the key that was normalized once.
+    #[test]
+    fn a_lock_on_a_name_with_a_combining_mark_holds_in_both_forms() {
+        let name = "Brand J\u{030c} - Search";
+        let list = format!("{MINIMAL}\n[guardrails]\nlock_budget = [\"{name}\"]\n");
+        let g = parse_input_toml(&list).unwrap().guardrails;
+        assert!(g.locks_budget(name));
+        assert!(g.locks_budget("  BRAND J\u{030c} -  search "));
+        assert_eq!(g.locked_value(name), None);
+        let table = lock_table(&format!("\"{name}\" = 100"));
+        let g = parse_input_toml(&table).unwrap().guardrails;
+        assert!(g.locks_budget(name));
+        assert!(g.locks_budget("  BRAND J\u{030c} -  search "));
+        assert_eq!(g.locked_value(name), Some(Cents(10000)));
     }
 
     #[test]

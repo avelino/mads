@@ -270,7 +270,12 @@ impl Kind {
                 ),
             },
             Kind::S1 => Output {
-                skip: format!("{campaign_key}=\"\""),
+                // Only a mirror row with nothing in it is blank: a named row has a key, and
+                // `output_files` refuses one without.
+                skip: format!(
+                    "AND({campaign_key}=\"\",{}=\"\")",
+                    x.cell(Source::Campaigns, campaigns::CAMPAIGN)
+                ),
                 cols: x.campaign_cols(&campaign_action),
             },
             Kind::S2 => Output {
@@ -574,6 +579,9 @@ fn kinds(p: &Package) -> impl Iterator<Item = Kind> + '_ {
 
 /// Every output workbook as `(path under the package folder, bytes)`, in `OUTPUT_FILES` order.
 pub(crate) fn output_files(p: &Package) -> Result<Vec<(String, Vec<u8>)>, ExportError> {
+    if let Some(row) = p.campaigns.iter().find(|c| c.key.trim().is_empty()) {
+        return Err(ExportError::CampaignKey(row.name.clone()));
+    }
     kinds(p)
         .map(|k| {
             let sheets = [Source::Settings.mirror(p), k.source().mirror(p), k.sheet(p)];
@@ -819,13 +827,25 @@ mod tests {
         let path = "Structure/S1. New Campaigns.xlsx";
         assert_eq!(
             formula(path, "New Campaigns", 5, 0),
-            "IF(Campaigns!$A5=\"\",\"\",IF(Campaigns!$N5=\"Pause\",\"Edit\",Campaigns!$N5))"
+            "IF(AND(Campaigns!$A5=\"\",Campaigns!$C5=\"\"),\"\",\
+             IF(Campaigns!$N5=\"Pause\",\"Edit\",Campaigns!$N5))"
         );
         assert_eq!(
             formula(path, "New Campaigns", 5, 1),
-            "IF(Campaigns!$A5=\"\",\"\",\
+            "IF(AND(Campaigns!$A5=\"\",Campaigns!$C5=\"\"),\"\",\
              IF(Campaigns!$N5=\"Add\",\"Paused\",IF(Campaigns!$N5=\"Pause\",\"Paused\",\"\")))"
         );
+    }
+
+    #[test]
+    fn a_campaign_row_with_no_key_stops_the_export_instead_of_vanishing_in_s1() {
+        let mut p = sample_package();
+        p.campaigns[0].key = String::new();
+        let name = p.campaigns[0].name.clone();
+        match output_files(&p) {
+            Err(ExportError::CampaignKey(n)) => assert_eq!(n, name),
+            other => panic!("expected CampaignKey, got {:?}", other.map(|f| f.len())),
+        }
     }
 
     #[test]

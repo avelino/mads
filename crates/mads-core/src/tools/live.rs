@@ -156,7 +156,7 @@ fn ad_rules(p: &Performance) -> Vec<String> {
         return Vec::new();
     }
     vec![format!(
-        "ads: an ad group lists how many of its texts Google rates best, good, low, learning or pending, and the ad strength of its ads. Ad strength is Google's grade of the ad, not a result: it is not a reason to rewrite. Rewrite an ad that `TrailingAd` names: an enabled ad with at least {AD_JUDGE_CLICKS} clicks whose conversion rate (with {AD_JUDGE_CONVERSIONS} conversions across it and the best ad of its group) or else click-through rate is {AD_GAP_PCT} percent or more below the best ad of its group. Replace the worst and no more. A text rated Low that ran (at least {ASSET_JUDGE_IMPRESSIONS} impressions, or any cost) is refused again if you repeat it (E40). A text rated Best or Good, or that converted, comes back if you drop it (W16): keep it, in the same position when it was pinned. Learning and pending texts have no verdict yet: leave them. An image campaign or App campaign asset group is read the same way, per asset. A thin campaign has counts and no findings: its ads are not judged. A Search rewrite runs as a test: the import adds the new ad enabled next to the old one and both serve for {AD_TEST_DAYS} days, unless `rewrite_only_on_findings` is in these rules: then there is no test. The import pauses an ad only for a finding: the old Search ad when it ran texts rated Low or a `TrailingAd` names it, and any other serving ad a `TrailingAd` names. A group that already serves three ads and has no finding to pause one keeps them and gets no new ad: rewrite it only for a finding. A `TrailingAd` on an ad this run did not export is paused by the import, so do not rewrite the group only for it. An App ad group that converts ({AD_JUDGE_CONVERSIONS} conversions or more) and has texts rated Low as its only reason to rewrite is kept, not rewritten: `get_ad_group_performance` shows `keep_ad` for it, and sending `live.headlines`, `live.long_headlines` and `live.descriptions` to `upsert_asset_group` word for word and in the same order passes E40 because nothing changes. The import keeps the ad and the report lists the Low texts to swap by hand. Change any text and E40 still refuses the Low ones. Any other rewrite of an App or Demand Gen ad pauses the old ad."
+        "ads: an ad group lists how many of its texts Google rates best, good, low, learning or pending, and the ad strength of its ads. Ad strength is Google's grade of the ad, not a result: it is not a reason to rewrite. Rewrite an ad that `TrailingAd` names: an enabled ad with at least {AD_JUDGE_CLICKS} clicks whose conversion rate (with {AD_JUDGE_CONVERSIONS} conversions across it and the best ad of its group) or else click-through rate is {AD_GAP_PCT} percent or more below the best ad of its group. Replace the worst and no more. A text rated Low that ran (at least {ASSET_JUDGE_IMPRESSIONS} impressions, or any cost) is refused again if you repeat it (E40). A text rated Best or Good, or that converted, comes back if you drop it (W16): keep it, in the same position when it was pinned. Learning and pending texts have no verdict yet: leave them. An image campaign or App campaign asset group is read the same way, per asset. A thin campaign has counts and no findings: its ads are not judged. A Search rewrite runs as a test: the import adds the new ad enabled next to the old one and both serve for {AD_TEST_DAYS} days. The import pauses an ad only for a finding: the old Search ad when it ran texts rated Low or a `TrailingAd` names it, and any other serving ad a `TrailingAd` names. A group that already serves three ads and has no finding to pause one keeps them and gets no new ad: rewrite it only for a finding. A `TrailingAd` on an ad this run did not export is paused by the import, so do not rewrite the group only for it. An App ad group that converts ({AD_JUDGE_CONVERSIONS} conversions or more) and has texts rated Low as its only reason to rewrite is kept, not rewritten: `get_ad_group_performance` shows `keep_ad` for it, and sending `live.headlines`, `live.long_headlines` and `live.descriptions` to `upsert_asset_group` word for word and in the same order passes E40 because nothing changes. The import keeps the ad and the report lists the Low texts to swap by hand. Change any text and E40 still refuses the Low ones. Any other rewrite of an App or Demand Gen ad pauses the old ad."
     )]
 }
 
@@ -1039,20 +1039,46 @@ mod tests {
 
     #[test]
     fn the_findings_only_rule_is_told_only_when_the_key_is_on() {
-        let live = big();
+        let mut live = big();
+        // A report with an ad and an asset, so the rules about ads are told too.
+        live.performance.campaigns[0].ad_groups[0].ads = vec![crate::perf::AdPerf {
+            id: "1".into(),
+            status: Some(crate::perf::LiveStatus::Enabled),
+            headlines: vec![crate::perf::AdText {
+                text: "Vinho tinto".into(),
+                pin: None,
+            }],
+            ..Default::default()
+        }];
+        live.performance.campaigns[0].ad_groups[0].assets = vec![crate::perf::AssetPerf {
+            text: "Vinho tinto".into(),
+            kind: "headline".into(),
+            label: crate::perf::AssetLabel::Good,
+            label_text: String::new(),
+            impressions: 10,
+            clicks: 1,
+            cost: Cents(100),
+            conversions: 0.0,
+            ctr_pct: None,
+            pinned: None,
+            status: None,
+        }];
         let on = Guardrails {
             rewrite_only_on_findings: true,
             ..Default::default()
         };
         let rules = |perf: &Value| perf["live_rules"].as_str().unwrap().to_string();
         let (_, off) = business_view(&live, &targets(None, None), &Default::default());
-        assert!(!rules(&off).contains("rewrite_only_on_findings"));
-        let (_, off) = brief_view(&live, "Catalogo", &Default::default());
-        assert!(!rules(&off).contains("rewrite_only_on_findings"));
+        let (_, brief_off) = brief_view(&live, "Catalogo", &Default::default());
+        for perf in [off, brief_off] {
+            assert!(rules(&perf).contains("ads: an ad group lists"), "{perf}");
+            assert!(!perf.to_string().contains("rewrite_only_on_findings"));
+        }
         let (_, plan) = business_view(&live, &targets(None, None), &on);
         let (_, brief) = brief_view(&live, "Catalogo", &on);
         for rules in [rules(&plan), rules(&brief)] {
             for needle in [
+                "ads: an ad group lists",
                 "rewrite_only_on_findings",
                 "no new Search ad without a reason",
                 "left out of the files",

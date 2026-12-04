@@ -1712,7 +1712,7 @@ fn optimize_skips_a_search_rewrite_in_a_group_already_serving_three_ads() {
     assert!(!bulk.contains("Paused"), "{bulk}");
     let report = fs::read_to_string(new.join("report.md")).unwrap();
     assert!(
-        report.contains("alamos: the new ad is left out of the files because the group already serves 3 ads and nothing has a finding"),
+        report.contains("alamos: the new ad is left out of the files because the group already serves 3 ads and the ad this run exported has no finding"),
         "{report}"
     );
     assert!(!report.contains("old ad is paused"), "{report}");
@@ -1736,7 +1736,7 @@ fn optimize_holds_a_search_rewrite_with_no_finding_under_rewrite_only_on_finding
     assert!(!bulk.contains("Paused"), "{bulk}");
     let report = fs::read_to_string(new.join("report.md")).unwrap();
     assert!(
-        report.contains("alamos: the new ad is left out of the files because guardrails.rewrite_only_on_findings is on and nothing has a finding"),
+        report.contains("alamos: the new ad is left out of the files because guardrails.rewrite_only_on_findings is on and the ad this run exported has no finding"),
         "{report}"
     );
     assert!(!report.contains("runs next to the old one"), "{report}");

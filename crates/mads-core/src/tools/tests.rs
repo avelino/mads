@@ -3806,4 +3806,20 @@ async fn get_business_gives_the_room_the_guardrails_leave_the_run() {
         .call("get_business", json!({}))
         .await;
     assert!(out.content["result"].get("guardrails").is_none());
+
+    let locked = acme_live(crate::input::Guardrails {
+        lock_final_urls: true,
+        ..Default::default()
+    })
+    .await;
+    let out = plan_tools(&locked)
+        .await
+        .call("get_business", json!({}))
+        .await;
+    assert_eq!(out.content["result"]["guardrails"]["lock_final_urls"], true);
+    assert!(
+        !out.content.to_string().contains("rewrite_only_on_findings"),
+        "{}",
+        out.content
+    );
 }

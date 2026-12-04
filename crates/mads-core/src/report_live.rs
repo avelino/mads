@@ -463,7 +463,8 @@ fn group(o: &AdGroup, g: &AdGroup, comma: bool, gone: &[String], old_ad: OldAd) 
 }
 
 /// Why the new ad is left out of the files: the group has no room for it, or the advertiser
-/// wants a rewrite only for a finding.
+/// wants a rewrite only for a finding. It speaks of the rewrite and the exported ad only: another
+/// serving ad that a `TrailingAd` names still gets its own pause line.
 fn held_line(group: &str, full: bool) -> String {
     let why = if full {
         format!("the group already serves {MAX_ENABLED_RSA} ads")
@@ -471,7 +472,7 @@ fn held_line(group: &str, full: bool) -> String {
         "guardrails.rewrite_only_on_findings is on".to_string()
     };
     format!(
-        "{group}: the new ad is left out of the files because {why} and nothing has a finding, so no ad is added or paused for it"
+        "{group}: the new ad is left out of the files because {why} and the ad this run exported has no finding: the import does not add the new ad or pause the exported one"
     )
 }
 
@@ -935,7 +936,7 @@ mod tests {
         let mut md = String::new();
         changes(&mut md, &live, &acc, false, &Guardrails::default());
         let held = format!(
-            "tintos: the new ad is left out of the files because the group already serves {MAX_ENABLED_RSA} ads and nothing has a finding, so no ad is added or paused for it"
+            "tintos: the new ad is left out of the files because the group already serves {MAX_ENABLED_RSA} ads and the ad this run exported has no finding: the import does not add the new ad or pause the exported one"
         );
         assert_eq!(md.matches(&held).count(), 1, "{md}");
         for gone in [
@@ -971,7 +972,7 @@ mod tests {
         };
         let mut md = String::new();
         changes(&mut md, &live, &acc, false, &guard);
-        let held = "tintos: the new ad is left out of the files because guardrails.rewrite_only_on_findings is on and nothing has a finding, so no ad is added or paused for it";
+        let held = "tintos: the new ad is left out of the files because guardrails.rewrite_only_on_findings is on and the ad this run exported has no finding: the import does not add the new ad or pause the exported one";
         assert_eq!(md.matches(held).count(), 1, "{md}");
         for gone in [
             "old ad is paused",
@@ -980,6 +981,37 @@ mod tests {
             "already serves",
             "headlines kept",
             "pins",
+        ] {
+            assert!(!md.contains(gone), "{gone} in\n{md}");
+        }
+    }
+
+    #[test]
+    fn a_held_rewrite_does_not_hide_the_pause_of_a_trailing_live_ad() {
+        use crate::perf::LiveStatus::Enabled;
+        let (mut live, acc) = replaced_ad_fixture();
+        let mut best = serving_ad("1", &["Keep", "Old low"], Enabled);
+        (best.metrics.impressions, best.metrics.clicks) = (1_000, 100);
+        let mut worse = serving_ad("2", &["Outro anuncio"], Enabled);
+        (worse.metrics.impressions, worse.metrics.clicks) = (2_500, 100);
+        with_report_ads(&mut live, vec![best, worse]);
+        let guard = Guardrails {
+            rewrite_only_on_findings: true,
+            ..Guardrails::default()
+        };
+        let mut md = String::new();
+        changes(&mut md, &live, &acc, false, &guard);
+        let held = "tintos: the new ad is left out of the files because guardrails.rewrite_only_on_findings is on and the ad this run exported has no finding";
+        assert_eq!(md.matches(held).count(), 1, "{md}");
+        assert!(
+            md.contains("tintos: the live ad `Outro anuncio` is paused by the import"),
+            "{md}"
+        );
+        for gone in [
+            "nothing has a finding",
+            "no ad is added or paused",
+            "nothing is paused",
+            "runs next to",
         ] {
             assert!(!md.contains(gone), "{gone} in\n{md}");
         }

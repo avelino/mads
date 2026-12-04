@@ -230,6 +230,12 @@ pub struct Rsa {
     /// Descriptions held at a position (1 or 2).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub description_pins: Vec<Pin>,
+    /// The brand kit texts this ad was exported with. Set only for a held ad that
+    /// `restore_held_ads` put back: the merge then completes the ad from this kit and not from
+    /// the account kit, so the file and the next baseline keep the ad that serves. None means
+    /// the account kit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kit: Option<BrandKit>,
 }
 
 /// A text of an ad that Google must show at `position`. Matched to the ad text by `normalize`.

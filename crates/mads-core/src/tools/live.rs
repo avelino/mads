@@ -759,6 +759,16 @@ fn ads_summary(g: &AdGroupPerf, thin: bool) -> Option<Value> {
     Some(v)
 }
 
+/// The ad as the agent may write it back: the kit a held ad carries is no argument of
+/// `upsert_ad_group`, so it stays out of the view.
+fn shown_rsa(rsa: &crate::google::Rsa) -> Value {
+    let mut v = serde_json::to_value(rsa).unwrap_or(Value::Null);
+    if let Some(o) = v.as_object_mut() {
+        o.remove("kit");
+    }
+    v
+}
+
 /// One ad group or asset group as it ran and its numbers. None when neither the run nor the
 /// reports know it.
 pub fn ad_group_view(live: &Live, campaign: &str, name: &str) -> Option<Value> {
@@ -773,7 +783,8 @@ pub fn ad_group_view(live: &Live, campaign: &str, name: &str) -> Option<Value> {
     let ran = match (search, asset) {
         (Some(g), _) => json!({
             "name": g.name, "default_cpc": cents_to_f64(g.default_cpc), "final_url": g.final_url,
-            "keywords": notation(&g.keywords), "negatives": notation(&g.negatives), "rsa": g.rsa,
+            "keywords": notation(&g.keywords), "negatives": notation(&g.negatives),
+            "rsa": shown_rsa(&g.rsa),
         }),
         (None, Some(g)) => json!(g),
         (None, None) if perf.is_none() => return None,
@@ -911,7 +922,10 @@ fn round(x: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::{
-        google::{Account, AdGroup, BidStrategy, Campaign, Cents, Intent, Keyword, MatchType, Rsa},
+        google::{
+            Account, AdGroup, BidStrategy, BrandKit, Campaign, Cents, Intent, Keyword, MatchType,
+            Rsa,
+        },
         input::AppStore,
         perf::{
             AdGroupPerf, AppPerf, CampaignPerf, KeywordPerf, Metrics, Network, NetworkPerf,
@@ -1125,6 +1139,21 @@ mod tests {
             (r["default_cpc"].as_f64(), r["keywords"].as_u64()),
             (Some(1.2), Some(30))
         );
+    }
+
+    #[test]
+    fn the_ad_the_agent_sees_does_not_show_the_kit_a_held_ad_carries() {
+        let mut live = big();
+        let held = BrandKit {
+            headlines: vec!["Kit velho".into()],
+            descriptions: Vec::new(),
+            differentiators: Vec::new(),
+        };
+        live.baseline.campaigns[0].ad_groups[0].rsa.kit = Some(held);
+        let name = live.baseline.campaigns[0].ad_groups[0].name.clone();
+        let v = ad_group_view(&live, "Catalogo", &name).unwrap();
+        assert!(v["live"]["rsa"].get("headlines").is_some(), "{v}");
+        assert!(v["live"]["rsa"].get("kit").is_none(), "{v}");
     }
 
     #[test]

@@ -267,8 +267,11 @@ pub(crate) fn held_ads(live: &Live, g: &Guardrails, new: &Account) -> Vec<(Strin
 /// Puts the ad the baseline exported back into every held group. `workspace.json` keeps the
 /// rewrite that no file carried, and a later plan that leaves the group alone would export it as
 /// a fourth enabled ad (Search) or swap the ad that converts (App). Pictures stay as planned.
+/// A Search ad is put back with the brand kit it was exported with: the account kit may be a new
+/// one, and merging it again would give the held group texts that no file carried.
 pub(crate) fn restore_held_ads(live: &Live, guard: &Guardrails, account: &mut Account) {
     let held = held_ads(live, guard, account);
+    let exported_kit = exported_kit(live.baseline.brand_kit.as_ref());
     for c in &mut account.campaigns {
         let Some(base) = baseline_campaign(live, &c.name) else {
             continue;
@@ -278,6 +281,7 @@ pub(crate) fn restore_held_ads(live: &Live, guard: &Guardrails, account: &mut Ac
         for g in c.ad_groups.iter_mut().filter(|g| is_held(&g.name)) {
             if let Some(b) = base.ad_groups.iter().find(|b| same_name(&b.name, &g.name)) {
                 g.rsa = b.rsa.clone();
+                g.rsa.kit.get_or_insert_with(|| exported_kit.clone());
                 g.final_url = b.final_url.clone();
             }
         }
@@ -291,6 +295,16 @@ pub(crate) fn restore_held_ads(live: &Live, guard: &Guardrails, account: &mut Ac
                 g.descriptions = b.descriptions.clone();
             }
         }
+    }
+}
+
+/// The kit an ad of the baseline was completed with: its headlines and descriptions, or none.
+/// This is what `merged_or_plain` merges, so an ad that carries it merges as the baseline did.
+fn exported_kit(kit: Option<&BrandKit>) -> BrandKit {
+    BrandKit {
+        headlines: kit.map(|k| k.headlines.clone()).unwrap_or_default(),
+        descriptions: kit.map(|k| k.descriptions.clone()).unwrap_or_default(),
+        differentiators: Vec::new(),
     }
 }
 
@@ -3388,5 +3402,174 @@ mod tests {
             account.campaigns[0].asset_groups[0].headlines,
             texts(&["Novo"])
         );
+    }
+
+    fn kit_of(prefix: &str, headlines: usize, descriptions: usize) -> BrandKit {
+        let list = |n: usize, what: &str| -> Vec<String> {
+            (0..n).map(|i| format!("{prefix} {what} {i}")).collect()
+        };
+        BrandKit {
+            differentiators: vec![],
+            headlines: list(headlines, "h"),
+            descriptions: list(descriptions, "d"),
+        }
+    }
+
+    /// A group serving three enabled ads takes no new ad: any rewrite of it is held for room.
+    fn three_serving_ads(base: &mut Live) {
+        let ads = vec![
+            report_ad(base, "1", None, LiveStatus::Enabled, (1_000, 10)),
+            report_ad(base, "2", Some(&["Dois"]), LiveStatus::Enabled, (1_000, 10)),
+            report_ad(base, "3", Some(&["Tres"]), LiveStatus::Enabled, (1_000, 10)),
+        ];
+        put_ads(base, ads);
+    }
+
+    /// What the next run reads as live: the account the run exported.
+    fn next_baseline(account: &Account, base: &Live) -> Live {
+        Live {
+            baseline: account.clone(),
+            performance: base.performance.clone(),
+        }
+    }
+
+    fn rsa_row<'a>(
+        rows: &'a [BTreeMap<String, String>],
+        group: &str,
+    ) -> &'a BTreeMap<String, String> {
+        row(rows, |r| cell(r, "Ad Group") == group).expect("an RSA row")
+    }
+
+    /// The Headline N, Description N and pin cells of an exported RSA row.
+    fn ad_cells(r: &BTreeMap<String, String>) -> Vec<String> {
+        let headlines = (1..=15).flat_map(|i| {
+            [
+                cell(r, &format!("Headline {i}")),
+                cell(r, &format!("Headline {i} position")),
+            ]
+        });
+        let descriptions = (1..=4).flat_map(|i| {
+            [
+                cell(r, &format!("Description {i}")),
+                cell(r, &format!("Description {i} position")),
+            ]
+        });
+        headlines.chain(descriptions).collect()
+    }
+
+    /// "tintos" is held for room (key off) and "brancos" has no Ads report, so it runs as a test.
+    fn held_and_free(old_kit: BrandKit) -> (Live, Account) {
+        let mut c = search(
+            "Catalogo",
+            &[("tintos", &["malbec"]), ("brancos", &["chardonnay"])],
+        );
+        let ad = |h: &[&str], pins: &[(&str, u8)]| Rsa {
+            headlines: texts(h),
+            descriptions: texts(&["Desc um"]),
+            headline_pins: pins
+                .iter()
+                .map(|(t, p)| Pin {
+                    text: (*t).into(),
+                    position: *p,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        c.ad_groups[0].rsa = ad(&["Velho tintos", "Fixo"], &[("Fixo", 1)]);
+        c.ad_groups[1].rsa = ad(&["Velho brancos"], &[]);
+        let mut base = live(vec![c.clone()], &[("Catalogo", LiveStatus::Enabled)]);
+        base.baseline.brand_kit = Some(old_kit);
+        three_serving_ads(&mut base);
+        c.ad_groups[0].rsa = ad(&["Novo tintos"], &[]);
+        c.ad_groups[1].rsa = ad(&["Novo brancos"], &[]);
+        let account = Account {
+            brand_kit: Some(kit_of("Kit novo", 14, 3)),
+            campaigns: vec![c],
+        };
+        (base, account)
+    }
+
+    #[test]
+    fn restore_held_ads_keeps_the_brand_kit_the_held_ad_ran_with() {
+        let old_kit = kit_of("Kit velho", 14, 3);
+        let new_kit = kit_of("Kit novo", 14, 3);
+        let (base, mut account) = held_and_free(old_kit.clone());
+        let guard = Guardrails::default();
+        let held = held_ads(&base, &guard, &account);
+        assert_eq!(held, vec![(normalize("Catalogo"), normalize("tintos"))]);
+        restore_held_ads(&base, &guard, &mut account);
+
+        let ran = merged_or_plain(&base.baseline.campaigns[0].ad_groups[0].rsa, Some(&old_kit));
+        assert_eq!(ran.headlines.len(), 15);
+        let tintos = &account.campaigns[0].ad_groups[0];
+        let merged = merge_rsa(&tintos.rsa, &new_kit);
+        assert_eq!(merged, ran, "the held ad is the one the baseline exported");
+        assert_eq!(
+            merged.headline_pins[1],
+            Some(1),
+            "the pin stays on its text"
+        );
+        assert!(
+            merged
+                .headlines
+                .iter()
+                .chain(&merged.descriptions)
+                .all(|t| !t.starts_with("Kit novo")),
+            "{merged:?}"
+        );
+        let brancos = merge_rsa(&account.campaigns[0].ad_groups[1].rsa, &new_kit);
+        assert_eq!(brancos.headlines[0], "Novo brancos");
+        assert_eq!(brancos.headlines[1], "Kit novo h 0");
+
+        let next = next_baseline(&account, &base);
+        let items = dropped_items(&next, &guard, &account);
+        assert!(
+            items.is_empty(),
+            "an unchanged next run changes nothing: {items:?}"
+        );
+        let input = crate::testutil::input();
+        let mut again = account.clone();
+        again.brand_kit = Some(kit_of("Kit terceiro", 14, 3));
+        for plan in [&account, &again] {
+            let rows = ad_rows_with(&input, plan, &next);
+            let want = ad_cells(rsa_row(
+                &ad_rows_with(&input, &base.baseline, &base),
+                "tintos",
+            ));
+            assert_eq!(ad_cells(rsa_row(&rows, "tintos")), want);
+            assert!(cell(rsa_row(&rows, "tintos"), "Headline 2").starts_with("Fixo"));
+            assert_eq!(cell(rsa_row(&rows, "tintos"), "Headline 2 position"), "1");
+        }
+    }
+
+    #[test]
+    fn restore_held_ads_adds_no_new_kit_text_to_a_short_held_ad() {
+        let old_kit = kit();
+        let mut c = with_ad(&["Velho", "Fixo"], &[("Fixo", 2)]);
+        let mut base = live_of(c.clone());
+        base.baseline.brand_kit = Some(old_kit.clone());
+        three_serving_ads(&mut base);
+        c.ad_groups[0].rsa.headlines = texts(&["Novo"]);
+        c.ad_groups[0].rsa.headline_pins.clear();
+        let new_kit = kit_of("Kit novo", 5, 3);
+        let mut account = Account {
+            brand_kit: Some(new_kit.clone()),
+            campaigns: vec![c],
+        };
+        let guard = Guardrails::default();
+        restore_held_ads(&base, &guard, &mut account);
+
+        let ran = merged_or_plain(&base.baseline.campaigns[0].ad_groups[0].rsa, Some(&old_kit));
+        assert_eq!((ran.headlines.len(), ran.descriptions.len()), (3, 2));
+        let g = &account.campaigns[0].ad_groups[0];
+        assert_eq!(merge_rsa(&g.rsa, &new_kit), ran);
+
+        let next = next_baseline(&account, &base);
+        assert!(dropped_items(&next, &guard, &account).is_empty());
+        let rows = ad_rows(&account, &next);
+        let cells = ad_cells(rsa_row(&rows, "tintos"));
+        let filled = cells.iter().filter(|c| !c.is_empty()).count();
+        // Three headlines, two descriptions and the pin of "Fixo".
+        assert_eq!(filled, 3 + 2 + 1, "{cells:?}");
     }
 }

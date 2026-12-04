@@ -30,8 +30,10 @@ impl MergedRsa {
 }
 
 /// Ad group specific texts first, brand kit completing up to 15 headlines and 4 descriptions.
-/// A brand kit text equal to a specific one is dropped.
+/// A brand kit text equal to a specific one is dropped. An ad that carries its own kit
+/// (`Rsa::kit`, a held ad put back) is completed from that kit and not from `kit`.
 pub fn merge_rsa(rsa: &Rsa, kit: &BrandKit) -> MergedRsa {
+    let kit = rsa.kit.as_ref().unwrap_or(kit);
     let headlines = merge(&rsa.headlines, &kit.headlines, MAX_HEADLINES);
     let descriptions = merge(&rsa.descriptions, &kit.descriptions, MAX_DESCRIPTIONS);
     MergedRsa {
@@ -187,5 +189,14 @@ mod tests {
         assert!(r.headline_pins.is_empty() && r.description_pins.is_empty());
         let back = serde_json::to_string(&r).unwrap();
         assert!(!back.contains("pins"), "no pins, no keys: {back}");
+    }
+
+    #[test]
+    fn a_kit_frozen_on_the_ad_wins_over_the_kit_passed_in() {
+        let frozen = kit(&["old1"], &["oldd"]);
+        let ran = merge_rsa(&rsa(&["s1"], &["sd"]), &frozen);
+        let mut held = rsa(&["s1"], &["sd"]);
+        held.kit = Some(frozen);
+        assert_eq!(merge_rsa(&held, &kit(&["new1", "new2"], &["newd"])), ran);
     }
 }

@@ -401,6 +401,8 @@ fn build_ad_group(
             path2: path(a.rsa.path2),
             headline_pins: pins(a.rsa.headline_pins),
             description_pins: pins(a.rsa.description_pins),
+            // A group the agent writes always merges with the current account kit.
+            kit: None,
         },
     }
 }

@@ -111,6 +111,7 @@ max_account_daily = 120.00
 no_budget_increase = ["App installs"]
 lock_budget = ["Brand"]
 lock_final_urls = true
+final_url_allow = ["https://example.com/app"]
 lock_networks = true
 ```
 
@@ -122,6 +123,7 @@ mads optimize out/<run-id> --reports perf/2026-11-03 --guardrails guardrails.tom
 - `no_budget_increase` names the campaigns that never get a higher daily budget than they run with (`E42`).
 - `lock_budget` names the campaigns that keep exactly the daily budget they run with, up or down (`E44`). The lock wins over `no_budget_increase` and over the `E27` limit for the same campaign, when its budget is known.
 - `lock_final_urls` means the optimizer never rewrites a final URL. New and replacement ads keep the URL its live ads use, and a plan that names another page is refused (`E43`).
+- `final_url_allow` lists the pages a locked group may move to. A group that runs may leave its page for one of them, and no other. Without `lock_final_urls` the list does nothing. The page still has to be one the site allows (`E07`). A Demand Gen asset group that moves gets a new ad on the new page and its old ad is paused. A Search group that moves is a rewrite like any other, so it follows the rules of step 8.
 - `lock_networks` keeps Search campaigns on Google search, without Search Partners or Display.
 
 Pick `max_account_daily` for a ceiling on the whole account, `no_budget_increase` for a campaign that may shrink but not grow, and `lock_budget` for one whose budget is set elsewhere, such as a contract or another team. Locked budgets count in `budget.daily` and in the cap, and the plan still sums to `budget.daily`. When `budget.daily` cannot hold the locked budgets plus at least 1.00 for every other campaign, no plan passes. Pass a higher `--daily-budget`, or take the campaign off the list.
@@ -207,6 +209,8 @@ Compared with the account that ran. Each campaign rationale and CPC reason is in
 - new ad group rotulo-norton
 - ad group rotulo-trapiche dropped, paused by the import
 ```
+
+A group that moved to another page has a line such as `rotulo-alamos: final URL https://vinellu.com/ to https://vinellu.com/app`.
 
 Two things to look for.
 

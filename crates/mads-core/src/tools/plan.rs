@@ -15,7 +15,7 @@ use crate::{
         Account, BidStrategy, BrandKit, Campaign, CampaignKind, Cents, Intent, Issue,
         PlannedAdGroup, Rules, normalize,
     },
-    input::{AppStore, Input, page_key, slugify},
+    input::{AppStore, Guardrails, Input, page_key, slugify},
     perf::{AdGroupPerf, Live},
     workspace::Workspace,
 };
@@ -548,7 +548,7 @@ fn plan_ad_groups(
 
 /// The final URL of a planned group. `locked` is the URL the group runs with in the account under
 /// `guardrails.lock_final_urls`: the group keeps it as written, and a plan that names another
-/// page is E43.
+/// page is E43 unless `guardrails.final_url_allow` lists it.
 fn resolve_url(
     ws: &Workspace,
     rules: &Rules,
@@ -558,7 +558,7 @@ fn resolve_url(
     issues: &mut Vec<Issue>,
 ) -> String {
     if let Some(ran) = locked {
-        return locked_final_url(rules, g, ran, at, issues);
+        return locked_final_url(rules, &ws.input.guardrails, g, ran, at, issues);
     }
     if !g.final_url.trim().is_empty() {
         rules.focus_url(issues, &format!("{at}.final_url"), &g.final_url);
@@ -593,10 +593,12 @@ fn resolve_url(
 }
 
 /// E43: with the URLs locked, a group that runs keeps its final URL. An empty `final_url` or the
-/// same page keeps the text it runs with. It still has to pass E07 and the focus: the lock does
-/// not open a page the account no longer allows.
+/// same page keeps the text it runs with. A page of `guardrails.final_url_allow` is the one way to
+/// move, and the entry is the URL as written there. Either way the page still has to pass E07 and
+/// the focus: the lock does not open a page the account no longer allows.
 fn locked_final_url(
     rules: &Rules,
+    guardrails: &Guardrails,
     g: &PlanAdGroup,
     ran: &str,
     at: &str,
@@ -604,20 +606,31 @@ fn locked_final_url(
 ) -> String {
     let path = format!("{at}.final_url");
     let asked = g.final_url.trim();
-    if !asked.is_empty() && page_key(asked) != page_key(ran) {
-        let msg = format!(
-            "'{}' runs on {ran} and guardrails.lock_final_urls keeps it: leave final_url empty or write {ran}",
-            g.name
-        );
-        issues.push(Issue::error("E43", &path, msg));
-        return ran.to_string();
-    }
-    rules.focus_url(issues, &path, ran);
-    if !rules.url_allowed(ran) {
-        let msg = format!("URL not allowed: {ran}");
+    let moved = !asked.is_empty() && page_key(asked) != page_key(ran);
+    let url = match (moved, guardrails.allowed_page(asked)) {
+        (false, _) => ran,
+        (true, Some(page)) => page,
+        (true, None) => {
+            let mut msg = format!(
+                "'{}' runs on {ran} and guardrails.lock_final_urls keeps it: leave final_url empty or write {ran}",
+                g.name
+            );
+            if !guardrails.final_url_allow.is_empty() {
+                let pages = guardrails.final_url_allow.join(", ");
+                msg.push_str(&format!(
+                    ", or move it to a page in guardrails.final_url_allow: {pages}"
+                ));
+            }
+            issues.push(Issue::error("E43", &path, msg));
+            return ran.to_string();
+        }
+    };
+    rules.focus_url(issues, &path, url);
+    if !rules.url_allowed(url) {
+        let msg = format!("URL not allowed: {url}");
         issues.push(Issue::error("E07", &path, msg));
     }
-    ran.to_string()
+    url.to_string()
 }
 
 /// The marker a rationale carries when the plan skips image campaigns that were available.

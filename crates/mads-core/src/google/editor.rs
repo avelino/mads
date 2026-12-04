@@ -2218,6 +2218,69 @@ mod tests {
         assert_eq!(cell(&rows[0], "Headline 1"), "Novo um");
     }
 
+    /// The Demand Gen campaign "Feed" with its group "tintos" on `url`.
+    fn feed_on(url: &str) -> Campaign {
+        let mut c = demand_gen();
+        c.asset_groups[0].final_url = url.into();
+        c
+    }
+
+    fn feed_live(c: Campaign) -> Live {
+        live(vec![c], &[("Feed", LiveStatus::Enabled)])
+    }
+
+    #[test]
+    fn a_demand_gen_group_moved_to_another_page_writes_the_new_ad_and_pauses_the_old_one() {
+        let base = feed_live(feed_on("https://vinellu.com/"));
+        let account = Account {
+            brand_kit: None,
+            campaigns: vec![feed_on("https://vinellu.com/app")],
+        };
+        let rows = ad_rows(&account, &base);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        let with = |status: &str| {
+            rows.iter()
+                .find(|r| cell(r, "Status") == status)
+                .unwrap_or_else(|| panic!("no {status} ad in {rows:?}"))
+        };
+        let (new, old) = (with("Enabled"), with("Paused"));
+        assert_eq!(cell(new, "Final URL"), "https://vinellu.com/app");
+        assert_eq!(cell(old, "Final URL"), "https://vinellu.com/");
+        for ad in [new, old] {
+            assert_eq!(cell(ad, "Ad type"), "Demand Gen image ad");
+            assert_eq!(cell(ad, "Campaign"), "Feed");
+            assert_eq!(cell(ad, "Ad Group"), "tintos");
+            assert_eq!(cell(ad, "Headline 1"), "H");
+            assert_eq!(cell(ad, "Description 1"), "D");
+        }
+    }
+
+    #[test]
+    fn a_demand_gen_group_kept_on_its_page_pauses_no_ad() {
+        let base = feed_live(feed_on("https://vinellu.com/app"));
+        let account = Account {
+            brand_kit: None,
+            campaigns: vec![feed_on("https://vinellu.com/app")],
+        };
+        let rows = ad_rows(&account, &base);
+        assert!(
+            rows.iter().all(|r| cell(r, "Status") != "Paused"),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_search_group_moved_to_another_page_runs_the_new_ad_as_a_test() {
+        let mut old = with_ad(&["Velho um", "Velho dois"], &[]);
+        old.ad_groups[0].final_url = "https://vinellu.com/".into();
+        let mut new = old.clone();
+        new.ad_groups[0].final_url = "https://vinellu.com/app".into();
+        let rows = ad_rows(&account_with(new), &live_of(old));
+        assert_eq!(rows.len(), 1, "the new ad only, nothing paused: {rows:?}");
+        assert_eq!(cell(&rows[0], "Status"), "Enabled");
+        assert_eq!(cell(&rows[0], "Final URL"), "https://vinellu.com/app");
+    }
+
     #[test]
     fn a_replaced_rsa_whose_low_text_ran_pauses_the_old_ad_by_its_content() {
         let old = with_ad(&["Velho um", "Velho dois"], &[]);

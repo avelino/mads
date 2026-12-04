@@ -3,8 +3,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    CatalogItem, STRATEGY_MAX_CHARS, Strategy, StrategyIntent, normalize_url, parse_catalog,
-    strategy::product_key,
+    CatalogItem, STRATEGY_MAX_CHARS, Strategy, StrategyIntent, normalize_url, page_key,
+    parse_catalog, strategy::product_key,
 };
 use crate::{google::CampaignKind, money::Cents};
 
@@ -133,6 +133,8 @@ struct RawGuardrails {
     lock_budget: Vec<String>,
     #[serde(default)]
     lock_final_urls: bool,
+    #[serde(default)]
+    final_url_allow: Vec<String>,
     #[serde(default)]
     lock_networks: bool,
 }
@@ -658,6 +660,9 @@ pub struct Guardrails {
     /// A final URL a group ran with stays as it is.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lock_final_urls: bool,
+    /// With `lock_final_urls`: the pages a group may move to. Any other move is refused.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub final_url_allow: Vec<String>,
     /// Search stays on Google search: no Search Partners, no Display.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lock_networks: bool,
@@ -666,6 +671,15 @@ pub struct Guardrails {
 impl Guardrails {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// The entry of `final_url_allow`, as written, on the same page as `url` (`page_key`).
+    pub fn allowed_page(&self, url: &str) -> Option<&str> {
+        let key = page_key(url)?;
+        self.final_url_allow
+            .iter()
+            .find(|u| page_key(u).as_ref() == Some(&key))
+            .map(String::as_str)
     }
 
     /// True when `name` is in `no_budget_increase`, compared through `normalize`.
@@ -956,13 +970,42 @@ fn check_guardrails(raw: RawGuardrails, daily: Cents) -> Result<Guardrails, Inpu
         .transpose()?;
     check_campaign_names("guardrails.no_budget_increase", &raw.no_budget_increase)?;
     check_campaign_names("guardrails.lock_budget", &raw.lock_budget)?;
+    let final_url_allow = check_final_url_allow(raw.final_url_allow)?;
     Ok(Guardrails {
         max_account_daily,
         no_budget_increase: raw.no_budget_increase,
         lock_budget: raw.lock_budget,
         lock_final_urls: raw.lock_final_urls,
+        final_url_allow,
         lock_networks: raw.lock_networks,
     })
+}
+
+/// The most pages `guardrails.final_url_allow` lists.
+pub const MAX_FINAL_URL_ALLOW: usize = 20;
+
+/// `final_url_allow`: http or https URLs, none repeated once `page_key` folds them. Entries come
+/// back trimmed.
+fn check_final_url_allow(urls: Vec<String>) -> Result<Vec<String>, InputError> {
+    let key = "guardrails.final_url_allow";
+    if urls.len() > MAX_FINAL_URL_ALLOW {
+        let msg = format!("must have at most {MAX_FINAL_URL_ALLOW} pages");
+        return Err(invalid(key, msg));
+    }
+    let mut seen = Vec::new();
+    let mut out = Vec::new();
+    for (i, url) in urls.iter().enumerate() {
+        let at = format!("{key}[{i}]");
+        check_len(&at, url, 1, 2048)?;
+        let url = url.trim();
+        let page = page_key(url).ok_or_else(|| invalid(&at, "must be an http or https URL"))?;
+        if seen.contains(&page) {
+            return Err(invalid(&at, "repeats another page"));
+        }
+        seen.push(page);
+        out.push(url.to_string());
+    }
+    Ok(out)
 }
 
 /// A list of campaign names: none empty or too long, none repeated once folded by `normalize`.
@@ -1403,6 +1446,90 @@ currency = "BRL"
         );
         let g = parse_input_toml(&both).unwrap().guardrails;
         assert!(g.blocks_increase("Brand") && g.locks_budget("Brand"));
+    }
+
+    #[test]
+    fn final_url_allow_parses_and_finds_a_page_by_its_key() {
+        let toml = format!(
+            "{MINIMAL}\n[guardrails]\nlock_final_urls = true\nfinal_url_allow = [\"https://example.com/app\", \" https://example.com/pricing/ \"]\n"
+        );
+        let g = parse_input_toml(&toml).unwrap().guardrails;
+        assert_eq!(
+            g.final_url_allow,
+            vec!["https://example.com/app", "https://example.com/pricing/"]
+        );
+        assert_eq!(
+            g.allowed_page("https://EXAMPLE.com/app/"),
+            Some("https://example.com/app")
+        );
+        assert_eq!(
+            g.allowed_page("https://example.com/pricing"),
+            Some("https://example.com/pricing/")
+        );
+        assert_eq!(g.allowed_page("https://example.com/plans"), None);
+        assert_eq!(g.allowed_page("not a url"), None);
+    }
+
+    #[test]
+    fn final_url_allow_rejects_an_empty_entry_a_non_url_and_a_repeat() {
+        let key = |list: &str| {
+            err_key(&format!(
+                "{MINIMAL}\n[guardrails]\nlock_final_urls = true\nfinal_url_allow = {list}\n"
+            ))
+        };
+        assert_eq!(key("[\"\"]"), "guardrails.final_url_allow[0]");
+        assert_eq!(key("[\"  \"]"), "guardrails.final_url_allow[0]");
+        assert_eq!(
+            key("[\"https://example.com/a\", \"example.com/app\"]"),
+            "guardrails.final_url_allow[1]"
+        );
+        assert_eq!(
+            key("[\"ftp://example.com/app\"]"),
+            "guardrails.final_url_allow[0]"
+        );
+        assert_eq!(
+            key("[\"https://example.com/app\", \"https://EXAMPLE.com/app/\"]"),
+            "guardrails.final_url_allow[1]"
+        );
+        let long = format!("[\"https://example.com/{}\"]", "a".repeat(2048));
+        assert_eq!(key(&long), "guardrails.final_url_allow[0]");
+    }
+
+    #[test]
+    fn final_url_allow_holds_at_most_twenty_pages() {
+        let list = |n: usize| {
+            let urls: Vec<String> = (0..n)
+                .map(|i| format!("\"https://example.com/{i}\""))
+                .collect();
+            format!(
+                "{MINIMAL}\n[guardrails]\nlock_final_urls = true\nfinal_url_allow = [{}]\n",
+                urls.join(", ")
+            )
+        };
+        assert!(parse_input_toml(&list(20)).is_ok());
+        assert_eq!(err_key(&list(21)), "guardrails.final_url_allow");
+    }
+
+    #[test]
+    fn final_url_allow_without_the_lock_parses() {
+        let toml =
+            format!("{MINIMAL}\n[guardrails]\nfinal_url_allow = [\"https://example.com/app\"]\n");
+        let g = parse_input_toml(&toml).unwrap().guardrails;
+        assert!(!g.lock_final_urls);
+        assert_eq!(g.final_url_allow, vec!["https://example.com/app"]);
+        assert!(!g.is_empty());
+    }
+
+    #[test]
+    fn parse_guardrails_toml_reads_final_url_allow() {
+        let text = "[guardrails]\nlock_final_urls = true\nfinal_url_allow = [\"https://example.com/app\"]\n";
+        let g = parse_guardrails_toml(text, Cents(5000)).unwrap();
+        assert_eq!(g.final_url_allow, vec!["https://example.com/app"]);
+        let bad = "[guardrails]\nfinal_url_allow = [\"\"]\n";
+        assert!(matches!(
+            parse_guardrails_toml(bad, Cents(5000)),
+            Err(InputError::Invalid { .. })
+        ));
     }
 
     #[test]

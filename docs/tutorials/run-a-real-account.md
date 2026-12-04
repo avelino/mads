@@ -472,7 +472,7 @@ Repeat steps 8 to 11. Two choices differ from cycle 1.
 mads optimize out/<optimize-run-id> --reports <new-folder> --provider <provider> --model <model-id>
 ```
 
-Flags are not remembered between cycles. The budget, the three targets and `export.status` come from the base run unless you pass them. `--pause-outside-run` and `--app-events` are not carried over, so pass them again when you want them.
+Flags are not remembered between cycles. The budget, the three targets and `export.status` come from the base run unless you pass them. `--pause-outside-run`, `--outside-budget` and `--app-events` are not carried over, so pass them again when you want them.
 
 Example run (replay provider, no model was called, `--skip-url-check`). Cycle 2 on the cycle 1 run. These are the lines printed on stderr.
 

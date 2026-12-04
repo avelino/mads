@@ -58,6 +58,7 @@ mads optimize out/<run-id> --reports perf/2026-11-03 --provider anthropic --mode
 | `--target-cps <n>` | The most you pay for one in-app action. |
 | `--app-events <CSV>` | Your analytics counts, see step 4. |
 | `--pause-outside-run` | See step 5. |
+| `--outside-budget <campaign>=<amount>` | A new daily budget for a campaign outside the run, see step 6. |
 | `--guardrails <TOML>` | The limits of step 6. |
 
 The full list and the rules for each value are in the [CLI reference](../reference/cli.md#mads-optimize).
@@ -118,7 +119,8 @@ lock_networks = true
 mads optimize out/<run-id> --reports perf/2026-11-03 --guardrails guardrails.toml --provider anthropic --model <model-id>
 ```
 
-- `max_account_daily` caps the whole account, the enabled campaigns outside the run included. A raise that would go over it is refused (`E41`), even for a campaign that lost impression share to budget. When `budget.daily` and the campaigns outside the run already pass the cap, `optimize` exits `1` before it creates a run and says which `--daily-budget` fits, or that `--pause-outside-run` frees the money. A campaign outside the run that is enabled and has no budget in the reports cannot be counted. With a cap set, `optimize` exits `1` and names it: export a campaigns report with the budget column, or pass `--pause-outside-run`. A plan campaign with the same name as a campaign outside the run counts once.
+- `max_account_daily` caps the whole account, the enabled campaigns outside the run included. A raise that would go over it is refused (`E41`), even for a campaign that lost impression share to budget. When `budget.daily` and the campaigns outside the run already pass the cap, `optimize` exits `1` before it creates a run and says which `--daily-budget` fits, or that `--pause-outside-run` frees the money. A campaign outside the run that is enabled and has no budget in the reports cannot be counted. With a cap set, `optimize` exits `1` and names it: export a campaigns report with the budget column, or pass `--pause-outside-run` or `--outside-budget`. A plan campaign with the same name as a campaign outside the run counts once.
+- `--outside-budget "<campaign>=<amount>"` is for a campaign outside the run that the advertiser wants to keep, at a lower budget than it has. `E41` and the check before the run count that amount in place of the live one, and the import writes only a `Budget` row for the campaign (see [Editor file](../reference/editor-file.md)), so its status, keywords and ads stay. Use it instead of a low `--daily-budget` when the cap is tight because one outside campaign spends more than you want: the money it frees goes to the plan. The flag can be repeated, and the name must be a campaign of the reports that is enabled or has no status. Flags are not remembered between cycles, so pass it again.
 - `no_budget_increase` names the campaigns that never get a higher daily budget than they run with (`E42`).
 - `lock_budget` names the campaigns that keep exactly the daily budget they run with, up or down (`E44`). The lock wins over `no_budget_increase` and over the `E27` limit for the same campaign, when its budget is known.
 - `lock_final_urls` means the optimizer never rewrites a final URL. New and replacement ads keep the URL its live ads use, and a plan that names another page is refused (`E43`).

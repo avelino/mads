@@ -2694,6 +2694,62 @@ async fn outside_campaigns_paused_by_the_import_leave_the_cap_total_e41() {
     assert!(!out.is_error, "{}", out.content);
 }
 
+fn outside_budget(name: &str, cents: u64) -> crate::perf::OutsideBudget {
+    crate::perf::OutsideBudget {
+        name: name.into(),
+        daily: crate::money::Cents(cents),
+    }
+}
+
+#[tokio::test]
+async fn an_outside_campaign_with_a_planned_budget_counts_that_amount_e41() {
+    // 50 in the run and 25 outside is 75: over 65. The flag lowers the 25 to 15.
+    let ws = acme_live(cap(6500)).await;
+    let out = plan_tools(&ws)
+        .await
+        .call("set_account_plan", acme_plan(30.0, 20.0))
+        .await;
+    assert_eq!(error_codes(&out), ["E41"], "{}", out.content);
+
+    ws.lock()
+        .await
+        .live
+        .as_mut()
+        .unwrap()
+        .performance
+        .outside_budget = vec![outside_budget("acme - legacy", 1500)];
+    let out = plan_tools(&ws)
+        .await
+        .call("set_account_plan", acme_plan(30.0, 20.0))
+        .await;
+    assert!(!out.is_error, "{}", out.content);
+
+    // A plan one cent over the new total is still refused, and says the room.
+    ws.lock().await.input.budget.daily = crate::money::Cents(5001);
+    let out = plan_tools(&ws)
+        .await
+        .call("set_account_plan", acme_plan(30.01, 20.0))
+        .await;
+    assert_eq!(error_codes(&out), ["E41"], "{}", out.content);
+    assert!(out.content.to_string().contains("65"), "{}", out.content);
+}
+
+#[tokio::test]
+async fn a_planned_budget_gives_a_budgetless_outside_campaign_a_count_e41() {
+    let ws = acme_live(cap(6500)).await;
+    {
+        let mut guard = ws.lock().await;
+        let live = guard.live.as_mut().unwrap();
+        live.performance.outside[0].budget = None;
+        live.performance.outside_budget = vec![outside_budget("Acme - Legacy", 1500)];
+    }
+    let out = plan_tools(&ws)
+        .await
+        .call("set_account_plan", acme_plan(30.0, 20.0))
+        .await;
+    assert!(!out.is_error, "{}", out.content);
+}
+
 #[tokio::test]
 async fn an_outside_campaign_with_no_budget_fails_the_cap_e41() {
     let ws = acme_live(cap(7500)).await;
@@ -3311,6 +3367,22 @@ async fn a_demand_gen_asset_group_is_locked_to_its_live_url_e43() {
     let out = t.call("set_account_plan", old).await;
     assert_eq!(error_codes(&out), ["E43"], "{}", out.content);
     assert_eq!(ws.lock().await.account, before);
+}
+
+#[tokio::test]
+async fn get_business_counts_the_planned_outside_budget() {
+    let ws = acme_live(cap(7500)).await;
+    ws.lock()
+        .await
+        .live
+        .as_mut()
+        .unwrap()
+        .performance
+        .outside_budget = vec![outside_budget("Acme - Legacy", 1500)];
+    let out = plan_tools(&ws).await.call("get_business", json!({})).await;
+    let g = &out.content["result"]["guardrails"];
+    assert_eq!(g["outside_daily"], 15.0, "{g}");
+    assert_eq!(g["room_for_the_run"], 60.0, "{g}");
 }
 
 #[tokio::test]

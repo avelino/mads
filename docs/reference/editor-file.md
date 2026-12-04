@@ -144,6 +144,7 @@ Editor never deletes on import, so a missing row would leave the old entity serv
 | A live ad that trails the best ad of its group and is not the ad the run exported | A `Paused` row for that ad, named by the content the Ads report gave. If the plan also rewrote the ad, the new ad comes in when the group has room for it once that ad is paused. |
 | App or Demand Gen ad replaced in a kept ad group | The `Paused` row, with the old headlines and descriptions. Demand Gen also repeats `Final URL` and `Business name`. |
 | Campaign outside the run | Campaign row with `Campaign Status` `Paused`, only with `--pause-outside-run`, only for the enabled ones the run flagged, never a removed one |
+| Campaign outside the run named by `--outside-budget` | Campaign row with `Budget` (two decimals) and `Budget type` `Daily`, and every other cell empty, so the import changes the budget only. No row when the new account has a campaign of that name. |
 
 Keyword baseline:
 

@@ -144,7 +144,8 @@ A blank status leaves the status the account has.
 | Case | Row |
 |---|---|
 | Campaign outside the run, with `--pause-outside-run`, enabled in the reports and not in the new account | A `Pause` row in `Campaigns`, so `S1` writes `Edit` and `Paused`. The row carries only the campaign key and name. |
-| Campaign outside the run, without the flag | No row. |
+| Campaign outside the run named by `--outside-budget` | An `Edit` row in `Campaigns` with only the key, name, `Budget` and `Budget type` `Daily`, so `S1` writes `Edit`, the budget and a blank status. |
+| Campaign outside the run, without the flags | No row. |
 | Campaign the run removed | Never touched. |
 | Dropped ad group of a fixed Search campaign | A `Pause` row with no keyword, so `S3` pauses the group. |
 | Dropped keyword of a fixed Search campaign | A `Pause` row with the keyword, so `S4` pauses the keyword and `S3` keeps the group. |
@@ -154,7 +155,7 @@ A blank status leaves the status the account has.
 
 With a keywords report, `S4` pauses the enabled keywords that report lists and the new run does not carry, Broad included. Without it, `S4` pauses the keywords the base run had and the new run dropped. Keywords of automated campaigns have no row. `S5` and `S6` write a row only where the first fixed keyword of an ad group is new.
 
-Which campaigns `--pause-outside-run` flags is described in [Optimize a live account](../how-to/optimize-a-live-account.md).
+Which campaigns `--pause-outside-run` flags and what `--outside-budget` takes is described in [Optimize a live account](../how-to/optimize-a-live-account.md).
 
 ## Account fields
 

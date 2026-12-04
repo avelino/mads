@@ -18,8 +18,8 @@ pub(super) fn check(campaigns: &[Campaign], live: &Live, g: &Guardrails, issues:
 }
 
 /// E41: the run plus the enabled campaigns outside it stay under `max_account_daily`. The
-/// campaigns outside keep the budget they have: the plan cannot lower them, so the whole raise
-/// is paid by the plan. An enabled campaign outside with no budget in the reports is a spend
+/// campaigns outside keep the budget they have, or the one `--outside-budget` gives them: the
+/// plan cannot change them, so the whole raise is paid by the plan. An enabled campaign outside with no budget in the reports is a spend
 /// nobody can count, so it fails the check instead of counting as 0.
 fn account_cap(campaigns: &[Campaign], live: &Live, g: &Guardrails, issues: &mut Vec<Issue>) {
     let Some(cap) = g.max_account_daily else {
@@ -53,8 +53,8 @@ fn outside_spend(campaigns: &[Campaign], live: &Live) -> (Cents, Vec<String>) {
     let (mut sum, mut unknown) = (Cents(0), Vec::new());
     let own = |name: &str| planned.contains(&normalize(name));
     for o in live.performance.outside_running().filter(|o| !own(&o.name)) {
-        match o.budget {
-            Some(b) => sum = Cents(sum.0 + (b * 100.0).round() as u64),
+        match live.performance.outside_daily(o) {
+            Some(b) => sum = Cents(sum.0 + b.0),
             None => unknown.push(o.name.clone()),
         }
     }

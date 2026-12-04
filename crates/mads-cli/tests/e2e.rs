@@ -1212,6 +1212,73 @@ fn optimize_guardrails_stop_a_cap_the_plan_cannot_meet_before_creating_a_run() {
 }
 
 #[test]
+fn optimize_outside_budget_counts_at_the_cap_and_changes_only_the_budget() {
+    let p = Project::new(SITE);
+    p.generate(&p.full_script(), &["--skip-url-check"])
+        .success();
+    let base = p.run_dir();
+    // The run spends 50 and Campanha antiga 10: 59.99 fails until the flag lowers it to 5.
+    let tight = guardrails_file(&p, "max_account_daily = 59.99\n");
+    optimize(&p, &base, &["--guardrails", &tight]).code(1);
+    assert_eq!(run_dirs(&p).len(), 1);
+    optimize(
+        &p,
+        &base,
+        &[
+            "--guardrails",
+            &tight,
+            "--outside-budget",
+            "Campanha antiga=5",
+        ],
+    )
+    .code(0);
+    let run = new_run(&p, &base);
+
+    let rows = editor_rows(&run);
+    let found: Vec<_> = rows
+        .iter()
+        .filter(|r| cell(r, "Campaign") == "Campanha antiga")
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    let row = found[0];
+    assert_eq!(cell(row, "Budget"), "5.00");
+    assert_eq!(cell(row, "Budget type"), "Daily");
+    assert_eq!(cell(row, "Campaign Status"), "");
+    assert_eq!(cell(row, "Campaign Type"), "");
+
+    let report = fs::read_to_string(run.join("report.md")).unwrap();
+    assert!(
+        report.contains("**Campanha antiga**: outside this run, daily budget 10,00 to 5,00"),
+        "{report}"
+    );
+    let json: Value =
+        serde_json::from_str(&fs::read_to_string(run.join("workspace.json")).unwrap()).unwrap();
+    assert_eq!(
+        json["live"]["performance"]["outside_budget"][0]["daily"], 500,
+        "{json}"
+    );
+}
+
+#[test]
+fn optimize_outside_budget_refuses_bad_flags_before_creating_a_run() {
+    let p = Project::new(SITE);
+    p.generate(&p.full_script(), &["--skip-url-check"])
+        .success();
+    let base = p.run_dir();
+    let out = optimize(&p, &base, &["--outside-budget", "Nope=5"]).code(1);
+    let stderr = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(stderr.contains("--outside-budget Nope"), "{stderr}");
+    for bad in [
+        "Campanha antiga=1.234",
+        "Campanha antiga=0",
+        "Campanha antiga",
+    ] {
+        optimize(&p, &base, &["--outside-budget", bad]).code(2);
+    }
+    assert_eq!(run_dirs(&p).len(), 1, "no run directory is created");
+}
+
+#[test]
 fn optimize_guardrails_at_the_cap_run_and_reach_the_new_run() {
     let p = Project::new(SITE);
     p.generate(&p.full_script(), &["--skip-url-check"])

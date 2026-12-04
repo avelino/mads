@@ -1230,6 +1230,32 @@ fn optimize_guardrails_at_the_cap_run_and_reach_the_new_run() {
 }
 
 #[test]
+fn optimize_guardrails_lock_a_budget_at_a_value() {
+    let p = Project::new(SITE);
+    p.generate(&p.full_script(), &["--skip-url-check"])
+        .success();
+    let base = p.run_dir();
+    // The plan of the script moves Marca from 20 to 15.
+    let at = guardrails_file(&p, "lock_budget = { \"Vinellu - Marca\" = 15 }\n");
+    optimize(&p, &base, &["--guardrails", &at]).code(0);
+    let run = new_run(&p, &base);
+    let json: Value =
+        serde_json::from_str(&fs::read_to_string(run.join("workspace.json")).unwrap()).unwrap();
+    let g = &json["input"]["guardrails"];
+    assert_eq!(g["lock_budget_at"]["Vinellu - Marca"], 1500, "{g}");
+    assert!(g.get("lock_budget").is_none(), "{g}");
+
+    let zero = guardrails_file(&p, "lock_budget = { \"Vinellu - Marca\" = 0 }\n");
+    let out = optimize(&p, &base, &["--guardrails", &zero]).code(2);
+    let stderr = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(
+        stderr.contains("guardrails.lock_budget.Vinellu - Marca"),
+        "{stderr}"
+    );
+    assert_eq!(run_dirs(&p).len(), 2, "a bad value creates nothing");
+}
+
+#[test]
 fn optimize_guardrails_need_the_table() {
     let p = Project::new(SITE);
     p.generate(&p.full_script(), &["--skip-url-check"])

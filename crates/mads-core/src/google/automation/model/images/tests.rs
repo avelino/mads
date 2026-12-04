@@ -460,7 +460,7 @@ fn live_image_campaigns_are_edited_added_or_paused() {
 }
 
 #[test]
-fn a_held_app_ad_sends_no_texts_to_the_live_account() {
+fn a_held_app_ad_keeps_its_pictures_and_sends_no_texts() {
     let mut i = with_logo();
     i.apps = vec![App::installs(AppStore::GooglePlay, "com.vinellu.app")];
     let mut old = image_campaign("App", "app", CampaignKind::AppInstalls);
@@ -498,6 +498,18 @@ fn a_held_app_ad_sends_no_texts_to_the_live_account() {
     };
     let new = image_campaign("App", "app", CampaignKind::AppInstalls);
     let p = package(&i, &account_with(vec![new]), Some(&live)).expect("package");
-    assert!(p.image_assets.is_empty(), "{:?}", p.image_assets);
+    let text_rows: Vec<_> = p
+        .image_assets
+        .iter()
+        .filter(|a| ["HEADLINE", "LONG_HEADLINE", "DESCRIPTION"].contains(&a.field.as_str()))
+        .collect();
+    assert!(text_rows.is_empty(), "{text_rows:?}");
+    let pictures: Vec<_> = p
+        .image_assets
+        .iter()
+        .filter(|a| a.field == "MARKETING_IMAGE")
+        .collect();
+    assert_eq!(pictures.len(), 1, "{:?}", p.image_assets);
+    assert_eq!(p.pictures.len(), 1, "{:?}", p.pictures);
     assert_eq!(p.image_campaigns.len(), 1);
 }

@@ -12,7 +12,7 @@ use super::{
 use crate::{
     google::{
         AdGroup, AssetGroup, Campaign, CampaignKind, Cents, Issue, Keyword, MAX_DESCRIPTIONS,
-        MAX_HEADLINES, MatchType, Pin, Rsa, max_asset_texts, normalize,
+        MAX_HEADLINES, MatchType, Pin, Rsa, app_ad_hold, max_asset_texts, normalize,
     },
     input::{Budget, Guardrails},
     perf::{
@@ -156,7 +156,7 @@ fn ad_rules(p: &Performance) -> Vec<String> {
         return Vec::new();
     }
     vec![format!(
-        "ads: an ad group lists how many of its texts Google rates best, good, low, learning or pending, and the ad strength of its ads. Ad strength is Google's grade of the ad, not a result: it is not a reason to rewrite. Rewrite an ad that `TrailingAd` names: an enabled ad with at least {AD_JUDGE_CLICKS} clicks whose conversion rate (with {AD_JUDGE_CONVERSIONS} conversions across it and the best ad of its group) or else click-through rate is {AD_GAP_PCT} percent or more below the best ad of its group. Replace the worst and no more. A text rated Low that ran (at least {ASSET_JUDGE_IMPRESSIONS} impressions, or any cost) is refused again if you repeat it (E40). A text rated Best or Good, or that converted, comes back if you drop it (W16): keep it, in the same position when it was pinned. Learning and pending texts have no verdict yet: leave them. An image campaign or App campaign asset group is read the same way, per asset. A thin campaign has counts and no findings: its ads are not judged. A Search rewrite runs as a test: the import adds the new ad enabled next to the old one and both serve for {AD_TEST_DAYS} days. The import pauses an ad only for a finding: the old Search ad when it ran texts rated Low or a `TrailingAd` names it, and any other serving ad a `TrailingAd` names. A group that already serves three ads and has no finding to pause one keeps them and gets no new ad: rewrite it only for a finding. A `TrailingAd` on an ad this run did not export is paused by the import, so do not rewrite the group only for it. An App ad group that converts ({AD_JUDGE_CONVERSIONS} conversions or more) and has texts rated Low as its only reason to rewrite is not rewritten: the import keeps its ad and the report lists the Low texts to swap by hand, so do not spend a rewrite on it. Any other rewrite of an App or Demand Gen ad pauses the old ad."
+        "ads: an ad group lists how many of its texts Google rates best, good, low, learning or pending, and the ad strength of its ads. Ad strength is Google's grade of the ad, not a result: it is not a reason to rewrite. Rewrite an ad that `TrailingAd` names: an enabled ad with at least {AD_JUDGE_CLICKS} clicks whose conversion rate (with {AD_JUDGE_CONVERSIONS} conversions across it and the best ad of its group) or else click-through rate is {AD_GAP_PCT} percent or more below the best ad of its group. Replace the worst and no more. A text rated Low that ran (at least {ASSET_JUDGE_IMPRESSIONS} impressions, or any cost) is refused again if you repeat it (E40). A text rated Best or Good, or that converted, comes back if you drop it (W16): keep it, in the same position when it was pinned. Learning and pending texts have no verdict yet: leave them. An image campaign or App campaign asset group is read the same way, per asset. A thin campaign has counts and no findings: its ads are not judged. A Search rewrite runs as a test: the import adds the new ad enabled next to the old one and both serve for {AD_TEST_DAYS} days. The import pauses an ad only for a finding: the old Search ad when it ran texts rated Low or a `TrailingAd` names it, and any other serving ad a `TrailingAd` names. A group that already serves three ads and has no finding to pause one keeps them and gets no new ad: rewrite it only for a finding. A `TrailingAd` on an ad this run did not export is paused by the import, so do not rewrite the group only for it. An App ad group that converts ({AD_JUDGE_CONVERSIONS} conversions or more) and has texts rated Low as its only reason to rewrite is kept, not rewritten: `get_ad_group_performance` shows `keep_ad` for it, and sending `live.headlines`, `live.long_headlines` and `live.descriptions` to `upsert_asset_group` word for word and in the same order passes E40 because nothing changes. The import keeps the ad and the report lists the Low texts to swap by hand. Change any text and E40 still refuses the Low ones. Any other rewrite of an App or Demand Gen ad pauses the old ad."
     )]
 }
 
@@ -466,6 +466,14 @@ pub(super) fn guard_ran_assets(
     else {
         return Vec::new();
     };
+    // An App ad that converts is left alone for texts rated Low, so sending it back as it ran
+    // rewrites nothing: the import keeps the ad and the report lists the texts to swap by hand.
+    let unchanged = g.headlines == ran.headlines
+        && g.long_headlines == ran.long_headlines
+        && g.descriptions == ran.descriptions;
+    if unchanged && app_ad_hold(live, kind, campaign, &ran.name) {
+        return Vec::new();
+    }
     let (hmax, lmax, dmax) = max_asset_texts(kind);
     let ctx = RanTexts {
         live,
@@ -763,8 +771,18 @@ pub fn ad_group_view(live: &Live, campaign: &str, name: &str) -> Option<Value> {
         .or(asset.map(|g| g.name.clone()))
         .or(perf.map(|g| g.name.clone()))
         .unwrap_or_default();
-    Some(json!({"ad_group": shown, "live": ran, "performance": perf.map_or(Value::Null, detail)}))
+    let mut view =
+        json!({"ad_group": shown, "live": ran, "performance": perf.map_or(Value::Null, detail)});
+    if let (Some(c), Some(g)) = (c, asset)
+        && app_ad_hold(live, c.kind, &c.name, &g.name)
+    {
+        view["keep_ad"] = json!(KEEP_APP_AD);
+    }
+    Some(view)
 }
+
+/// What the agent reads on an App asset group that converts and has Low texts as its only finding.
+const KEEP_APP_AD: &str = "This ad converts and texts rated Low are its only finding, so it is not rewritten. To keep it, send live.headlines, live.long_headlines and live.descriptions to upsert_asset_group exactly as they are, in the same order: E40 lets that through. Changing any text gets E40 for the Low ones.";
 
 /// Keywords as Google writes them: `"phrase"` and `[exact]`. A third of the size of objects.
 fn notation(keywords: &[Keyword]) -> Vec<String> {

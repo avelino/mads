@@ -3931,3 +3931,74 @@ async fn get_business_gives_the_room_the_guardrails_leave_the_run() {
         out.content
     );
 }
+
+/// The Ads rows of `Acme - Legacy`, a campaign outside the run, and a budget that sums with it.
+async fn acme_legacy_running_on(ws: &SharedWorkspace, url: &str) {
+    use crate::perf::{AdGroupPerf, AdPerf, CampaignPerf, LiveStatus, Metrics};
+    let mut guard = ws.lock().await;
+    guard.input.budget.daily = crate::money::Cents(7500);
+    guard.live.as_mut().unwrap().performance.outside_ads = vec![CampaignPerf {
+        name: "Acme - Legacy".into(),
+        ad_groups: vec![AdGroupPerf {
+            name: "legacy".into(),
+            ads: vec![AdPerf {
+                status: Some(LiveStatus::Enabled),
+                final_url: url.into(),
+                metrics: Metrics {
+                    impressions: 10,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    }];
+}
+
+fn legacy_on(url: &str) -> Value {
+    let mut plan = acme_plan_with_legacy(25.0);
+    plan["campaigns"][2]["ad_groups"][0]["final_url"] = json!(url);
+    plan
+}
+
+#[tokio::test]
+async fn a_takeover_of_an_outside_campaign_keeps_the_url_it_runs_with_e43() {
+    let ws = acme_live(lock_urls()).await;
+    acme_legacy_running_on(&ws, "https://example.com/pricing").await;
+    let t = plan_tools(&ws).await;
+    let before = ws.lock().await.account.clone();
+    let out = t
+        .call("set_account_plan", legacy_on("https://example.com/plans"))
+        .await;
+    assert_eq!(error_codes(&out), ["E43"], "{}", out.content);
+    assert!(
+        out.content
+            .to_string()
+            .contains("https://example.com/pricing"),
+        "{}",
+        out.content
+    );
+    assert_eq!(
+        ws.lock().await.account,
+        before,
+        "a refused call changes nothing"
+    );
+
+    let out = t.call("set_account_plan", legacy_on("")).await;
+    assert!(!out.is_error, "{}", out.content);
+    let guard = ws.lock().await;
+    let legacy = &guard.account.campaigns[2].planned_ad_groups[0];
+    assert_eq!(legacy.final_url, "https://example.com/pricing");
+}
+
+#[tokio::test]
+async fn a_takeover_may_change_its_url_without_the_lock() {
+    let ws = acme_live(Default::default()).await;
+    acme_legacy_running_on(&ws, "https://example.com/pricing").await;
+    let out = plan_tools(&ws)
+        .await
+        .call("set_account_plan", legacy_on("https://example.com/plans"))
+        .await;
+    assert!(!out.is_error, "{}", out.content);
+}

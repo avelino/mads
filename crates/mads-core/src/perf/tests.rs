@@ -1519,3 +1519,19 @@ fn an_ad_without_an_id_is_one_ad_by_its_creative() {
     let g = group_with(Vec::new(), vec![row(1_000, 100), row(2_500, 100)], 0.0);
     assert!(trailing(&g).is_empty(), "{:?}", g.ad_findings(false));
 }
+
+#[test]
+fn an_ads_row_of_an_outside_campaign_is_kept_apart_and_makes_no_outside_entry() {
+    let csv = "Ads report\nOct 3, 2026 - Oct 5, 2026\nAd status,Ad ID,Final URL,Headline 1,Description 1,Campaign,Ad group,Impr.\nEnabled,5,https://x.test/old,Wine,Buy,Rotulos antigo,legacy,\"1,000\"\n";
+    let p = digest(&[("a.csv".into(), read_table(csv.as_bytes()))], &account());
+    assert!(
+        p.outside.is_empty(),
+        "no campaign report, no status or budget"
+    );
+    assert_eq!(p.ignored_campaigns, ["Rotulos antigo"]);
+    let c = p.outside_ads_of("ROTULOS antigo").unwrap();
+    assert_eq!(c.ad_groups[0].name, "legacy");
+    assert_eq!(c.ad_groups[0].ads[0].final_url, "https://x.test/old");
+    assert!(p.outside_ads_of("Marca Vinellu").is_none());
+    assert!(p.campaigns.iter().all(|c| c.ad_groups.is_empty()));
+}

@@ -7,14 +7,14 @@ use std::{
 };
 
 use crate::{
-    google::{Account, CampaignKind, Cents, normalize, restore_held_ads},
+    google::{Account, CampaignKind, Cents, ExportLayout, normalize, restore_held_ads},
     images::EDITOR_DIR,
     input::{App, ExportStatus, Guardrails, Input},
     perf::{
         AppEvents, Base, Live, LiveStatus, OutsideBudget, Performance, ReportInput,
         attach_app_events, digest, drift_since, read_table,
     },
-    run::{PLATFORM_DIR, RunDir},
+    run::{PLATFORM_DIR, RunDir, saved_layout},
     workspace::{MissionStatus, Workspace},
 };
 
@@ -108,8 +108,11 @@ pub fn prepare(
     // The digest reads the store of each App campaign, so it starts from the account that names them.
     let mut account = old.account.clone();
     // A rewrite the base run held back reached no file: the group still serves its old ad.
+    // Drive-folders writes the planned Search ad whatever the hold said, so only App holds
+    // are put back for it. A run with no saved layout restores everything.
     if let Some(l) = &old.live {
-        restore_held_ads(l, &old.input.guardrails, &mut account);
+        let search_held = saved_layout(base) != Some(ExportLayout::DriveFolders);
+        restore_held_ads(l, &old.input.guardrails, &mut account, search_held);
     }
     name_app_stores(&mut account, &old.input);
     let mut performance = digest(&files, &account);
@@ -579,6 +582,33 @@ mod tests {
         };
         let headlines = next_headlines(tmp.path(), &base, &off);
         assert_eq!(headlines, vec!["Velho".to_string()]);
+    }
+
+    fn save_layout(base: &Path, layout: Option<&str>) {
+        let json = layout.map_or("{}".to_string(), |l| format!(r#"{{"layout":"{l}"}}"#));
+        std::fs::write(base.join("run.json"), json).unwrap();
+    }
+
+    #[test]
+    fn a_held_rewrite_exported_with_drive_folders_is_the_ad_the_next_run_starts_from() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = base_run(tmp.path(), MissionStatus::Finished);
+        hold_a_rewrite(&base, 3, false);
+        save_layout(&base, Some("drive-folders"));
+        let headlines = next_headlines(tmp.path(), &base, &Overrides::default());
+        assert_eq!(headlines, vec!["Novo".to_string()], "that layout wrote it");
+    }
+
+    #[test]
+    fn a_held_rewrite_exported_in_the_bulk_layout_or_with_no_layout_is_taken_back() {
+        for layout in [Some("bulk"), None] {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = base_run(tmp.path(), MissionStatus::Finished);
+            hold_a_rewrite(&base, 3, false);
+            save_layout(&base, layout);
+            let headlines = next_headlines(tmp.path(), &base, &Overrides::default());
+            assert_eq!(headlines, vec!["Velho".to_string()], "{layout:?}");
+        }
     }
 
     #[test]

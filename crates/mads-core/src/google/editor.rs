@@ -268,8 +268,15 @@ pub(crate) fn held_ads(live: &Live, g: &Guardrails, new: &Account) -> Vec<(Strin
 /// rewrite that no file carried, and a later plan that leaves the group alone would export it as
 /// a fourth enabled ad (Search) or swap the ad that converts (App). Pictures stay as planned.
 /// A Search ad is put back with the brand kit it was exported with: the account kit may be a new
-/// one, and merging it again would give the held group texts that no file carried.
-pub(crate) fn restore_held_ads(live: &Live, guard: &Guardrails, account: &mut Account) {
+/// one, and merging it again would give the held group texts that no file carried. `search_held`
+/// is false for a layout that exported the planned Search ad anyway (drive-folders): only the App
+/// holds are put back then.
+pub(crate) fn restore_held_ads(
+    live: &Live,
+    guard: &Guardrails,
+    account: &mut Account,
+    search_held: bool,
+) {
     let held = held_ads(live, guard, account);
     let exported_kit = exported_kit(live.baseline.brand_kit.as_ref());
     for c in &mut account.campaigns {
@@ -278,7 +285,11 @@ pub(crate) fn restore_held_ads(live: &Live, guard: &Guardrails, account: &mut Ac
         };
         let campaign = normalize(&c.name);
         let is_held = |name: &str| held.contains(&(campaign.clone(), normalize(name)));
-        for g in c.ad_groups.iter_mut().filter(|g| is_held(&g.name)) {
+        for g in c
+            .ad_groups
+            .iter_mut()
+            .filter(|g| search_held && is_held(&g.name))
+        {
             if let Some(b) = base.ad_groups.iter().find(|b| same_name(&b.name, &g.name)) {
                 g.rsa = b.rsa.clone();
                 g.rsa.kit.get_or_insert_with(|| exported_kit.clone());
@@ -552,16 +563,27 @@ fn dropped_in<'a>(
     }
 }
 
-/// A report ad is the ad the baseline exported when its headlines are the same and, if the
-/// report lists descriptions, so are they. A report with no headline cannot tell: such an ad is
-/// never the exported one, and it cannot be paused by content either.
-fn is_exported(ad: &AdPerf, exported: &MergedRsa) -> bool {
-    let set = |v: Vec<&str>| -> BTreeSet<String> { v.into_iter().map(normalize).collect() };
-    let texts = |v: &[AdText]| set(v.iter().map(|t| t.text.as_str()).collect());
-    let own = |v: &[String]| set(v.iter().map(String::as_str).collect());
+/// A report ad is the ad the baseline exported when its headlines are the same, each with the
+/// same pin, and, if the report lists descriptions, so are they. It must also run on the page the
+/// group exported (`url`), unless the report has no URL for it. The Ads report has no path
+/// columns, so paths cannot tell two ads apart. A report with no headline cannot tell: such an ad
+/// is never the exported one, and it cannot be paused by content either. The pin columns are
+/// unverified: if a real export lacks them, a pinned exported ad is not recognised and is named
+/// as a live ad instead, which holds a rewrite rather than adding a fourth ad.
+fn is_exported(ad: &AdPerf, exported: &MergedRsa, url: &str) -> bool {
+    type Texts = BTreeSet<(String, Option<u8>)>;
+    let shown = |v: &[AdText]| -> Texts { v.iter().map(|t| (normalize(&t.text), t.pin)).collect() };
+    let own = |texts: &[String], pins: &[Option<u8>]| -> Texts {
+        let pin = |i: usize| pins.get(i).copied().flatten();
+        let at = texts.iter().enumerate();
+        at.map(|(i, t)| (normalize(t), pin(i))).collect()
+    };
+    let page = |u: &str| crate::input::page_key(u);
     !ad.headlines.is_empty()
-        && texts(&ad.headlines) == own(&exported.headlines)
-        && (ad.descriptions.is_empty() || texts(&ad.descriptions) == own(&exported.descriptions))
+        && shown(&ad.headlines) == own(&exported.headlines, &exported.headline_pins)
+        && (ad.descriptions.is_empty()
+            || shown(&ad.descriptions) == own(&exported.descriptions, &exported.description_pins))
+        && (ad.final_url.trim().is_empty() || page(&ad.final_url) == page(url))
 }
 
 /// What the report shows of the ads of a kept Search group, read once.
@@ -569,6 +591,8 @@ struct GroupAds<'a> {
     /// The ads that serve, one per ad.
     serving: Vec<&'a AdPerf>,
     exported: MergedRsa,
+    /// The final URL the baseline group exported.
+    url: String,
     /// The ads a `TrailingAd` finding names.
     trailing: Vec<String>,
     /// The exported ad is in the report and none of its rows serves.
@@ -576,7 +600,12 @@ struct GroupAds<'a> {
 }
 
 impl<'a> GroupAds<'a> {
-    fn new(report: Option<&'a AdGroupPerf>, thin: Option<bool>, exported: MergedRsa) -> Self {
+    fn new(
+        report: Option<&'a AdGroupPerf>,
+        thin: Option<bool>,
+        exported: MergedRsa,
+        url: &str,
+    ) -> Self {
         let serving: Vec<&AdPerf> = report
             .map(AdGroupPerf::serving_ads)
             .unwrap_or_default()
@@ -593,15 +622,20 @@ impl<'a> GroupAds<'a> {
                 _ => None,
             })
             .collect();
-        let serves = serving.iter().any(|a| is_exported(a, &exported));
+        let serves = serving.iter().any(|a| is_exported(a, &exported, url));
         let exported_paused =
-            !serves && report.is_some_and(|r| r.ads.iter().any(|a| is_exported(a, &exported)));
+            !serves && report.is_some_and(|r| r.ads.iter().any(|a| is_exported(a, &exported, url)));
         GroupAds {
             serving,
             exported,
+            url: url.to_string(),
             trailing,
             exported_paused,
         }
+    }
+
+    fn is_exported(&self, ad: &AdPerf) -> bool {
+        is_exported(ad, &self.exported, &self.url)
     }
 
     fn trails(&self, ad: &AdPerf) -> bool {
@@ -609,21 +643,22 @@ impl<'a> GroupAds<'a> {
     }
 
     fn exported_serves(&self) -> bool {
-        self.serving.iter().any(|a| is_exported(a, &self.exported))
+        self.serving.iter().any(|a| self.is_exported(a))
     }
 
     fn exported_trails(&self) -> bool {
         self.serving
             .iter()
-            .any(|a| is_exported(a, &self.exported) && self.trails(a))
+            .any(|a| self.is_exported(a) && self.trails(a))
     }
 
     /// The serving ads that are not the exported one and that a `TrailingAd` names: the import
     /// pauses them. An ad with no headline in the report cannot be named by content.
     fn paused_others(&self) -> impl Iterator<Item = &'a AdPerf> + '_ {
-        self.serving.iter().copied().filter(|a| {
-            !is_exported(a, &self.exported) && !a.headlines.is_empty() && self.trails(a)
-        })
+        self.serving
+            .iter()
+            .copied()
+            .filter(|a| !self.is_exported(a) && !a.headlines.is_empty() && self.trails(a))
     }
 }
 
@@ -645,7 +680,8 @@ fn search_ad_drops<'a>(
     let kit = live.baseline.brand_kit.as_ref();
     let perf = live.performance.campaign(&old.name);
     let report = perf.and_then(|p| p.ad_groups.iter().find(|a| same_name(&a.name, &g.name)));
-    let ads = GroupAds::new(report, perf.map(|p| p.thin), merged_or_plain(&g.rsa, kit));
+    let exported = merged_or_plain(&g.rsa, kit);
+    let ads = GroupAds::new(report, perf.map(|p| p.thin), exported, &g.final_url);
     let mut out = Vec::new();
     if replaced {
         let ran_low = old_ad_ran_low_texts(live, old, g, kit);
@@ -2629,7 +2665,7 @@ mod tests {
         assert_eq!((count(&base, is_ad), count(&base, is_test)), (1, 0));
     }
 
-    /// A report ad whose texts are the ones the baseline exported for "tintos", or `own`.
+    /// A report ad whose texts and page are the ones the baseline exported for "tintos", or `own`.
     fn report_ad(
         base: &Live,
         id: &str,
@@ -2652,7 +2688,7 @@ mod tests {
         let mut ad = crate::perf::AdPerf {
             id: id.into(),
             status: Some(status),
-            final_url: "https://x.com/vinhos".into(),
+            final_url: base.baseline.campaigns[0].ad_groups[0].final_url.clone(),
             headlines: headlines.iter().map(text).collect(),
             descriptions: exported.descriptions.iter().map(text).collect(),
             ..Default::default()
@@ -3031,6 +3067,105 @@ mod tests {
         assert_eq!(status_count(&rows, "Paused"), 0, "{rows:?}");
     }
 
+    /// The rows of the paused ads, as (headline, url, headline position).
+    fn paused_ads(rows: &[BTreeMap<String, String>]) -> Vec<(String, String, String)> {
+        rows.iter()
+            .filter(|r| cell(r, "Status") == "Paused")
+            .map(|r| {
+                (
+                    cell(r, "Headline 1"),
+                    cell(r, "Final URL"),
+                    cell(r, "Headline 1 position"),
+                )
+            })
+            .collect()
+    }
+
+    /// The exported ad serves well; its lookalike is the one that trails. The rows must pause the
+    /// lookalike with its own content and leave the exported ad alone.
+    fn lookalike_trails(
+        change: impl FnOnce(&mut crate::perf::AdPerf),
+    ) -> Vec<(String, String, String)> {
+        let old = with_ad(&["Velho"], &[]);
+        let new = account_with(old.clone());
+        let mut base = live_of(old);
+        let mut lookalike = report_ad(&base, "2", None, LiveStatus::Enabled, (2_500, 100));
+        change(&mut lookalike);
+        let ads = vec![
+            report_ad(&base, "1", None, LiveStatus::Enabled, (1_000, 100)),
+            lookalike,
+        ];
+        put_ads(&mut base, ads);
+        let rows = ad_rows(&new, &base);
+        assert_eq!(status_count(&rows, "Enabled"), 1, "{rows:?}");
+        paused_ads(&rows)
+    }
+
+    #[test]
+    fn same_texts_on_another_url_is_not_the_exported_ad() {
+        let paused = lookalike_trails(|ad| ad.final_url = "https://x.com/outra".into());
+        assert_eq!(
+            paused,
+            [("Velho".into(), "https://x.com/outra".into(), String::new())]
+        );
+    }
+
+    #[test]
+    fn same_texts_with_other_pins_is_not_the_exported_ad() {
+        let paused = lookalike_trails(|ad| ad.headlines[0].pin = Some(2));
+        assert_eq!(
+            paused,
+            [("Velho".into(), "https://vinellu.com/app".into(), "2".into())]
+        );
+    }
+
+    #[test]
+    fn a_report_url_that_spells_the_page_another_way_is_still_the_exported_ad() {
+        let paused = lookalike_trails(|ad| ad.final_url = "https://VINELLU.com/app/".into());
+        assert!(paused.is_empty(), "{paused:?}");
+        let paused = lookalike_trails(|ad| ad.final_url.clear());
+        assert!(
+            paused.is_empty(),
+            "no URL column: the texts decide, {paused:?}"
+        );
+    }
+
+    #[test]
+    fn an_already_paused_baseline_ad_frees_no_slot() {
+        let old = with_ad(&["Velho"], &[]);
+        let new = account_with(with_ad(&["Novo"], &[]));
+        let mut base = live_of(old);
+        let mut lookalike = report_ad(&base, "2", None, LiveStatus::Enabled, (2_500, 100));
+        lookalike.final_url = "https://x.com/outra".into();
+        let ads = vec![
+            report_ad(&base, "1", None, LiveStatus::Paused, (1_000, 100)),
+            lookalike,
+            report_ad(
+                &base,
+                "3",
+                Some(&["Dois"]),
+                LiveStatus::Enabled,
+                (1_000, 100),
+            ),
+            report_ad(
+                &base,
+                "4",
+                Some(&["Tres"]),
+                LiveStatus::Enabled,
+                (1_000, 100),
+            ),
+        ];
+        put_ads(&mut base, ads);
+        let rows = ad_rows(&new, &base);
+        // Three serve: the lookalike is paused, the new ad takes its place, so three still serve.
+        assert_eq!(status_count(&rows, "Enabled"), 1, "{rows:?}");
+        assert_eq!(
+            paused_ads(&rows),
+            [("Velho".into(), "https://x.com/outra".into(), String::new())],
+            "the lookalike is the ad that goes, not the paused baseline"
+        );
+    }
+
     #[test]
     fn a_replaced_ad_that_the_report_shows_paused_is_not_tested() {
         let old = with_ad(&["Velho"], &[]);
@@ -3378,7 +3513,7 @@ mod tests {
         app_report(&mut base, 6596.0, &["Velho"], false);
         let mut account = app_account(&["Novo"]);
         account.campaigns[0].asset_groups[0].descriptions = texts(&["Outra descricao"]);
-        restore_held_ads(&base, &Guardrails::default(), &mut account);
+        restore_held_ads(&base, &Guardrails::default(), &mut account, true);
         let g = &account.campaigns[0].asset_groups[0];
         let before = &base.baseline.campaigns[0].asset_groups[0];
         assert_eq!(g.headlines, before.headlines);
@@ -3393,11 +3528,31 @@ mod tests {
     }
 
     #[test]
+    fn restore_held_ads_puts_an_app_hold_back_even_when_search_holds_are_not() {
+        let mut base = app_base(&["Velho"]);
+        app_report(&mut base, 6596.0, &["Velho"], false);
+        let mut account = app_account(&["Novo"]);
+        restore_held_ads(&base, &Guardrails::default(), &mut account, false);
+        assert_eq!(
+            account.campaigns[0].asset_groups[0].headlines,
+            base.baseline.campaigns[0].asset_groups[0].headlines
+        );
+    }
+
+    #[test]
+    fn restore_held_ads_keeps_the_planned_search_ad_when_the_layout_exported_it() {
+        let (base, mut account) = held_and_free(kit_of("Kit velho", 14, 3));
+        let planned = account.clone();
+        restore_held_ads(&base, &Guardrails::default(), &mut account, false);
+        assert_eq!(account, planned);
+    }
+
+    #[test]
     fn restore_held_ads_leaves_a_swapped_app_group_alone() {
         let mut base = app_base(&["Velho"]);
         app_report(&mut base, 2.0, &["Velho"], false);
         let mut account = app_account(&["Novo"]);
-        restore_held_ads(&base, &Guardrails::default(), &mut account);
+        restore_held_ads(&base, &Guardrails::default(), &mut account, true);
         assert_eq!(
             account.campaigns[0].asset_groups[0].headlines,
             texts(&["Novo"])
@@ -3497,7 +3652,7 @@ mod tests {
         let guard = Guardrails::default();
         let held = held_ads(&base, &guard, &account);
         assert_eq!(held, vec![(normalize("Catalogo"), normalize("tintos"))]);
-        restore_held_ads(&base, &guard, &mut account);
+        restore_held_ads(&base, &guard, &mut account, true);
 
         let ran = merged_or_plain(&base.baseline.campaigns[0].ad_groups[0].rsa, Some(&old_kit));
         assert_eq!(ran.headlines.len(), 15);
@@ -3557,7 +3712,7 @@ mod tests {
             campaigns: vec![c],
         };
         let guard = Guardrails::default();
-        restore_held_ads(&base, &guard, &mut account);
+        restore_held_ads(&base, &guard, &mut account, true);
 
         let ran = merged_or_plain(&base.baseline.campaigns[0].ad_groups[0].rsa, Some(&old_kit));
         assert_eq!((ran.headlines.len(), ran.descriptions.len()), (3, 2));

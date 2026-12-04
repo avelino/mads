@@ -121,6 +121,7 @@ pub fn digest(files: &[ReportInput], account: &Account) -> Performance {
     }
     let rows = pass.outside.into_values().map(|o| o.perf).collect();
     p.outside = outside::summarize(rows, &p.campaigns);
+    p.outside_ads = pass.outside_ads.into_values().collect();
     p.idle_budget = idle_budget(&p.campaigns);
     p.missing_reports = missing_reports(&p.reports);
     p
@@ -200,12 +201,31 @@ struct Pass {
     networks: BTreeMap<usize, Vec<(Network, Metrics)>>,
     /// What the campaign and by-day reports say of each campaign outside the run, by name.
     outside: BTreeMap<String, OutsideRows>,
+    /// The ads report rows of those campaigns, by name. Kept apart from `outside`: a campaign
+    /// that only the ads report names has no status, and an entry with none counts toward the cap.
+    outside_ads: BTreeMap<String, CampaignPerf>,
 }
 
 impl Pass {
+    /// The ads of a campaign outside the run, for `lock_final_urls` alone.
+    fn outside_ad(&mut self, name: &str, row: &Row) {
+        let c = self
+            .outside_ads
+            .entry(normalize(name))
+            .or_insert_with(|| CampaignPerf {
+                name: name.to_string(),
+                ..Default::default()
+            });
+        group(c, &row.text(AD_GROUP)).ads.push(ad(row));
+    }
+
     /// The totals and status of a campaign outside the run. Only the campaign reports are read:
     /// nothing else of it reaches the agents.
     fn outside_row(&mut self, kind: ReportKind, name: &str, row: &Row) {
+        if kind == ReportKind::Ads {
+            self.outside_ad(name, row);
+            return;
+        }
         if !matches!(kind, ReportKind::Campaigns | ReportKind::CampaignsByDay) {
             return;
         }

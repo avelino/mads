@@ -55,6 +55,10 @@ pub struct Performance {
     /// The numbers of the campaigns in `ignored_campaigns`, when a campaigns report has them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outside: Vec<OutsideCampaign>,
+    /// The Ads report rows of campaigns outside the run, by ad group and nothing else. Only
+    /// `lock_final_urls` reads it (E43 on a takeover): it never reaches the agents.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outside_ads: Vec<CampaignPerf>,
     /// Campaigns outside the run that `--pause-outside-run` pauses in the import. Empty without
     /// the flag.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -808,6 +812,14 @@ impl Performance {
     pub fn campaign(&self, name: &str) -> Option<&CampaignPerf> {
         let key = crate::google::normalize(name);
         self.campaigns
+            .iter()
+            .find(|c| crate::google::normalize(&c.name) == key)
+    }
+
+    /// The ads of a campaign outside the run, matched like `campaign`.
+    pub fn outside_ads_of(&self, name: &str) -> Option<&CampaignPerf> {
+        let key = crate::google::normalize(name);
+        self.outside_ads
             .iter()
             .find(|c| crate::google::normalize(&c.name) == key)
     }

@@ -184,10 +184,14 @@ pub(super) fn locked_url<'a>(live: &'a Live, campaign: &str, group: &str) -> Opt
 
 /// The URL of the enabled ad of the group with the most impressions in the Ads report (the first
 /// one on a tie). An ad with no status counts as running, like a campaign outside the run. The
-/// report reads an asset group of Demand Gen as an ad group.
+/// report reads an asset group of Demand Gen as an ad group. A campaign the plan takes over from
+/// outside the run is read from the Ads rows kept for it.
 fn live_url<'a>(live: &'a Live, campaign: &str, group: &str) -> Option<&'a str> {
     let key = normalize(group);
-    let perf = live.performance.campaign(campaign)?;
+    let perf = live
+        .performance
+        .campaign(campaign)
+        .or_else(|| live.performance.outside_ads_of(campaign))?;
     let running = |ad: &&AdPerf| {
         !matches!(ad.status, Some(LiveStatus::Paused | LiveStatus::Removed))
             && !ad.final_url.trim().is_empty()

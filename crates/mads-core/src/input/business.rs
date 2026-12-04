@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 use serde::{Deserialize, Serialize};
 
@@ -122,6 +122,20 @@ struct RawExport {
     decimal_comma: Option<bool>,
 }
 
+/// `lock_budget` is a list of names (hold the live budget) or a table of name to daily budget.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawLockBudget {
+    Names(Vec<String>),
+    Values(BTreeMap<String, f64>),
+}
+
+impl Default for RawLockBudget {
+    fn default() -> Self {
+        Self::Names(Vec::new())
+    }
+}
+
 /// Optional `[guardrails]`: limits `mads optimize` may not cross.
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -130,7 +144,7 @@ struct RawGuardrails {
     #[serde(default)]
     no_budget_increase: Vec<String>,
     #[serde(default)]
-    lock_budget: Vec<String>,
+    lock_budget: RawLockBudget,
     #[serde(default)]
     lock_final_urls: bool,
     #[serde(default)]
@@ -654,9 +668,13 @@ pub struct Guardrails {
     /// Campaigns that never get a daily budget above the one they run with.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub no_budget_increase: Vec<String>,
-    /// Campaigns whose daily budget never changes, up or down.
+    /// Campaigns whose daily budget never changes, up or down: they hold the budget they run with.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lock_budget: Vec<String>,
+    /// Campaigns held at a daily budget the advertiser sets (the table form of `lock_budget`),
+    /// keyed by the name as written.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lock_budget_at: BTreeMap<String, Cents>,
     /// A final URL a group ran with stays as it is.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lock_final_urls: bool,
@@ -690,12 +708,23 @@ impl Guardrails {
             .any(|n| crate::google::normalize(n) == name)
     }
 
-    /// True when `name` is in `lock_budget`, compared through `normalize`.
+    /// True when `name` is in `lock_budget`, in either form, compared through `normalize`.
     pub fn locks_budget(&self, name: &str) -> bool {
         let name = crate::google::normalize(name);
         self.lock_budget
             .iter()
             .any(|n| crate::google::normalize(n) == name)
+            || self.locked_value(&name).is_some()
+    }
+
+    /// The daily budget the table form of `lock_budget` sets for `name`, compared through
+    /// `normalize`. None for the list form: that one holds the live budget.
+    pub fn locked_value(&self, name: &str) -> Option<Cents> {
+        let name = crate::google::normalize(name);
+        self.lock_budget_at
+            .iter()
+            .find(|(n, _)| crate::google::normalize(n) == name)
+            .map(|(_, v)| *v)
     }
 }
 
@@ -969,12 +998,19 @@ fn check_guardrails(raw: RawGuardrails, daily: Cents) -> Result<Guardrails, Inpu
         })
         .transpose()?;
     check_campaign_names("guardrails.no_budget_increase", &raw.no_budget_increase)?;
-    check_campaign_names("guardrails.lock_budget", &raw.lock_budget)?;
+    let (lock_budget, lock_budget_at) = match raw.lock_budget {
+        RawLockBudget::Names(names) => {
+            check_campaign_names("guardrails.lock_budget", &names)?;
+            (names, BTreeMap::new())
+        }
+        RawLockBudget::Values(values) => (Vec::new(), check_locked_values(values)?),
+    };
     let final_url_allow = check_final_url_allow(raw.final_url_allow)?;
     Ok(Guardrails {
         max_account_daily,
         no_budget_increase: raw.no_budget_increase,
-        lock_budget: raw.lock_budget,
+        lock_budget,
+        lock_budget_at,
         lock_final_urls: raw.lock_final_urls,
         final_url_allow,
         lock_networks: raw.lock_networks,
@@ -1004,6 +1040,28 @@ fn check_final_url_allow(urls: Vec<String>) -> Result<Vec<String>, InputError> {
         }
         seen.push(page);
         out.push(url.to_string());
+    }
+    Ok(out)
+}
+
+/// The table form of `lock_budget`: each name like a list entry, each value a money key, no name
+/// repeated once folded by `normalize`.
+fn check_locked_values(
+    values: BTreeMap<String, f64>,
+) -> Result<BTreeMap<String, Cents>, InputError> {
+    let mut seen = Vec::new();
+    let mut out = BTreeMap::new();
+    for (name, v) in values {
+        let key = format!("guardrails.lock_budget.{name}");
+        check_len(&key, &name, 1, 80)?;
+        let cents = Cents::from_f64(v)
+            .ok_or_else(|| invalid(&key, "must be greater than 0 with at most 2 decimals"))?;
+        let folded = crate::google::normalize(&name);
+        if seen.contains(&folded) {
+            return Err(invalid(&key, "repeats another campaign"));
+        }
+        seen.push(folded);
+        out.insert(name, cents);
     }
     Ok(out)
 }
@@ -1446,6 +1504,99 @@ currency = "BRL"
         );
         let g = parse_input_toml(&both).unwrap().guardrails;
         assert!(g.blocks_increase("Brand") && g.locks_budget("Brand"));
+    }
+
+    fn lock_table(body: &str) -> String {
+        format!("{MINIMAL}\n[guardrails]\nlock_budget = {{ {body} }}\n")
+    }
+
+    #[test]
+    fn lock_budget_takes_a_table_of_name_to_daily_budget() {
+        let g = parse_input_toml(&lock_table("\"Acme - Search\" = 616.49"))
+            .unwrap()
+            .guardrails;
+        assert!(g.lock_budget.is_empty());
+        assert_eq!(g.lock_budget_at["Acme - Search"], Cents(61649));
+        assert!(g.locks_budget("  acme -  SEARCH "));
+        assert_eq!(g.locked_value(" ACME - search "), Some(Cents(61649)));
+        assert!(!g.locks_budget("Acme - Brand"));
+        assert_eq!(g.locked_value("Acme - Brand"), None);
+        let whole = parse_input_toml(&lock_table("\"Brand\" = 20"))
+            .unwrap()
+            .guardrails;
+        assert_eq!(whole.locked_value("Brand"), Some(Cents(2000)));
+    }
+
+    #[test]
+    fn the_list_form_has_no_explicit_value() {
+        let toml = format!("{MINIMAL}\n[guardrails]\nlock_budget = [\"Acme - Search\"]\n");
+        let g = parse_input_toml(&toml).unwrap().guardrails;
+        assert!(g.locks_budget("Acme - Search"));
+        assert_eq!(g.locked_value("Acme - Search"), None);
+        assert!(g.lock_budget_at.is_empty());
+        let json = serde_json::to_value(&g).unwrap();
+        assert_eq!(json, serde_json::json!({"lock_budget": ["Acme - Search"]}));
+    }
+
+    #[test]
+    fn the_table_form_survives_workspace_json() {
+        let g = parse_input_toml(&lock_table("\"Brand\" = 15.5"))
+            .unwrap()
+            .guardrails;
+        let json = serde_json::to_string(&g).unwrap();
+        let back: Guardrails = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, g);
+    }
+
+    #[test]
+    fn lock_budget_values_are_money_keys() {
+        for bad in ["0", "-5", "1.234"] {
+            let toml = lock_table(&format!("\"Acme - Search\" = {bad}"));
+            assert_eq!(
+                err_key(&toml),
+                "guardrails.lock_budget.Acme - Search",
+                "value {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn lock_budget_table_names_are_checked_like_the_list() {
+        let blank = lock_table("\"\" = 10");
+        assert_eq!(err_key(&blank), "guardrails.lock_budget.");
+        let long = lock_table(&format!("\"{}\" = 10", "x".repeat(81)));
+        assert!(err_key(&long).starts_with("guardrails.lock_budget."));
+        let twice = lock_table("\"Brand\" = 10, \" brand \" = 12");
+        match parse_input_toml(&twice) {
+            Err(InputError::Invalid { key, message }) => {
+                assert!(key.starts_with("guardrails.lock_budget."), "{key}");
+                assert_eq!(message, "repeats another campaign");
+            }
+            other => panic!("expected Invalid, got {other:?}"),
+        }
+        let same = lock_table("\"Brand\" = 10, \"Brand\" = 12");
+        assert!(matches!(parse_input_toml(&same), Err(InputError::Parse(_))));
+    }
+
+    #[test]
+    fn a_table_name_in_no_budget_increase_is_blocked_and_locked() {
+        let toml = format!(
+            "{MINIMAL}\n[guardrails]\nno_budget_increase = [\"Brand\"]\nlock_budget = {{ \"Brand\" = 25 }}\n"
+        );
+        let g = parse_input_toml(&toml).unwrap().guardrails;
+        assert!(g.blocks_increase("Brand") && g.locks_budget("Brand"));
+    }
+
+    #[test]
+    fn parse_guardrails_toml_reads_the_table_form() {
+        let text = "[guardrails]\nlock_budget = { \"Brand\" = 18.5 }\n";
+        let g = parse_guardrails_toml(text, Cents(5000)).unwrap();
+        assert_eq!(g.locked_value("brand"), Some(Cents(1850)));
+        let bad = "[guardrails]\nlock_budget = { \"Brand\" = 0 }\n";
+        match parse_guardrails_toml(bad, Cents(5000)) {
+            Err(InputError::Invalid { key, .. }) => assert_eq!(key, "guardrails.lock_budget.Brand"),
+            other => panic!("expected Invalid, got {other:?}"),
+        }
     }
 
     #[test]

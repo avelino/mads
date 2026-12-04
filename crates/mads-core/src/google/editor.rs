@@ -313,6 +313,17 @@ pub(crate) fn outside_to_pause<'a>(live: &'a Live, new: &Account) -> Vec<&'a str
         .collect()
 }
 
+/// Campaigns outside the run that `--outside-budget` gives a new daily budget, with it. A
+/// campaign the new account names is the plan's and takes its budget from there.
+pub(crate) fn outside_budgets<'a>(live: &'a Live, new: &Account) -> Vec<(&'a str, Cents)> {
+    live.performance
+        .outside_budget
+        .iter()
+        .filter(|b| !new.campaigns.iter().any(|c| same_name(&c.name, &b.name)))
+        .map(|b| (b.name.as_str(), b.daily))
+        .collect()
+}
+
 /// Ad groups the reports show enabled in a campaign that the run being optimized does not have:
 /// an older import left them serving next to this run's groups, competing for the same searches.
 pub(crate) fn stray_groups<'a>(live: &'a Live, old: &Campaign) -> Vec<&'a str> {
@@ -791,6 +802,13 @@ impl Ctx<'_> {
             Row::default()
                 .set("Campaign", name)
                 .set("Campaign Status", PAUSED)
+        }));
+        // Only the budget: an empty status and type leave the rest of the campaign as it is.
+        rows.extend(outside_budgets(live, new).into_iter().map(|(name, daily)| {
+            Row::default()
+                .set("Campaign", name)
+                .set("Budget", money(daily))
+                .set("Budget type", "Daily")
         }));
         rows
     }
@@ -1683,6 +1701,62 @@ mod tests {
         assert_eq!(
             others(&base),
             [("Antiga".to_string(), "Paused".to_string())]
+        );
+    }
+
+    #[test]
+    fn an_outside_campaign_with_a_planned_budget_gets_a_budget_only_row() {
+        let catalogo = || search("Catalogo", &[("tintos", &["malbec"])]);
+        let new = Account {
+            brand_kit: None,
+            campaigns: vec![catalogo()],
+        };
+        let mut base = live(vec![catalogo()], &[("catalogo", LiveStatus::Enabled)]);
+        base.performance.outside = vec![crate::perf::OutsideCampaign {
+            name: "Antiga".into(),
+            live_status: Some(LiveStatus::Enabled),
+            budget: Some(145.71),
+            ..Default::default()
+        }];
+        base.performance.outside_budget = vec![crate::perf::OutsideBudget {
+            name: "Antiga".into(),
+            daily: Cents(1500),
+        }];
+        let rows = |new: &Account| {
+            let file = export_editor_live(&crate::testutil::input(), new, Some(&base)).unwrap();
+            read_editor(&file.bytes)
+                .unwrap()
+                .into_iter()
+                .filter(|r| r.get("Campaign").map(String::as_str) == Some("Antiga"))
+                .collect::<Vec<_>>()
+        };
+        let found = rows(&new);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let cells: Vec<(&str, &str)> = found[0]
+            .iter()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(
+            cells,
+            [
+                ("Budget", "15.00"),
+                ("Budget type", "Daily"),
+                ("Campaign", "Antiga")
+            ]
+        );
+
+        // A plan that takes the name over writes the budget of the plan, not this row.
+        let taken = Account {
+            brand_kit: None,
+            campaigns: vec![catalogo(), search("antiga", &[("g", &["k"])])],
+        };
+        let found = rows(&taken);
+        assert!(
+            found
+                .iter()
+                .all(|r| r.get("Budget").is_none_or(|b| b != "15.00")),
+            "{found:?}"
         );
     }
 

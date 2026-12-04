@@ -701,6 +701,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn force_keeps_the_table_form_of_lock_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = OLD_TOML.replace(
+            "lock_budget = [\"Old - Search\"]",
+            "lock_budget = { \"Old - Search\" = 616.49 }",
+        );
+        std::fs::write(dir.path().join("business.toml"), old).unwrap();
+        let mut c = cfg(&dir);
+        c.force = true;
+        let (r, _) = run(c, driver(json!({"init": [good_script()]}))).await;
+        assert_eq!(r.unwrap().exit_code, 0);
+        let input = load_input(&dir.path().join("business.toml")).unwrap();
+        assert!(input.guardrails.lock_budget.is_empty());
+        assert_eq!(
+            input.guardrails.locked_value("old - search"),
+            Some(Cents(61649))
+        );
+        assert_eq!(input.guardrails.no_budget_increase, ["Old - Brand"]);
+    }
+
+    #[tokio::test]
     async fn force_drops_a_kept_cap_below_the_new_budget() {
         let dir = tempfile::tempdir().unwrap();
         let old = OLD_TOML.replace("max_account_daily = 9999.0", "max_account_daily = 10.0");

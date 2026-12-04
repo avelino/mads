@@ -109,6 +109,7 @@ Compares the new account with the account that ran. One block per campaign.
 | `**<name>** is paused in Google Ads and comes enabled` | The live campaign was paused and the import enables it. |
 | `**<name>**: dropped, paused by the Editor import.` | The plan no longer has it. |
 | `**<name>**: outside this run, paused by the import (--pause-outside-run).` | Written only with that flag. |
+| `**<name>**: outside this run, daily budget <old> to <new> by the import (--outside-budget).` | Written only with that flag. When the reports give no budget for the campaign, the line reads `daily budget set to <new>`. The campaign is left out of the list of campaigns left as they are. |
 
 ## Validation
 

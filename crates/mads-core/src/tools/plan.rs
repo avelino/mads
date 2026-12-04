@@ -734,8 +734,9 @@ fn check_live_app_stores(campaigns: &[Campaign], live: &Live, issues: &mut Vec<I
 }
 
 /// E27: a campaign that is stalled or spends without conversions gets no more budget than it
-/// ran with. A campaign of `lock_budget` whose budget is known is left to E44, because both
-/// limits could not hold at once. One with no known budget has no E44, so it keeps E27. On a live
+/// ran with. A campaign of `lock_budget` whose budget is known, or that the table form holds at a
+/// value, is left to E44, because both limits could not hold at once. A list entry with no known
+/// budget has no E44, so it keeps E27. On a live
 /// account the plan kept 50 a day on a Demand Gen with no ads for 15 days and grew Search clicks
 /// nobody could measure, while the App campaign converted at its budget limit.
 fn check_live_budgets(campaigns: &[Campaign], live: &Live, input: &Input, issues: &mut Vec<Issue>) {

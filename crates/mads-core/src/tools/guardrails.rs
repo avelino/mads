@@ -18,8 +18,8 @@ pub(super) fn check(campaigns: &[Campaign], live: &Live, g: &Guardrails, issues:
 }
 
 /// E41: the run plus the enabled campaigns outside it stay under `max_account_daily`. The
-/// campaigns outside keep the budget they have: the plan cannot lower them, so the whole raise
-/// is paid by the plan. An enabled campaign outside with no budget in the reports is a spend
+/// campaigns outside keep the budget they have, or the one `--outside-budget` gives them: the
+/// plan cannot change them, so the whole raise is paid by the plan. An enabled campaign outside with no budget in the reports is a spend
 /// nobody can count, so it fails the check instead of counting as 0.
 fn account_cap(campaigns: &[Campaign], live: &Live, g: &Guardrails, issues: &mut Vec<Issue>) {
     let Some(cap) = g.max_account_daily else {
@@ -53,8 +53,8 @@ fn outside_spend(campaigns: &[Campaign], live: &Live) -> (Cents, Vec<String>) {
     let (mut sum, mut unknown) = (Cents(0), Vec::new());
     let own = |name: &str| planned.contains(&normalize(name));
     for o in live.performance.outside_running().filter(|o| !own(&o.name)) {
-        match o.budget {
-            Some(b) => sum = Cents(sum.0 + (b * 100.0).round() as u64),
+        match live.performance.outside_daily(o) {
+            Some(b) => sum = Cents(sum.0 + b.0),
             None => unknown.push(o.name.clone()),
         }
     }
@@ -112,29 +112,53 @@ fn no_increase(campaigns: &[Campaign], live: &Live, g: &Guardrails, issues: &mut
     }
 }
 
-/// True when `lock_budget` really holds a campaign: it is listed and its budget is known, so E44
-/// can check it. E27 and the `budget_cap` of `get_business` ask this too, so they step aside only
-/// where the lock is enforced and keep their limit where it is not.
-pub(super) fn holds_budget(live: &Live, g: &Guardrails, name: &str) -> bool {
-    g.locks_budget(name) && current_budget(live, name).is_some()
+/// The daily budget `lock_budget` holds a campaign at: the value the table form sets, else the
+/// budget it runs with now. None when the campaign is not locked, or the list form locks one no
+/// source knows the budget of.
+pub(super) fn locked_target(live: &Live, g: &Guardrails, name: &str) -> Option<Cents> {
+    if !g.locks_budget(name) {
+        return None;
+    }
+    g.locked_value(name).or_else(|| current_budget(live, name))
 }
 
-/// E44: a campaign of `lock_budget` keeps the budget it runs with, up or down. One with no known
-/// budget is not checked. `budget.daily` is fixed for the run, so the rest of it goes to the
-/// other campaigns of the plan.
+/// True when `lock_budget` really holds a campaign: it is listed and its target is known, so E44
+/// can check it. The table form always knows it, the list form only when the live budget is known.
+/// E27 and the `budget_cap` of `get_business` ask this too, so they step aside only where the lock
+/// is enforced and keep their limit where it is not.
+pub(super) fn holds_budget(live: &Live, g: &Guardrails, name: &str) -> bool {
+    locked_target(live, g, name).is_some()
+}
+
+/// E44: a campaign of `lock_budget` keeps its target, up or down: the value the table form sets,
+/// else the budget it runs with. A list entry with no known budget is not checked. `budget.daily`
+/// is fixed for the run, so the rest of it goes to the other campaigns of the plan.
 fn locked_budget(campaigns: &[Campaign], live: &Live, g: &Guardrails, issues: &mut Vec<Issue>) {
     for (i, c) in campaigns.iter().enumerate() {
-        if !g.locks_budget(&c.name) {
-            continue;
-        }
-        let Some(now) = current_budget(live, &c.name).filter(|now| c.daily_budget != *now) else {
+        let Some(target) = locked_target(live, g, &c.name).filter(|t| c.daily_budget != *t) else {
             continue;
         };
-        let msg = format!(
-            "'{}' is in guardrails.lock_budget: leave its daily budget at {}, and split the rest of budget.daily among the other campaigns (if budget.daily cannot hold the locked budgets, rerun with a higher --daily-budget)",
-            c.name,
-            cents_to_f64(now)
-        );
+        let rest = "and split the rest of budget.daily among the other campaigns (if budget.daily cannot hold the locked budgets, rerun with a higher --daily-budget)";
+        let msg = match (g.locked_value(&c.name), current_budget(live, &c.name)) {
+            (Some(_), Some(now)) => format!(
+                "'{}' is in guardrails.lock_budget at {}: set its daily budget to {} (it runs with {}), {rest}",
+                c.name,
+                cents_to_f64(target),
+                cents_to_f64(target),
+                cents_to_f64(now)
+            ),
+            (Some(_), None) => format!(
+                "'{}' is in guardrails.lock_budget at {}: set its daily budget to {}, {rest}",
+                c.name,
+                cents_to_f64(target),
+                cents_to_f64(target)
+            ),
+            (None, _) => format!(
+                "'{}' is in guardrails.lock_budget: leave its daily budget at {}, {rest}",
+                c.name,
+                cents_to_f64(target)
+            ),
+        };
         issues.push(Issue::error(
             "E44",
             format!("campaigns[{i}].daily_budget"),
@@ -224,23 +248,28 @@ pub(super) fn view(input: &Input, live: &Live) -> Option<Value> {
         out["outside_daily"] = json!(cents_to_f64(outside));
         out["room_for_the_run"] = json!(cents_to_f64(Cents(cap.0.saturating_sub(outside.0))));
     }
-    for (key, names) in [
-        ("no_budget_increase", &g.no_budget_increase),
-        ("lock_budget", &g.lock_budget),
-    ] {
-        if !names.is_empty() {
-            out[key] = json!(with_budgets(live, names));
-        }
+    if !g.no_budget_increase.is_empty() {
+        out["no_budget_increase"] = json!(with_budgets(live, &g.no_budget_increase));
+    }
+    let mut locked = with_budgets(live, &g.lock_budget);
+    for (name, value) in &g.lock_budget_at {
+        let mut entry = with_budget(live, name);
+        entry["locked_budget"] = json!(cents_to_f64(*value));
+        locked.push(entry);
+    }
+    if !locked.is_empty() {
+        out["lock_budget"] = json!(locked);
     }
     Some(out)
 }
 
 /// Each listed campaign with the daily budget it runs with, null when no source knows it.
 fn with_budgets(live: &Live, names: &[String]) -> Vec<Value> {
-    names
-        .iter()
-        .map(|name| json!({"name": name, "daily_budget": current_budget(live, name).map(cents_to_f64)}))
-        .collect()
+    names.iter().map(|name| with_budget(live, name)).collect()
+}
+
+fn with_budget(live: &Live, name: &str) -> Value {
+    json!({"name": name, "daily_budget": current_budget(live, name).map(cents_to_f64)})
 }
 
 #[cfg(test)]

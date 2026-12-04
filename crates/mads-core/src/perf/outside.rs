@@ -58,7 +58,7 @@ fn is_blind(c: &CampaignPerf, share: Option<f64>) -> bool {
 /// budget.
 pub fn no_budget_message(names: &str) -> String {
     format!(
-        "guardrails.max_account_daily is set and these enabled campaigns outside the run have no daily budget in the reports: {names}: export a campaigns report with the budget column, or pass --pause-outside-run to pause them"
+        "guardrails.max_account_daily is set and these enabled campaigns outside the run have no daily budget in the reports: {names}: export a campaigns report with the budget column, or pass --pause-outside-run to pause them, or --outside-budget <campaign>=<amount> to give one a budget"
     )
 }
 
@@ -80,13 +80,30 @@ impl Performance {
     /// the campaigns report reads. Paused and removed campaigns, and the ones
     /// `--pause-outside-run` pauses, count nothing. A campaign with no status counts: a cap
     /// that undercounts is worse than one that asks.
+    /// A campaign `--outside-budget` gives a budget counts that amount.
     pub fn outside_enabled_daily(&self) -> Cents {
         let cents = self
             .outside_running()
-            .filter_map(|o| o.budget)
-            .map(|b| (b * 100.0).round() as u64)
+            .filter_map(|o| self.outside_daily(o))
+            .map(|c| c.0)
             .sum();
         Cents(cents)
+    }
+
+    /// The budget `--outside-budget` gives the campaign, if it does.
+    pub fn planned_outside_budget(&self, name: &str) -> Option<Cents> {
+        let key = crate::google::normalize(name);
+        self.outside_budget
+            .iter()
+            .find(|b| crate::google::normalize(&b.name) == key)
+            .map(|b| b.daily)
+    }
+
+    /// What a campaign outside the run spends a day after the import: the budget `--outside-budget`
+    /// gives it, else the one the reports read. None when no source has it.
+    pub fn outside_daily(&self, o: &OutsideCampaign) -> Option<Cents> {
+        self.planned_outside_budget(&o.name)
+            .or_else(|| o.budget.map(|b| Cents((b * 100.0).round() as u64)))
     }
 
     /// The campaigns outside the run that still spend after the import: not paused, not removed
@@ -107,7 +124,7 @@ impl Performance {
     /// they spend is unknown, so a cap on the account cannot be checked.
     pub fn outside_without_budget(&self) -> Vec<&str> {
         self.outside_running()
-            .filter(|o| o.budget.is_none())
+            .filter(|o| self.outside_daily(o).is_none())
             .map(|o| o.name.as_str())
             .collect()
     }
@@ -146,6 +163,7 @@ impl Performance {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::perf::OutsideBudget;
 
     fn campaign(name: &str, status: LiveStatus, cost: f64, clicks: u64, conv: f64) -> CampaignPerf {
         CampaignPerf {
@@ -281,6 +299,40 @@ mod tests {
         assert_eq!(p.outside_enabled_daily(), Cents(3550 + 4000));
         p.pause_outside_run = vec!["acme - flagged".into()];
         assert_eq!(p.outside_enabled_daily(), Cents(3550));
+    }
+
+    #[test]
+    fn a_planned_budget_counts_in_place_of_the_live_one() {
+        let at = |name: &str, budget: Option<f64>| {
+            let mut c = campaign(name, LiveStatus::Enabled, 0.0, 0, 0.0);
+            c.budget = budget;
+            c
+        };
+        let rows = vec![
+            at("Acme - Legacy", Some(145.71)),
+            at("Acme - Other", Some(10.0)),
+            at("Acme - No budget", None),
+        ];
+        let mut p = Performance {
+            outside: summarize(rows, &[]),
+            ..Default::default()
+        };
+        assert_eq!(p.outside_enabled_daily(), Cents(14571 + 1000));
+        assert_eq!(p.outside_without_budget(), ["Acme - No budget"]);
+        p.outside_budget = vec![
+            OutsideBudget {
+                name: "Acme - Legacy".into(),
+                daily: Cents(1500),
+            },
+            OutsideBudget {
+                name: "Acme - No budget".into(),
+                daily: Cents(700),
+            },
+        ];
+        assert_eq!(p.outside_enabled_daily(), Cents(1500 + 1000 + 700));
+        assert!(p.outside_without_budget().is_empty());
+        assert_eq!(p.planned_outside_budget("acme - legacy"), Some(Cents(1500)));
+        assert_eq!(p.planned_outside_budget("Acme - Other"), None);
     }
 
     #[test]

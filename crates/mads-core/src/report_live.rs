@@ -4,13 +4,14 @@ use std::fmt::Write as _;
 
 use crate::{
     google::{
-        Account, AdGroup, AssetGroup, Campaign, CampaignKind, Dropped, Keyword, MAX_ENABLED_RSA,
-        Pin, dropped_items, gone_keywords, normalize, outside_to_pause, stray_in,
+        Account, AdGroup, AssetGroup, Campaign, CampaignKind, Cents, Dropped, Keyword,
+        MAX_ENABLED_RSA, Pin, dropped_items, gone_keywords, normalize, outside_budgets,
+        outside_to_pause, stray_in,
     },
     input::page_key,
     perf::{
-        AD_TEST_DAYS, DRIFT_SOURCE, Drift, JUDGE_CONVERSIONS, Live, LiveStatus, THIN_CLICKS,
-        THIN_DAYS,
+        AD_TEST_DAYS, DRIFT_SOURCE, Drift, JUDGE_CONVERSIONS, Live, LiveStatus, OutsideCampaign,
+        THIN_CLICKS, THIN_DAYS,
     },
 };
 
@@ -42,7 +43,7 @@ pub(crate) fn performance(md: &mut String, live: &Live) {
     let left: Vec<&str> = p
         .ignored_campaigns
         .iter()
-        .filter(|n| !p.is_paused_outside(n))
+        .filter(|n| !p.is_paused_outside(n) && p.planned_outside_budget(n).is_none())
         .map(String::as_str)
         .collect();
     if !left.is_empty() {
@@ -131,6 +132,27 @@ pub(crate) fn changes(md: &mut String, live: &Live, account: &Account, comma: bo
         let _ = writeln!(
             md,
             "**{name}**: outside this run, paused by the import (`--pause-outside-run`).\n"
+        );
+    }
+    for (name, daily) in outside_budgets(live, account) {
+        let now = daily.format_cpc(comma);
+        let line = match live
+            .performance
+            .outside
+            .iter()
+            .find(|o| same(&o.name, name))
+        {
+            Some(OutsideCampaign {
+                budget: Some(b), ..
+            }) => {
+                let was = Cents((b * 100.0).round() as u64).format_cpc(comma);
+                format!("daily budget {was} to {now}")
+            }
+            _ => format!("daily budget set to {now}"),
+        };
+        let _ = writeln!(
+            md,
+            "**{name}**: outside this run, {line} by the import (`--outside-budget`).\n"
         );
     }
 }
@@ -1230,5 +1252,38 @@ mod tests {
             md.contains("**Rotulos antigo**: outside this run, paused by the import"),
             "{md}"
         );
+    }
+
+    #[test]
+    fn an_outside_budget_is_in_the_report_and_not_among_the_campaigns_left_alone() {
+        let (mut live, new) = fixture();
+        let outside = |name: &str, budget| crate::perf::OutsideCampaign {
+            name: name.into(),
+            live_status: Some(LiveStatus::Enabled),
+            budget,
+            ..Default::default()
+        };
+        live.performance.outside = vec![
+            outside("Rotulos antigo", Some(145.71)),
+            outside("Sem orcamento", None),
+        ];
+        live.performance.ignored_campaigns = vec!["Rotulos antigo".into(), "Sem orcamento".into()];
+        live.performance.outside_budget = ["Rotulos antigo", "Sem orcamento"]
+            .map(|name| crate::perf::OutsideBudget {
+                name: name.into(),
+                daily: Cents(1500),
+            })
+            .to_vec();
+        let mut md = String::new();
+        changes(&mut md, &live, &new, true);
+        for needle in [
+            "**Rotulos antigo**: outside this run, daily budget 145,71 to 15,00 by the import (`--outside-budget`).",
+            "**Sem orcamento**: outside this run, daily budget set to 15,00 by the import (`--outside-budget`).",
+        ] {
+            assert!(md.contains(needle), "missing {needle} in\n{md}");
+        }
+        let mut md = String::new();
+        performance(&mut md, &live);
+        assert!(!md.contains("left as they are"), "{md}");
     }
 }

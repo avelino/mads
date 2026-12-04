@@ -312,6 +312,7 @@ mod tests {
             "W16",
             "no A/B",
             "pauses the old one",
+            "keep the ad",
         ] {
             assert!(m.system.contains(needle), "image prompt misses {needle}");
         }

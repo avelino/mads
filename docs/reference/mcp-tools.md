@@ -273,6 +273,7 @@ Only in `mads optimize`. Read only. Works for Search, Performance Max, Demand Ge
 | `performance.cost_without_conversions` | Cost of terms with no conversion. |
 | `performance.assets` | Labels Google gave the texts. Only when an assets report was read. |
 | `performance.metrics` | Group totals. Only when an ad groups report was read. |
+| `keep_ad` | A sentence, only on an App asset group that converts with texts rated Low as its only finding. Sending `live.headlines`, `live.long_headlines` and `live.descriptions` to `upsert_asset_group` unchanged keeps the ad and passes `E40`. |
 
 Metrics with a zero or missing value are left out. A name that neither the run nor the reports know fails with `NOT_FOUND`, and the message lists the groups that ran.
 

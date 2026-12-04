@@ -34,7 +34,7 @@ Move budget toward campaigns that bring customers at a lower cost and away from 
 
 Ads:
 
-- `performance` and `live_rules` rate the ads of a group too: a line `ads` in `live_rules`, and the findings `LowAssets`, `TrailingAd` and `NoBestAsset` per ad group or asset group, for Search, image and App campaigns alike. Ad strength is not a reason to rewrite an ad: only a `TrailingAd` with enough sample or a text rated Low is. The ad texts are written by the campaign agents, not by you.
+- `performance` and `live_rules` rate the ads of a group too: a line `ads` in `live_rules`, and the findings `LowAssets`, `TrailingAd` and `NoBestAsset` per ad group or asset group, for Search, image and App campaigns alike. Ad strength is not a reason to rewrite an ad: only a `TrailingAd` with enough sample or a text rated Low is. The ad texts are written by the campaign agents, not by you. A converting App ad with texts rated Low as its only finding is kept: its campaign agent sends the texts as they ran and the import leaves the ad alone.
 - Plan around them, not against them: keep the ad groups and asset groups with a text rated Best or Good, or that converted, since a new name drops the ad and its history (`E25`). Do not merge or rename a group only to rewrite its ad.
 - Put in the `rationale` of a campaign the ad numbers behind a change of structure (ads that trail the best ad of their group, assets rated Low, impressions, clicks, cost, conversions), the same way you cite days, cost and clicks.
 - A thin campaign has no findings: its ads are not judged.

@@ -183,7 +183,8 @@ What it does with them.
 - It leaves texts rated Learning or Pending alone. They have no verdict yet.
 - A campaign with little data gets no ad findings.
 - A Search rewrite runs as a test. The new ad comes in enabled next to the old one and both serve for 28 days, so a weak guess does not cost you a working ad. The file pauses an ad only for a finding: the old Search ad when it ran texts Google rates Low or trails the best ad of its group, and any other live ad that trails it. When the group already serves three ads and no ad has a finding, the new ad is left out of the files and nothing is paused, because Google allows three enabled ads in a group. The report says so in one line.
-- An App or Demand Gen ad whose texts change still replaces the old one: the file pauses it. Running those as a test is follow-up work.
+- An App ad group that converts (10 conversions or more in the reports, in a campaign with enough data) and whose only reason to rewrite is texts rated Low keeps its ad. The file has no new ad and no `Paused` row, and the report lists the Low texts so you swap them by hand in Google Ads. The ad group converts according to its ad group report, or else its ads report. With neither, the swap below happens. The agent of the asset group keeps the ad by sending its texts back exactly as they ran, which `E40` lets through because nothing changes. If you already swapped those texts in Google Ads and the Assets report shows it, the import leaves the ad alone too, and the report says the ad changed since the last run: start the next run from a fresh base run, or edit the ad by hand.
+- Any other App or Demand Gen ad whose texts change still replaces the old one: the file pauses it. Running those as a test is follow-up work.
 
 See the [Editor file](../reference/editor-file.md#rows-added-by-an-optimize-run).
 
@@ -228,7 +229,7 @@ Do not upload the files in `google-ads/bulk/`, on the web or in Editor. They wou
 Two things stay as they are after the import, so check them in the Editor preview.
 
 - A responsive search ad with new texts comes in enabled next to the old one, and the old one stays enabled. After 28 days compare the two in Google Ads and pause the weaker by hand. Mads cannot see when a test began, so it does not end one for you. When the old ad ran texts Google rates Low, the file also carries a `Paused` row for it. Editor has no key for an ad in an import file, so the row names the old ad by its content. Check in the preview that this old ad shows as paused.
-- An App or Demand Gen ad with new texts comes with a `Paused` row for the old ad.
+- An App or Demand Gen ad with new texts comes with a `Paused` row for the old ad, except an App ad that converts and only has Low texts: it stays as it is and the report lists the texts to swap by hand.
 - A negative keyword the new run dropped stays in Google Ads. Remove it by hand.
 
 With `--layout drive-folders`, `optimize` writes the ads automation package instead of the Editor file. See [Use the automation package](use-the-automation-package.md).

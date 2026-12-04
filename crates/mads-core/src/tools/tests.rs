@@ -2520,6 +2520,111 @@ async fn an_app_asset_group_gets_back_a_best_text_it_dropped_w16() {
     assert!(g.headlines.iter().any(|h| h == "Titulo numero 1"));
 }
 
+/// An App campaign "Vinellu - App" whose group "app" ran with five headlines and one description,
+/// "Titulo numero 1" rated Low, and `conversions` in the group report. The campaign is not thin.
+async fn app_live_tools(conversions: f64) -> (SharedWorkspace, MissionTools) {
+    let mut p = image_plan_args();
+    p["campaigns"][1] = json!({"name": "Vinellu - App", "kind": "app_installs", "intent": "generic",
+        "daily_budget": 20.0, "bid_strategy": {"type": "maximize_conversions"}, "rationale": "instalacoes",
+        "ad_groups": [{"name": "app", "theme": "app de vinhos"}]});
+    let (ws, out) = plan_with(app_input(), p).await;
+    assert!(!out.is_error, "{}", out.content);
+    let kind = || MissionKind::Campaign {
+        slug: "vinellu-app".into(),
+    };
+    let first = MissionTools::new(ws.clone(), kind(), image_settings(), None)
+        .await
+        .unwrap();
+    let out = first
+        .call("upsert_asset_group", app_group_args(&texts("Titulo", 5)))
+        .await;
+    assert!(!out.is_error, "{}", out.content);
+    {
+        let mut guard = ws.lock().await;
+        let baseline = guard.account.clone();
+        let table = |csv: String| crate::perf::read_table(csv.as_bytes());
+        let conv = format!("{conversions:.2}").replace('.', ",");
+        let files = vec![
+            ("c.csv".to_string(), table("Status da campanha,Campanha,Orçamento,Custo,Conversões,Impr.,Cliques\nAtivada,Vinellu - App,\"20,00\",\"40,00\",\"100,00\",\"1.200\",35\n".into())),
+            ("g.csv".to_string(), table(format!("Grupo de anúncios,Campanha,Custo,Conversões,Impr.,Cliques\napp,Vinellu - App,\"40,00\",\"{conv}\",\"1.200\",35\n"))),
+            ("r.csv".to_string(), table("Recurso,Tipo de campo,Campanha,Grupo de anúncios,Desempenho,Impr.\nTitulo numero 1,Título,Vinellu - App,app,Baixo,200\n".into())),
+        ];
+        let mut performance = crate::perf::digest(&files, &baseline);
+        for c in &mut performance.campaigns {
+            c.thin = false;
+        }
+        guard.live = Some(crate::perf::Live {
+            baseline,
+            performance,
+        });
+    }
+    let t = MissionTools::new(ws.clone(), kind(), image_settings(), None)
+        .await
+        .unwrap();
+    t.call("get_ad_group_performance", json!({"ad_group": "app"}))
+        .await;
+    (ws, t)
+}
+
+fn app_group_args(headlines: &[String]) -> Value {
+    json!({"name": "app", "headlines": headlines, "descriptions": ["Descubra vinhos no app"]})
+}
+
+#[tokio::test]
+async fn a_converting_app_group_keeps_its_ad_through_e40_when_nothing_changes() {
+    let (ws, t) = app_live_tools(crate::perf::AD_JUDGE_CONVERSIONS + 1.0).await;
+    let out = t
+        .call("upsert_asset_group", app_group_args(&texts("Titulo", 5)))
+        .await;
+    assert!(!out.is_error, "{}", out.content);
+    assert!(error_codes(&out).is_empty(), "{}", out.content);
+    let guard = ws.lock().await;
+    assert_eq!(
+        guard.account.campaigns[1].asset_groups[0].headlines,
+        texts("Titulo", 5)
+    );
+}
+
+#[tokio::test]
+async fn a_converting_app_group_with_a_changed_text_still_gets_e40() {
+    let (ws, t) = app_live_tools(crate::perf::AD_JUDGE_CONVERSIONS + 1.0).await;
+    let before = ws.lock().await.account.clone();
+    let mut heads = texts("Titulo", 5);
+    heads[3] = "Outro titulo".into();
+    let out = t.call("upsert_asset_group", app_group_args(&heads)).await;
+    assert_eq!(error_codes(&out), ["E40"], "{}", out.content);
+    assert_eq!(ws.lock().await.account, before);
+}
+
+#[tokio::test]
+async fn an_app_group_below_the_conversion_bar_still_gets_e40_for_a_repeated_low_text() {
+    let (ws, t) = app_live_tools(crate::perf::AD_JUDGE_CONVERSIONS - 1.0).await;
+    let before = ws.lock().await.account.clone();
+    let out = t
+        .call("upsert_asset_group", app_group_args(&texts("Titulo", 5)))
+        .await;
+    assert_eq!(error_codes(&out), ["E40"], "{}", out.content);
+    assert_eq!(ws.lock().await.account, before);
+}
+
+#[tokio::test]
+async fn only_an_app_group_that_may_keep_its_ad_gets_the_keep_ad_hint() {
+    for (conversions, hinted) in [
+        (crate::perf::AD_JUDGE_CONVERSIONS + 1.0, true),
+        (crate::perf::AD_JUDGE_CONVERSIONS - 1.0, false),
+    ] {
+        let (_, t) = app_live_tools(conversions).await;
+        let out = t
+            .call("get_ad_group_performance", json!({"ad_group": "app"}))
+            .await;
+        let r = &out.content["result"];
+        assert_eq!(r.get("keep_ad").is_some(), hinted, "{r}");
+        if hinted {
+            assert!(r["keep_ad"].as_str().unwrap().contains("E40"), "{r}");
+        }
+    }
+}
+
 // ---- optimize: account guardrails (E41 to E44) ----
 
 fn acme_ran(name: &str, budget: u64, group: &str, url: &str) -> crate::google::Campaign {

@@ -239,6 +239,10 @@ pub(super) fn view(input: &Input, live: &Live) -> Option<Value> {
         "lock_final_urls": g.lock_final_urls,
         "lock_networks": g.lock_networks,
     });
+    // Named only when it is on: the prompts read its presence as the advertiser's wish.
+    if g.rewrite_only_on_findings {
+        out["rewrite_only_on_findings"] = json!(true);
+    }
     if g.lock_final_urls && !g.final_url_allow.is_empty() {
         out["final_url_allow"] = json!(g.final_url_allow);
     }

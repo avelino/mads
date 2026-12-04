@@ -7,7 +7,7 @@ use crate::google::{
     Account, AspectRatio, AssetGroup, BidStrategy, Campaign, CampaignKind, normalize,
 };
 use crate::images::logo_rel_path;
-use crate::input::{AppStore, Input};
+use crate::input::{AppStore, Guardrails, Input};
 use crate::perf::Live;
 
 const NO_PICTURES: &str = "no picture files";
@@ -51,7 +51,9 @@ pub(super) fn add(input: &Input, account: &Account, live: Option<&Live>, p: &mut
     let logo = logo_rel_path(input);
     let mut needs_logo = false;
     // An App ad that converts stays as it is: its rewritten texts are not sent, its pictures are.
-    let held = live.map(|l| held_ads(l, account)).unwrap_or_default();
+    let held = live
+        .map(|l| held_ads(l, &input.guardrails, account))
+        .unwrap_or_default();
     for c in &account.campaigns {
         let Some(kind) = campaign_type(c.kind) else {
             continue;
@@ -84,7 +86,8 @@ pub(super) fn add(input: &Input, account: &Account, live: Option<&Live>, p: &mut
         push_once(&mut p.pictures, PictureCopy { from, to });
     }
     if let Some(live) = live {
-        p.image_campaigns.extend(paused(live, account));
+        p.image_campaigns
+            .extend(paused(live, &input.guardrails, account));
     }
 }
 
@@ -242,8 +245,8 @@ fn push_once(copies: &mut Vec<PictureCopy>, copy: PictureCopy) {
 
 /// `Pause` rows for the image campaigns the live account serves and the new plan dropped. Only
 /// the key, the name and the type: the row pauses the campaign and changes nothing else.
-fn paused(live: &Live, account: &Account) -> Vec<ImageCampaignRow> {
-    dropped_items(live, account)
+fn paused(live: &Live, g: &Guardrails, account: &Account) -> Vec<ImageCampaignRow> {
+    dropped_items(live, g, account)
         .into_iter()
         .filter_map(|d| match d {
             Dropped::Campaign { name } => paused_row(live, name),

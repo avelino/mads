@@ -65,7 +65,7 @@ fn live_group<'a>(live: &'a Live, c: &Campaign, ag: &AdGroup) -> Option<&'a AdGr
 /// Pause rows for what the live account serves and the new plan dropped. A dropped item of an
 /// automated campaign stays in `Catalog` as inactive, so the daily track pauses its ad group.
 pub(super) fn dropped(live: &Live, account: &Account, input: &Input, p: &mut Package) {
-    for d in dropped_items(live, account) {
+    for d in dropped_items(live, &input.guardrails, account) {
         match d {
             // `images.rs` pauses the image campaigns.
             Dropped::Campaign { name } if !is_image_campaign(live, name) => {

@@ -658,7 +658,7 @@ mod tests {
         );
     }
 
-    const OLD_TOML: &str = "[business]\nname = \"Old\"\n\n[budget]\ndaily = 1.0\ncurrency = \"USD\"\nmax_cpc = 2.5\ntarget_cpa = 40.0\ntarget_cpi = 2.5\n\n[export]\nstatus = \"Enabled\"\n\n[campaigns]\nformats = [\"search\", \"demand_gen\"]\n\n[app]\nstore = \"app_store\"\nid = \"123\"\n\n[google_ads]\ncustomer_id = \"123-456-7890\"\ndevices = \"Mobile\"\n\n[guardrails]\nmax_account_daily = 9999.0\nno_budget_increase = [\"Old - Brand\"]\nlock_budget = [\"Old - Search\"]\nlock_final_urls = true\nfinal_url_allow = [\"https://old.example/app\"]\n";
+    const OLD_TOML: &str = "[business]\nname = \"Old\"\n\n[budget]\ndaily = 1.0\ncurrency = \"USD\"\nmax_cpc = 2.5\ntarget_cpa = 40.0\ntarget_cpi = 2.5\n\n[export]\nstatus = \"Enabled\"\n\n[campaigns]\nformats = [\"search\", \"demand_gen\"]\n\n[app]\nstore = \"app_store\"\nid = \"123\"\n\n[google_ads]\ncustomer_id = \"123-456-7890\"\ndevices = \"Mobile\"\n\n[guardrails]\nmax_account_daily = 9999.0\nno_budget_increase = [\"Old - Brand\"]\nlock_budget = [\"Old - Search\"]\nlock_final_urls = true\nfinal_url_allow = [\"https://old.example/app\"]\nrewrite_only_on_findings = true\n";
 
     #[tokio::test]
     async fn force_keeps_what_a_person_wrote_by_hand() {
@@ -689,6 +689,7 @@ mod tests {
         assert_eq!(input.guardrails.no_budget_increase, ["Old - Brand"]);
         assert_eq!(input.guardrails.lock_budget, ["Old - Search"]);
         assert!(input.guardrails.lock_final_urls);
+        assert!(input.guardrails.rewrite_only_on_findings);
         assert_eq!(
             input.guardrails.final_url_allow,
             ["https://old.example/app"]
@@ -737,6 +738,7 @@ mod tests {
         assert_eq!(input.guardrails.no_budget_increase, ["Old - Brand"]);
         assert_eq!(input.guardrails.lock_budget, ["Old - Search"]);
         assert!(input.guardrails.lock_final_urls);
+        assert!(input.guardrails.rewrite_only_on_findings);
         assert_eq!(
             input.guardrails.final_url_allow,
             ["https://old.example/app"]

@@ -190,6 +190,18 @@ fn drift_rules(d: &Drift) -> Vec<String> {
     rules
 }
 
+/// Told when `guardrails.rewrite_only_on_findings` is on: a rewrite with no finding reaches no file.
+const FINDINGS_ONLY_RULE: &str = "rewrite_only_on_findings: the advertiser wants no new Search ad without a reason. Rewrite a Search ad only for a `LowAssets` text that ran or a `TrailingAd`. A rewrite with no finding is left out of the files, with no test, and the group keeps its ads.";
+
+/// `rules`, plus `FINDINGS_ONLY_RULE` when the advertiser asked for it.
+fn with_findings_only(rules: String, g: &Guardrails) -> String {
+    if g.rewrite_only_on_findings {
+        format!("{rules} {FINDINGS_ONLY_RULE}")
+    } else {
+        rules
+    }
+}
+
 const APP_EVENTS_RULE: &str = "app_installs_seen is what the advertiser's own analytics counted for the store of an App campaign, in_app_actions what those installs led to, install_to_action_pct their share and cost_per_in_app_action what each action cost. store_vs_app_install_ratio is Google's conversions over the installs the app saw: well above 1 means Google counts installs the app never sees, so the cost per install the store reports is a weak signal. A store whose installs rarely become in-app actions should not get more budget just because its cost per install is low: weigh its App campaign by cost_per_in_app_action.";
 
 /// What the advertiser accepts to pay for a result of this kind of campaign, in currency units.
@@ -322,6 +334,7 @@ pub fn business_view(live: &Live, budget: &Budget, g: &Guardrails) -> (Value, Va
     if let Some(rule) = target_rule(budget) {
         rules = format!("{rules} {rule}");
     }
+    let rules = with_findings_only(rules, g);
     let mut perf = json!({
         "window": p.window, "thin_rule": thin_rule(), "live_rules": rules,
         "idle_budget": p.idle_budget, "missing_reports": p.missing_reports,
@@ -662,7 +675,7 @@ fn known_groups(live: &Live, campaign: &str) -> Vec<String> {
 }
 
 /// For one campaign mission: the campaign as it ran and its numbers, one line per ad group.
-pub fn brief_view(live: &Live, campaign: &str) -> (Value, Value) {
+pub fn brief_view(live: &Live, campaign: &str, g: &Guardrails) -> (Value, Value) {
     let ran = ran_campaign(live, campaign).map_or(Value::Null, |c| {
         json!({
             "daily_budget": cents_to_f64(c.daily_budget),
@@ -695,7 +708,7 @@ pub fn brief_view(live: &Live, campaign: &str) -> (Value, Value) {
             v["ad_groups"] = groups.collect::<Vec<_>>().into();
             v["window"] = json!(live.performance.window);
             v["thin_rule"] = json!(thin_rule());
-            v["live_rules"] = json!(live_rules(&live.performance));
+            v["live_rules"] = json!(with_findings_only(live_rules(&live.performance), g));
             v
         });
     (ran, perf)
@@ -746,6 +759,16 @@ fn ads_summary(g: &AdGroupPerf, thin: bool) -> Option<Value> {
     Some(v)
 }
 
+/// The ad as the agent may write it back: the kit a held ad carries is no argument of
+/// `upsert_ad_group`, so it stays out of the view.
+fn shown_rsa(rsa: &crate::google::Rsa) -> Value {
+    let mut v = serde_json::to_value(rsa).unwrap_or(Value::Null);
+    if let Some(o) = v.as_object_mut() {
+        o.remove("kit");
+    }
+    v
+}
+
 /// One ad group or asset group as it ran and its numbers. None when neither the run nor the
 /// reports know it.
 pub fn ad_group_view(live: &Live, campaign: &str, name: &str) -> Option<Value> {
@@ -760,7 +783,8 @@ pub fn ad_group_view(live: &Live, campaign: &str, name: &str) -> Option<Value> {
     let ran = match (search, asset) {
         (Some(g), _) => json!({
             "name": g.name, "default_cpc": cents_to_f64(g.default_cpc), "final_url": g.final_url,
-            "keywords": notation(&g.keywords), "negatives": notation(&g.negatives), "rsa": g.rsa,
+            "keywords": notation(&g.keywords), "negatives": notation(&g.negatives),
+            "rsa": shown_rsa(&g.rsa),
         }),
         (None, Some(g)) => json!(g),
         (None, None) if perf.is_none() => return None,
@@ -898,7 +922,10 @@ fn round(x: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::{
-        google::{Account, AdGroup, BidStrategy, Campaign, Cents, Intent, Keyword, MatchType, Rsa},
+        google::{
+            Account, AdGroup, BidStrategy, BrandKit, Campaign, Cents, Intent, Keyword, MatchType,
+            Rsa,
+        },
         input::AppStore,
         perf::{
             AdGroupPerf, AppPerf, CampaignPerf, KeywordPerf, Metrics, Network, NetworkPerf,
@@ -1025,6 +1052,57 @@ mod tests {
     }
 
     #[test]
+    fn the_findings_only_rule_is_told_only_when_the_key_is_on() {
+        let mut live = big();
+        // A report with an ad and an asset, so the rules about ads are told too.
+        live.performance.campaigns[0].ad_groups[0].ads = vec![crate::perf::AdPerf {
+            id: "1".into(),
+            status: Some(crate::perf::LiveStatus::Enabled),
+            headlines: vec![crate::perf::AdText {
+                text: "Vinho tinto".into(),
+                pin: None,
+            }],
+            ..Default::default()
+        }];
+        live.performance.campaigns[0].ad_groups[0].assets = vec![crate::perf::AssetPerf {
+            text: "Vinho tinto".into(),
+            kind: "headline".into(),
+            label: crate::perf::AssetLabel::Good,
+            label_text: String::new(),
+            impressions: 10,
+            clicks: 1,
+            cost: Cents(100),
+            conversions: 0.0,
+            ctr_pct: None,
+            pinned: None,
+            status: None,
+        }];
+        let on = Guardrails {
+            rewrite_only_on_findings: true,
+            ..Default::default()
+        };
+        let rules = |perf: &Value| perf["live_rules"].as_str().unwrap().to_string();
+        let (_, off) = business_view(&live, &targets(None, None), &Default::default());
+        let (_, brief_off) = brief_view(&live, "Catalogo", &Default::default());
+        for perf in [off, brief_off] {
+            assert!(rules(&perf).contains("ads: an ad group lists"), "{perf}");
+            assert!(!perf.to_string().contains("rewrite_only_on_findings"));
+        }
+        let (_, plan) = business_view(&live, &targets(None, None), &on);
+        let (_, brief) = brief_view(&live, "Catalogo", &on);
+        for rules in [rules(&plan), rules(&brief)] {
+            for needle in [
+                "ads: an ad group lists",
+                "rewrite_only_on_findings",
+                "no new Search ad without a reason",
+                "left out of the files",
+            ] {
+                assert!(rules.contains(needle), "missing {needle} in {rules}");
+            }
+        }
+    }
+
+    #[test]
     fn a_group_of_an_older_import_is_marked_in_the_brief() {
         let mut live = big();
         live.performance.campaigns[0].ad_groups[0].live_status =
@@ -1034,7 +1112,7 @@ mod tests {
             live_status: Some(crate::perf::LiveStatus::Enabled),
             ..Default::default()
         });
-        let (_, perf) = brief_view(&live, "Catalogo");
+        let (_, perf) = brief_view(&live, "Catalogo", &Default::default());
         let groups = perf["ad_groups"].as_array().unwrap();
         assert!(groups[0].get("not_in_run").is_none(), "{}", groups[0]);
         assert_eq!(groups[7]["name"], "Uvas antigas");
@@ -1043,7 +1121,7 @@ mod tests {
 
     #[test]
     fn a_large_campaign_brief_is_a_small_summary() {
-        let (ran, perf) = brief_view(&big(), "Catalogo");
+        let (ran, perf) = brief_view(&big(), "Catalogo", &Default::default());
         let size = ran.to_string().len() + perf.to_string().len();
         assert!(size < BRIEF_BUDGET, "{size} chars");
         let g = &perf["ad_groups"][0];
@@ -1061,6 +1139,21 @@ mod tests {
             (r["default_cpc"].as_f64(), r["keywords"].as_u64()),
             (Some(1.2), Some(30))
         );
+    }
+
+    #[test]
+    fn the_ad_the_agent_sees_does_not_show_the_kit_a_held_ad_carries() {
+        let mut live = big();
+        let held = BrandKit {
+            headlines: vec!["Kit velho".into()],
+            descriptions: Vec::new(),
+            differentiators: Vec::new(),
+        };
+        live.baseline.campaigns[0].ad_groups[0].rsa.kit = Some(held);
+        let name = live.baseline.campaigns[0].ad_groups[0].name.clone();
+        let v = ad_group_view(&live, "Catalogo", &name).unwrap();
+        assert!(v["live"]["rsa"].get("headlines").is_some(), "{v}");
+        assert!(v["live"]["rsa"].get("kit").is_none(), "{v}");
     }
 
     #[test]
@@ -1096,7 +1189,7 @@ mod tests {
         };
         m.derive();
         live.performance.campaigns[0].ad_groups[0].metrics = Some(m);
-        let (_, perf) = brief_view(&live, "Catalogo");
+        let (_, perf) = brief_view(&live, "Catalogo", &Default::default());
         assert_eq!(perf["ad_groups"][0]["metrics"]["clicks"], 30);
         assert_eq!(
             perf["ad_groups"][1]["metrics"]["clicks"], 2,
@@ -1271,7 +1364,7 @@ mod tests {
         ] {
             assert!(rules.contains(needle), "missing {needle} in {rules}");
         }
-        let (_, brief) = brief_view(&live, "Catalogo");
+        let (_, brief) = brief_view(&live, "Catalogo", &Default::default());
         assert!(
             brief["live_rules"]
                 .as_str()

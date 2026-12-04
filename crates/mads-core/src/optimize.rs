@@ -107,7 +107,7 @@ pub fn prepare(
     let mut account = old.account.clone();
     // A rewrite the base run held back reached no file: the group still serves its old ad.
     if let Some(l) = &old.live {
-        restore_held_ads(l, &mut account);
+        restore_held_ads(l, &old.input.guardrails, &mut account);
     }
     name_app_stores(&mut account, &old.input);
     let mut performance = digest(&files, &account);
@@ -459,9 +459,10 @@ mod tests {
         assert!(old.live.is_none(), "the base run is not touched");
     }
 
-    /// The base run rewrote the ad of "tintos" while the group served three ads, so no file
-    /// carried the rewrite: the account holds "Novo" and the live baseline "Velho".
-    fn hold_a_rewrite(base: &Path) {
+    /// The base run rewrote the ad of "tintos" while the group served `ads` ads (three: no room,
+    /// one: room, held only with `only_findings`), so no file carried the rewrite: the account
+    /// holds "Novo" and the live baseline "Velho".
+    fn hold_a_rewrite(base: &Path, ads: usize, only_findings: bool) {
         use crate::{
             google::{AdGroup, BrandKit, Rsa},
             perf::{AdGroupPerf, AdPerf, AdText, CampaignPerf, LiveStatus},
@@ -495,6 +496,7 @@ mod tests {
         };
         let path = RunDir::open(base).unwrap().workspace_path();
         let mut ws = Workspace::load(&path).unwrap();
+        ws.input.guardrails.rewrite_only_on_findings = only_findings;
         let kit = BrandKit {
             headlines: Vec::new(),
             descriptions: Vec::new(),
@@ -513,7 +515,11 @@ mod tests {
                     live_status: Some(LiveStatus::Enabled),
                     ad_groups: vec![AdGroupPerf {
                         name: "tintos".into(),
-                        ads: vec![ad("1", "Velho"), ad("2", "Dois"), ad("3", "Tres")],
+                        ads: [("1", "Velho"), ("2", "Dois"), ("3", "Tres")]
+                            .into_iter()
+                            .take(ads)
+                            .map(|(id, headline)| ad(id, headline))
+                            .collect(),
                         ..Default::default()
                     }],
                     ..Default::default()
@@ -528,13 +534,45 @@ mod tests {
     fn a_rewrite_held_back_in_the_base_run_is_not_the_ad_the_next_run_starts_from() {
         let tmp = tempfile::tempdir().unwrap();
         let base = base_run(tmp.path(), MissionStatus::Finished);
-        hold_a_rewrite(&base);
+        hold_a_rewrite(&base, 3, false);
         let perf = reports(tmp.path(), &[("c.csv", REPORT)]);
         let p = prepare(&base, &perf, &tmp.path().join("out"), &Overrides::default()).unwrap();
         let ws = Workspace::load(&p.run_dir.join("workspace.json")).unwrap();
         let headlines = &ws.account.campaigns[0].ad_groups[0].rsa.headlines;
         assert_eq!(headlines, &vec!["Velho".to_string()], "the ad that serves");
         assert_eq!(ws.account, ws.live.unwrap().baseline);
+    }
+
+    fn next_headlines(tmp: &Path, base: &Path, overrides: &Overrides) -> Vec<String> {
+        let perf = reports(tmp, &[("c.csv", REPORT)]);
+        let p = prepare(base, &perf, &tmp.join("out"), overrides).unwrap();
+        let ws = Workspace::load(&p.run_dir.join("workspace.json")).unwrap();
+        ws.account.campaigns[0].ad_groups[0].rsa.headlines.clone()
+    }
+
+    #[test]
+    fn a_rewrite_held_by_rewrite_only_on_findings_is_taken_back_for_the_next_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = base_run(tmp.path(), MissionStatus::Finished);
+        hold_a_rewrite(&base, 1, true);
+        let headlines = next_headlines(tmp.path(), &base, &Overrides::default());
+        assert_eq!(headlines, vec!["Velho".to_string()], "the ad that serves");
+        // The base run's key made the hold, so a `--guardrails` file that drops it changes nothing.
+        let off = Overrides {
+            guardrails: Some(crate::input::Guardrails::default()),
+            ..Overrides::default()
+        };
+        let headlines = next_headlines(tmp.path(), &base, &off);
+        assert_eq!(headlines, vec!["Velho".to_string()]);
+    }
+
+    #[test]
+    fn a_rewrite_in_a_group_with_room_is_kept_when_the_key_is_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = base_run(tmp.path(), MissionStatus::Finished);
+        hold_a_rewrite(&base, 1, false);
+        let headlines = next_headlines(tmp.path(), &base, &Overrides::default());
+        assert_eq!(headlines, vec!["Novo".to_string()], "it ran as a test");
     }
 
     #[test]

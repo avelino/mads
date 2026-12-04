@@ -114,6 +114,7 @@ lock_budget = ["Brand"]
 lock_final_urls = true
 final_url_allow = ["https://example.com/app"]
 lock_networks = true
+rewrite_only_on_findings = true
 ```
 
 ```bash
@@ -127,6 +128,7 @@ mads optimize out/<run-id> --reports perf/2026-11-03 --guardrails guardrails.tom
 - `lock_final_urls` means the optimizer never rewrites a final URL. New and replacement ads keep the URL its live ads use, and a plan that names another page is refused (`E43`).
 - `final_url_allow` lists the pages a locked group may move to. A group that runs may leave its page for one of them, and no other. Without `lock_final_urls` the list does nothing. The page still has to be one the site allows (`E07`). A Demand Gen asset group that moves gets a new ad on the new page and its old ad is paused. A Search group that moves is a rewrite like any other, so it follows the rules of step 8.
 - `lock_networks` keeps Search campaigns on Google search, without Search Partners or Display.
+- `rewrite_only_on_findings` adds a new Search ad only for a finding. Without it, a rewrite with no finding runs as a test (see [Optimize the ads](#8-optimize-the-ads)). With it, that rewrite is left out of the files in every group and the next run starts from the ad that serves.
 
 Pick `max_account_daily` for a ceiling on the whole account, `no_budget_increase` for a campaign that may shrink but not grow, and `lock_budget` for one whose budget is set elsewhere, such as a contract or another team. Locked budgets count in `budget.daily` and in the cap, and the plan still sums to `budget.daily`. When `budget.daily` cannot hold the locked budgets plus at least 1.00 for every other campaign, no plan passes. Pass a higher `--daily-budget`, or take the campaign off the list.
 
@@ -182,7 +184,7 @@ What it does with them.
 - It holds a proven winner in the position it showed. A headline pinned to position 1 takes the first slot, so `E36` is skipped for it.
 - It leaves texts rated Learning or Pending alone. They have no verdict yet.
 - A campaign with little data gets no ad findings.
-- A Search rewrite runs as a test. The new ad comes in enabled next to the old one and both serve for 28 days, so a weak guess does not cost you a working ad. The file pauses an ad only for a finding: the old Search ad when it ran texts Google rates Low or trails the best ad of its group, and any other live ad that trails it. When the group already serves three ads and no ad has a finding, the new ad is left out of the files and nothing is paused, because Google allows three enabled ads in a group. The report says so in one line.
+- A Search rewrite runs as a test. The new ad comes in enabled next to the old one and both serve for 28 days, so a weak guess does not cost you a working ad. The file pauses an ad only for a finding: the old Search ad when it ran texts Google rates Low or trails the best ad of its group, and any other live ad that trails it. When the group already serves three ads and no ad has a finding, the new ad is left out of the files and nothing is paused, because Google allows three enabled ads in a group. The report says so in one line. With `rewrite_only_on_findings` the new ad is left out in every group that has no finding, not only in a full one, and there is no test.
 - An App ad group that converts (10 conversions or more in the reports, in a campaign with enough data) and whose only reason to rewrite is texts rated Low keeps its ad. The file has no new ad and no `Paused` row, and the report lists the Low texts so you swap them by hand in Google Ads. The ad group converts according to its ad group report, or else its ads report. With neither, the swap below happens. The agent of the asset group keeps the ad by sending its texts back exactly as they ran, which `E40` lets through because nothing changes. If you already swapped those texts in Google Ads and the Assets report shows it, the import leaves the ad alone too, and the report says the ad changed since the last run: start the next run from a fresh base run, or edit the ad by hand.
 - Any other App or Demand Gen ad whose texts change still replaces the old one: the file pauses it. Running those as a test is follow-up work.
 
@@ -228,7 +230,7 @@ Do not upload the files in `google-ads/bulk/`, on the web or in Editor. They wou
 
 Two things stay as they are after the import, so check them in the Editor preview.
 
-- A responsive search ad with new texts comes in enabled next to the old one, and the old one stays enabled. After 28 days compare the two in Google Ads and pause the weaker by hand. Mads cannot see when a test began, so it does not end one for you. When the old ad ran texts Google rates Low, the file also carries a `Paused` row for it. Editor has no key for an ad in an import file, so the row names the old ad by its content. Check in the preview that this old ad shows as paused.
+- A responsive search ad with new texts comes in enabled next to the old one, and the old one stays enabled. With `rewrite_only_on_findings` it comes in only for a finding. After 28 days compare the two in Google Ads and pause the weaker by hand. Mads cannot see when a test began, so it does not end one for you. When the old ad ran texts Google rates Low, the file also carries a `Paused` row for it. Editor has no key for an ad in an import file, so the row names the old ad by its content. Check in the preview that this old ad shows as paused.
 - An App or Demand Gen ad with new texts comes with a `Paused` row for the old ad, except an App ad that converts and only has Low texts: it stays as it is and the report lists the texts to swap by hand.
 - A negative keyword the new run dropped stays in Google Ads. Remove it by hand.
 

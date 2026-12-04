@@ -8,7 +8,7 @@ use crate::{
         MAX_ENABLED_RSA, Pin, app_ad_hold, dropped_items, gone_keywords, low_texts, normalize,
         outside_budgets, outside_to_pause, stray_in,
     },
-    input::page_key,
+    input::{Guardrails, page_key},
     perf::{
         AD_TEST_DAYS, DRIFT_SOURCE, Drift, JUDGE_CONVERSIONS, Live, LiveStatus, OutsideCampaign,
         THIN_CLICKS, THIN_DAYS,
@@ -106,10 +106,16 @@ fn drift(md: &mut String, d: &Drift) {
 }
 
 /// What the new account changes in the live one. The reasons are in Budget and bids.
-pub(crate) fn changes(md: &mut String, live: &Live, account: &Account, comma: bool) {
+pub(crate) fn changes(
+    md: &mut String,
+    live: &Live,
+    account: &Account,
+    comma: bool,
+    guard: &Guardrails,
+) {
     md.push_str("## Changes\n\nCompared with the account that ran. Each campaign rationale and CPC reason is in Budget and bids.\n\n");
     let old = &live.baseline.campaigns;
-    let replaced = replaced_ads(live, account);
+    let replaced = replaced_ads(live, guard, account);
     for c in &account.campaigns {
         match old.iter().find(|o| same(&o.name, &c.name)) {
             None => {
@@ -172,7 +178,8 @@ enum OldAd {
     /// A Search ad replaced as a test: the same `Dropped::AdTest` the exporters write no row for.
     Tested,
     /// A Search rewrite held back, `Dropped::AdHeld`: no exporter writes the new ad or a pause.
-    Held,
+    /// `full` is the group having no room, otherwise `rewrite_only_on_findings` held it.
+    Held { full: bool },
     /// An App ad that converts, with texts rated Low as its only finding, `Dropped::AppAdHeld`:
     /// no exporter writes a new ad or a pause, and the Low texts are for the operator to swap.
     AppKept,
@@ -189,16 +196,20 @@ struct Replaced {
     live: Vec<(String, String, String)>,
 }
 
-fn replaced_ads(live: &Live, account: &Account) -> Replaced {
+fn replaced_ads(live: &Live, guard: &Guardrails, account: &Account) -> Replaced {
     let mut out = Replaced::default();
-    for d in dropped_items(live, account) {
+    for d in dropped_items(live, guard, account) {
         let (campaign, group, state) = match d {
             Dropped::Ad {
                 campaign, group, ..
             } => (campaign, group.name.as_str(), OldAd::Paused),
             Dropped::AssetAd { campaign, group } => (campaign, group.name.as_str(), OldAd::Paused),
             Dropped::AdTest { campaign, group } => (campaign, group.name.as_str(), OldAd::Tested),
-            Dropped::AdHeld { campaign, group } => (campaign, group.name.as_str(), OldAd::Held),
+            Dropped::AdHeld {
+                campaign,
+                group,
+                full,
+            } => (campaign, group.name.as_str(), OldAd::Held { full }),
             Dropped::AppAdHeld {
                 campaign,
                 group,
@@ -411,11 +422,8 @@ fn group(o: &AdGroup, g: &AdGroup, comma: bool, gone: &[String], old_ad: OldAd) 
         ));
     }
     out.extend(negatives(&g.name, &o.negatives, &g.negatives));
-    if old_ad == OldAd::Held {
-        out.push(format!(
-            "{}: the new ad is left out of the files because the group already serves {MAX_ENABLED_RSA} ads and nothing has a finding, so no ad is added or paused for it",
-            g.name
-        ));
+    if let OldAd::Held { full } = old_ad {
+        out.push(held_line(&g.name, full));
         return out;
     }
     out.extend(url_move(&g.name, &o.final_url, &g.final_url));
@@ -449,9 +457,23 @@ fn group(o: &AdGroup, g: &AdGroup, comma: bool, gone: &[String], old_ad: OldAd) 
             "{}: the new ad runs next to the old one for {AD_TEST_DAYS} days, both enabled. When the test should end, compare them in Google Ads and pause the weaker one by hand",
             g.name
         )),
-        OldAd::Kept | OldAd::Held | OldAd::AppKept | OldAd::AppEdited => {}
+        OldAd::Kept | OldAd::Held { .. } | OldAd::AppKept | OldAd::AppEdited => {}
     }
     out
+}
+
+/// Why the new ad is left out of the files: the group has no room for it, or the advertiser
+/// wants a rewrite only for a finding. It speaks of the rewrite and the exported ad only: another
+/// serving ad that a `TrailingAd` names still gets its own pause line.
+fn held_line(group: &str, full: bool) -> String {
+    let why = if full {
+        format!("the group already serves {MAX_ENABLED_RSA} ads")
+    } else {
+        "guardrails.rewrite_only_on_findings is on".to_string()
+    };
+    format!(
+        "{group}: the new ad is left out of the files because {why} and the ad this run exported has no finding: the import does not add the new ad or pause the exported one"
+    )
 }
 
 /// A held App ad: it converts, so the import leaves it as it is. The new texts are not in the
@@ -722,7 +744,7 @@ mod tests {
             ..Default::default()
         });
         let mut md = String::new();
-        changes(&mut md, &live, &new, false);
+        changes(&mut md, &live, &new, false, &Guardrails::default());
         for needle in [
             "new asset group rose",
             "asset group brancos dropped, paused by the import",
@@ -776,7 +798,7 @@ mod tests {
     fn a_replaced_ad_lists_each_text_and_says_the_new_ad_runs_next_to_the_old_one() {
         let (live, acc) = replaced_ad_fixture();
         let mut md = String::new();
-        changes(&mut md, &live, &acc, false);
+        changes(&mut md, &live, &acc, false, &Guardrails::default());
         for needle in [
             "tintos: headlines kept 1, removed `Old low`, new `Fresh`",
             "tintos: headline pins `Keep` at 1",
@@ -813,7 +835,7 @@ mod tests {
             ..Default::default()
         }];
         let mut md = String::new();
-        changes(&mut md, &live, &acc, false);
+        changes(&mut md, &live, &acc, false, &Guardrails::default());
         assert!(
             md.contains("tintos: the old ad is paused by the import"),
             "{md}"
@@ -857,7 +879,7 @@ mod tests {
             vec![serving_ad("1", &["Keep", "Old low"], Paused)],
         );
         let mut md = String::new();
-        changes(&mut md, &live, &acc, false);
+        changes(&mut md, &live, &acc, false, &Guardrails::default());
         assert!(!md.contains("runs next to the old one"), "{md}");
         assert!(!md.contains("pause the weaker one by hand"), "{md}");
     }
@@ -872,7 +894,7 @@ mod tests {
         (worse.metrics.impressions, worse.metrics.clicks) = (2_500, 100);
         with_report_ads(&mut live, vec![best, worse]);
         let mut md = String::new();
-        changes(&mut md, &live, &acc, false);
+        changes(&mut md, &live, &acc, false, &Guardrails::default());
         assert!(
             md.contains("tintos: the live ad `Outro anuncio` is paused by the import"),
             "{md}"
@@ -893,7 +915,7 @@ mod tests {
             ],
         );
         let mut md = String::new();
-        changes(&mut md, &live, &acc, false);
+        changes(&mut md, &live, &acc, false, &Guardrails::default());
         assert!(md.contains("runs next to the old one"), "{md}");
         assert!(!md.contains("old ad is paused"), "{md}");
         assert!(!md.contains("the live ad"), "{md}");
@@ -912,9 +934,9 @@ mod tests {
             ],
         );
         let mut md = String::new();
-        changes(&mut md, &live, &acc, false);
+        changes(&mut md, &live, &acc, false, &Guardrails::default());
         let held = format!(
-            "tintos: the new ad is left out of the files because the group already serves {MAX_ENABLED_RSA} ads and nothing has a finding, so no ad is added or paused for it"
+            "tintos: the new ad is left out of the files because the group already serves {MAX_ENABLED_RSA} ads and the ad this run exported has no finding: the import does not add the new ad or pause the exported one"
         );
         assert_eq!(md.matches(&held).count(), 1, "{md}");
         for gone in [
@@ -923,6 +945,73 @@ mod tests {
             "runs next to",
             "headlines kept",
             "pins",
+        ] {
+            assert!(!md.contains(gone), "{gone} in\n{md}");
+        }
+    }
+
+    #[test]
+    fn a_rewrite_held_by_rewrite_only_on_findings_says_the_key() {
+        use crate::perf::LiveStatus::Enabled;
+        let (mut live, acc) = replaced_ad_fixture();
+        with_report_ads(
+            &mut live,
+            vec![
+                serving_ad("1", &["Keep", "Old low"], Enabled),
+                serving_ad("2", &["Dois"], Enabled),
+            ],
+        );
+        let mut off = String::new();
+        changes(&mut off, &live, &acc, false, &Guardrails::default());
+        assert!(off.contains("runs next to the old one"), "{off}");
+        assert!(!off.contains("rewrite_only_on_findings"), "{off}");
+
+        let guard = Guardrails {
+            rewrite_only_on_findings: true,
+            ..Guardrails::default()
+        };
+        let mut md = String::new();
+        changes(&mut md, &live, &acc, false, &guard);
+        let held = "tintos: the new ad is left out of the files because guardrails.rewrite_only_on_findings is on and the ad this run exported has no finding: the import does not add the new ad or pause the exported one";
+        assert_eq!(md.matches(held).count(), 1, "{md}");
+        for gone in [
+            "old ad is paused",
+            "the live ad",
+            "runs next to",
+            "already serves",
+            "headlines kept",
+            "pins",
+        ] {
+            assert!(!md.contains(gone), "{gone} in\n{md}");
+        }
+    }
+
+    #[test]
+    fn a_held_rewrite_does_not_hide_the_pause_of_a_trailing_live_ad() {
+        use crate::perf::LiveStatus::Enabled;
+        let (mut live, acc) = replaced_ad_fixture();
+        let mut best = serving_ad("1", &["Keep", "Old low"], Enabled);
+        (best.metrics.impressions, best.metrics.clicks) = (1_000, 100);
+        let mut worse = serving_ad("2", &["Outro anuncio"], Enabled);
+        (worse.metrics.impressions, worse.metrics.clicks) = (2_500, 100);
+        with_report_ads(&mut live, vec![best, worse]);
+        let guard = Guardrails {
+            rewrite_only_on_findings: true,
+            ..Guardrails::default()
+        };
+        let mut md = String::new();
+        changes(&mut md, &live, &acc, false, &guard);
+        let held = "tintos: the new ad is left out of the files because guardrails.rewrite_only_on_findings is on and the ad this run exported has no finding";
+        assert_eq!(md.matches(held).count(), 1, "{md}");
+        assert!(
+            md.contains("tintos: the live ad `Outro anuncio` is paused by the import"),
+            "{md}"
+        );
+        for gone in [
+            "nothing has a finding",
+            "no ad is added or paused",
+            "nothing is paused",
+            "runs next to",
         ] {
             assert!(!md.contains(gone), "{gone} in\n{md}");
         }
@@ -940,7 +1029,7 @@ mod tests {
         acc.brand_kit = Some(kit());
         acc.campaigns = vec![campaign("Catalogo", 7000, vec![new])];
         let mut md = String::new();
-        changes(&mut md, &live, &acc, false);
+        changes(&mut md, &live, &acc, false, &Guardrails::default());
         assert!(md.contains("tintos: headlines kept 0, new `Novo`"), "{md}");
         assert!(!md.contains("old ad is paused"), "{md}");
         assert!(!md.contains("runs next to the old one"), "{md}");
@@ -960,7 +1049,7 @@ mod tests {
         live_enabled(&mut live, "App");
         acc.campaigns = vec![new];
         let mut md = String::new();
-        changes(&mut md, &live, &acc, false);
+        changes(&mut md, &live, &acc, false, &Guardrails::default());
         for needle in [
             "loja: headlines kept 1, removed `B`, new `C`",
             "loja: the old ad is paused by the import",
@@ -979,7 +1068,7 @@ mod tests {
 
     fn changes_md(live: &Live, acc: &Account) -> String {
         let mut md = String::new();
-        changes(&mut md, live, acc, false);
+        changes(&mut md, live, acc, false, &Guardrails::default());
         md
     }
 
@@ -1110,7 +1199,7 @@ mod tests {
         }];
         acc.campaigns = vec![new];
         let mut md = String::new();
-        changes(&mut md, &live, &acc, false);
+        changes(&mut md, &live, &acc, false, &Guardrails::default());
         let kept = "loja: the ad converts, so the import keeps it: no new ad and the old one is not paused. Swap the texts rated Low by hand in Google Ads: `B`";
         assert_eq!(md.matches(kept).count(), 1, "{md}");
         assert!(!md.contains("the old ad is paused"), "{md}");
@@ -1151,13 +1240,13 @@ mod tests {
         live.performance.campaigns[0].ad_groups = vec![low(6596.0)];
         acc.campaigns = vec![new];
         let mut md = String::new();
-        changes(&mut md, &live, &acc, false);
+        changes(&mut md, &live, &acc, false, &Guardrails::default());
         let kept = "loja: the ad converts, so the import keeps it: no new ad and the old one is not paused. Swap the texts rated Low by hand in Google Ads: `B`";
         assert_eq!(md.matches(kept).count(), 1, "{md}");
         // Not eligible: the same unchanged group says nothing.
         live.performance.campaigns[0].ad_groups = vec![low(1.0)];
         let mut md = String::new();
-        changes(&mut md, &live, &acc, false);
+        changes(&mut md, &live, &acc, false, &Guardrails::default());
         assert!(!md.contains("Swap the texts rated Low"), "{md}");
     }
 
@@ -1201,7 +1290,7 @@ mod tests {
         }];
         acc.campaigns = vec![new];
         let mut md = String::new();
-        changes(&mut md, &live, &acc, false);
+        changes(&mut md, &live, &acc, false, &Guardrails::default());
         let edited = "loja: the ad changed in Google Ads since the last run, so the import leaves it alone: no new ad and the old one is not paused. The next run needs a fresh base run, or edit the ad by hand";
         assert_eq!(md.matches(edited).count(), 1, "{md}");
         assert!(!md.contains("the old ad is paused"), "{md}");
@@ -1218,7 +1307,7 @@ mod tests {
             ..Default::default()
         }];
         let mut md = String::new();
-        changes(&mut md, &live, &new, false);
+        changes(&mut md, &live, &new, false, &Guardrails::default());
         for needle in [
             "bids with `Maximizar as conversões` in Google Ads, not Manual CPC",
             "ad group Uvas antigas serves in Google Ads and is not part of this run: paused by the import",
@@ -1343,7 +1432,7 @@ mod tests {
     fn changes_list_what_moved_and_what_to_do_by_hand() {
         let (live, new) = fixture();
         let mut md = String::new();
-        changes(&mut md, &live, &new, false);
+        changes(&mut md, &live, &new, false, &Guardrails::default());
         for needle in [
             "daily budget 70.00 to 50.00",
             "tintos: keywords added `malbec` (exact)",
@@ -1389,7 +1478,7 @@ mod tests {
             ..Default::default()
         }];
         let mut md = String::new();
-        changes(&mut md, &live, &new, false);
+        changes(&mut md, &live, &new, false, &Guardrails::default());
         assert!(
             md.contains("tintos: keywords paused by the import `rioja` (broad)"),
             "{md}"
@@ -1433,7 +1522,7 @@ mod tests {
         }
         assert!(!md.contains("left as they are"), "{md}");
         let mut md = String::new();
-        changes(&mut md, &live, &new, false);
+        changes(&mut md, &live, &new, false, &Guardrails::default());
         assert!(
             md.contains("**Rotulos antigo**: outside this run, paused by the import"),
             "{md}"
@@ -1461,7 +1550,7 @@ mod tests {
             })
             .to_vec();
         let mut md = String::new();
-        changes(&mut md, &live, &new, true);
+        changes(&mut md, &live, &new, true, &Guardrails::default());
         for needle in [
             "**Rotulos antigo**: outside this run, daily budget 145,71 to 15,00 by the import (`--outside-budget`).",
             "**Sem orcamento**: outside this run, daily budget set to 15,00 by the import (`--outside-budget`).",

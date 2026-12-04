@@ -208,6 +208,7 @@ mod tests {
             "not a reason to rewrite",
             "runs as a test",
             "next to the old one",
+            "rewrite_only_on_findings",
             "ad numbers",
         ] {
             assert!(
@@ -274,6 +275,7 @@ mod tests {
             "final_url_allow",
             "E43",
             "E44",
+            "rewrite_only_on_findings",
         ] {
             assert!(p.system.contains(rule), "plan prompt misses rule: {rule}");
         }

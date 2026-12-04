@@ -107,6 +107,7 @@ The whole table is optional. These are limits that `mads optimize` enforces in v
 | `lock_final_urls` | bool | `false` | The optimizer never rewrites a final URL. A group keeps the URL its enabled ads run with in the Ads report (the base run's URL when the report has no enabled ad for it), in new ads and in replacement ads, and a plan that writes another page, even another page of the site, gets `E43`. Groups with no enabled ad in the report and none in the base run are free. |
 | `final_url_allow` | string array | `[]` | Pages a locked group may move to. At most 20 entries, each 1 to 2048 characters and an http or https URL, and no two on the same page after a trailing `/` is dropped. Used only with `lock_final_urls`, and ignored without it. A group that runs may move from the URL it runs with to a listed page, and the plan writes the entry as listed. The page still has to pass `E07` and the focus, so a listed page the site does not have is refused. Any other move, `E43`. |
 | `lock_networks` | bool | `false` | Search campaigns stay on Google search, without Search Partners or Display. The export writes `Google search` for every Search campaign whatever the account reports, so this key states the rule and the plan has no network field to check. |
+| `rewrite_only_on_findings` | bool | `false` | A Search ad is rewritten only for a finding: a text rated Low that ran, or an ad that trails the best one of its group. A rewrite with no finding is left out of the files in every group, not only in one that serves three ads. No test ad is added and nothing is paused, and the next `mads optimize` starts from the ad that serves. It also holds a rewrite when the report shows the old ad paused, and one in a group with no Ads report, since only a text rated Low can be a finding there. App and Demand Gen ads are not affected. |
 
 The table is read from the base run. A `[guardrails]` added to `business.toml` after `mads generate` is not seen by `mads optimize <run>`: pass the file with `--guardrails`, which replaces the table of the base run. The file must have the `[guardrails]` table: a file without it, or with a typo such as `[guardrail]`, exits `2` with `no [guardrails] table` instead of wiping the limits. An empty `[guardrails]` table is valid and means no limits.
 
@@ -118,6 +119,7 @@ lock_budget = ["Brand"]
 lock_final_urls = true
 final_url_allow = ["https://example.com/app"]
 lock_networks = true
+rewrite_only_on_findings = true
 ```
 
 To move a campaign to a value and hold it there, give `lock_budget` a table instead of an array. The array and the table cannot be mixed in one key.
@@ -135,6 +137,7 @@ Pick the key that matches the limit:
 - `lock_final_urls` when someone else owns the landing pages.
 - `final_url_allow` with `lock_final_urls` when a group has to move to a known page and the rest stay put.
 - `lock_networks` to state that Search stays on Google search.
+- `rewrite_only_on_findings` when a new Search ad needs a reason, such as a catalog whose ads should not change without one.
 
 The run always sums to `budget.daily`, so the plan has to fit the locked budgets inside it. When `budget.daily` cannot hold the locked budgets plus at least 1.00 for every other campaign, no plan passes. Run `mads optimize` with a `--daily-budget` that leaves room, or take the campaign off the list with `--guardrails`.
 

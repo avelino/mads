@@ -3,7 +3,7 @@ use super::{
     dropped_items, held_ads, live_rsa, merge_rsa, merged_or_plain, normalize, paused_in_reports,
     position_columns,
 };
-use crate::input::Input;
+use crate::input::{Guardrails, Input};
 use crate::perf::Live;
 
 /// Directory of the web bulk upload files under the platform directory. Editor never imports
@@ -182,7 +182,9 @@ pub fn export_csvs(
     let mut keywords = Sheet::new(KEYWORD_HEADER)?;
     let mut negatives = Sheet::new(NEGATIVE_HEADER)?;
     let mut ads: Vec<Vec<String>> = Vec::new();
-    let held = live.map(|l| held_ads(l, account)).unwrap_or_default();
+    let held = live
+        .map(|l| held_ads(l, &input.guardrails, account))
+        .unwrap_or_default();
 
     for c in account.campaigns.iter().filter(|c| !c.kind.has_images()) {
         let suffix = input.export.url_suffix.replace("{mads_campaign}", &c.slug);
@@ -252,7 +254,7 @@ pub fn export_csvs(
             ));
         }
     }
-    ads.extend(paused_ads(live, account));
+    ads.extend(paused_ads(live, &input.guardrails, account));
     let ads = ads_sheet(ads)?;
     Ok(vec![
         campaigns.finish("bulk/1-campaign.csv")?,
@@ -306,11 +308,11 @@ fn ads_sheet(rows: Vec<Vec<String>>) -> Result<CsvFile, ExportError> {
 /// the content it was exported with. A Search ad replaced as a test (`Dropped::AdTest`) gets no
 /// row: both serve. A rewrite held back (`Dropped::AdHeld`) gets none either, and `export_csvs`
 /// leaves its new ad out.
-fn paused_ads(live: Option<&Live>, account: &Account) -> Vec<Vec<String>> {
+fn paused_ads(live: Option<&Live>, g: &Guardrails, account: &Account) -> Vec<Vec<String>> {
     let Some(live) = live else {
         return Vec::new();
     };
-    dropped_items(live, account)
+    dropped_items(live, g, account)
         .into_iter()
         .filter_map(|d| match d {
             Dropped::Ad {
@@ -723,10 +725,8 @@ mod tests {
         assert_eq!(lines[1][6], "Novo");
     }
 
-    #[test]
-    fn a_replaced_ad_whose_low_text_ran_adds_a_row_that_pauses_the_old_one() {
-        let (new, mut live) = replaced_in_live("Novo");
-        live.performance.campaigns[0].ad_groups = vec![crate::perf::AdGroupPerf {
+    fn low_h1() -> Vec<crate::perf::AdGroupPerf> {
+        vec![crate::perf::AdGroupPerf {
             name: "g1".into(),
             assets: vec![crate::perf::AssetPerf {
                 text: "H1".into(),
@@ -742,7 +742,36 @@ mod tests {
                 status: None,
             }],
             ..Default::default()
-        }];
+        }]
+    }
+
+    fn only_on_findings() -> Input {
+        let mut input = input();
+        input.guardrails.rewrite_only_on_findings = true;
+        input
+    }
+
+    #[test]
+    fn rewrite_only_on_findings_leaves_a_rewrite_with_no_finding_out_of_the_ads_file() {
+        let (new, live) = replaced_in_live("Novo");
+        let lines = ad_lines(&export_csvs(&only_on_findings(), &new, Some(&live)).unwrap());
+        assert_eq!(lines.len(), 1, "only the header: {lines:?}");
+    }
+
+    #[test]
+    fn rewrite_only_on_findings_still_swaps_an_ad_whose_low_text_ran() {
+        let (new, mut live) = replaced_in_live("Novo");
+        live.performance.campaigns[0].ad_groups = low_h1();
+        let lines = ad_lines(&export_csvs(&only_on_findings(), &new, Some(&live)).unwrap());
+        assert_eq!(lines.len(), 3, "header, the new ad, the paused old one");
+        assert_eq!(&lines[1][..3], ["Ad", "Add", "Enabled"]);
+        assert_eq!(&lines[2][..3], ["Ad", "Edit", "Paused"]);
+    }
+
+    #[test]
+    fn a_replaced_ad_whose_low_text_ran_adds_a_row_that_pauses_the_old_one() {
+        let (new, mut live) = replaced_in_live("Novo");
+        live.performance.campaigns[0].ad_groups = low_h1();
         let lines = ad_lines(&export_csvs(&input(), &new, Some(&live)).unwrap());
         assert_eq!(lines.len(), 3, "header, the new ad, the paused old one");
         assert_eq!(&lines[1][..3], ["Ad", "Add", "Enabled"]);

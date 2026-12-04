@@ -89,7 +89,7 @@ To add an item, add a row to the `Catalog` tab of `0. Feed` with `item`, `campai
 
 ## After an optimize run
 
-`mads optimize` keeps the layout of its base run and writes the same package. A campaign the new plan dropped is paused, and nothing is deleted. A campaign outside the run gets a `Pause` row only with `--pause-outside-run`. The rows for live, new and dropped items are in [Over a live account](../reference/automation-package.md#over-a-live-account). The steps are in [Optimize a live account](optimize-a-live-account.md).
+`mads optimize` keeps the layout of its base run and writes the same package. A campaign the new plan dropped is paused, and nothing is deleted. A campaign outside the run gets a `Pause` row only with `--pause-outside-run`, and a budget `Edit` row only with `--outside-budget`. The rows for live, new and dropped items are in [Over a live account](../reference/automation-package.md#over-a-live-account). The steps are in [Optimize a live account](optimize-a-live-account.md).
 
 Assets of an image campaign that already exists are not edited. Change them in Google Ads.
 

@@ -40,7 +40,7 @@ The import also acts on what a plan leaves out. Every live campaign, ad group, k
 
 Two cases decide who keeps control of the account.
 
-- **Campaigns outside the run are left alone.** `--pause-outside-run` is the only way mads writes to them, and then only a `Paused` row for an enabled campaign that spends without converting. A removed campaign never gets a row.
+- **Campaigns outside the run are left alone.** Two flags write to them, and nothing else does: `--pause-outside-run` writes a `Paused` row for an enabled campaign that spends without converting, and `--outside-budget` writes a `Budget` row for a campaign you name. A removed campaign never gets a row.
 - **A bid strategy you changed in Google Ads stays.** When the live account bids with another strategy than the plan, the strategy cell is left empty and the import changes nothing there.
 
 A campaign the new plan keeps is exported as enabled, even when it is paused in the account. The plan drops what should stay off, so keeping a campaign is a decision to run it.

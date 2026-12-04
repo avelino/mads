@@ -731,3 +731,35 @@ fn campaigns_outside_the_run_are_paused_in_s1_only_when_the_flag_named_them() {
     );
     assert!(after.iter().all(|(n, _)| n != "Removida"), "never removed");
 }
+
+#[test]
+fn an_outside_campaign_with_a_planned_budget_is_an_edit_row_with_only_the_budget() {
+    let mut live = live();
+    live.performance.outside = vec![crate::perf::OutsideCampaign {
+        name: "Fora de mads".into(),
+        live_status: Some(LiveStatus::Enabled),
+        budget: Some(145.71),
+        ..Default::default()
+    }];
+    let rows = |live: &Live| {
+        package(&input(), &new_plan(), Some(live))
+            .expect("package")
+            .campaigns
+    };
+    let before = rows(&live).len();
+    live.performance.outside_budget = vec![crate::perf::OutsideBudget {
+        name: "Fora de mads".into(),
+        daily: Cents(1500),
+    }];
+    let after = rows(&live);
+    assert_eq!(after.len(), before + 1);
+    let row = after.last().unwrap();
+    assert_eq!(row.name, "Fora de mads");
+    assert_eq!(row.key, "fora-de-mads");
+    assert_eq!(row.action, StructAction::Edit);
+    assert_eq!(
+        (row.budget.as_str(), row.budget_type.as_str()),
+        ("15.00", "Daily")
+    );
+    assert!(row.campaign_type.is_empty() && !row.automated, "{row:?}");
+}

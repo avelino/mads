@@ -30,7 +30,7 @@ Run the whole flow offline with the hidden `replay` provider: see `crates/mads-c
 ## Looks like a bug, is a decision
 
 - Only `manual_cpc` bidding is accepted. Maximize clicks and conversions return `UNSUPPORTED`.
-- Campaigns outside the run are left alone. Only `--pause-outside-run` writes a `Paused` row, for the enabled ones flagged as spending without converting, in the Editor file and in S1.
+- Campaigns outside the run are left alone. Only `--pause-outside-run` writes a `Paused` row, for the enabled ones flagged as spending without converting, in the Editor file and in S1. Only `--outside-budget` writes a budget row (`Budget` and `Budget type` `Daily`, no status), also in both files and never in `bulk/`. It lives in `Performance.outside_budget`, and `Performance::outside_daily` is the amount E41 and `check_account_cap` count for such a campaign.
 - In `mads optimize`, a bid strategy the live account has and the plan does not (`bids_unlike`) is left alone in both files: `Bid Strategy Type` in `editor/account.csv` and `Bid strategy type` in `bulk/1-campaign.csv` stay empty.
 - Pause rows for keywords of a kept ad group come from `dropped_items` (`google/editor.rs`), shared with the drive-folders layout. With a keyword report, the baseline is the enabled keywords that report lists, of any match type (Broad included). Without one, it is the base run's keywords.
 - Campaign negatives are expanded into every ad group row of `4-negative-keywords.csv`. The Editor file writes them once per Search campaign as `Campaign Negative Phrase` or `Campaign Negative Exact` with an empty Ad Group. Ad-group negatives stay `Negative Phrase` or `Negative Exact` on that group.

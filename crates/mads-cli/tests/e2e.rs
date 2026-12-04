@@ -1279,6 +1279,36 @@ fn optimize_outside_budget_refuses_bad_flags_before_creating_a_run() {
 }
 
 #[test]
+fn optimize_outside_budget_is_refused_for_a_locked_campaign_before_creating_a_run() {
+    let p = Project::new(SITE);
+    p.generate(&p.full_script(), &["--skip-url-check"])
+        .success();
+    let base = p.run_dir();
+    let locked = guardrails_file(&p, "lock_budget = [\"Campanha antiga\"]\n");
+    let args = [
+        "--guardrails",
+        &locked,
+        "--outside-budget",
+        "Campanha antiga=5",
+    ];
+    let out = optimize(&p, &base, &args).code(1);
+    let stderr = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(stderr.contains("Campanha antiga"), "{stderr}");
+    assert!(stderr.contains("guardrails.lock_budget"), "{stderr}");
+    assert_eq!(run_dirs(&p).len(), 1, "no run directory is created");
+
+    let table = guardrails_file(&p, "lock_budget = { \"campanha antiga\" = 10 }\n");
+    let args = [
+        "--guardrails",
+        &table,
+        "--outside-budget",
+        "Campanha antiga=5",
+    ];
+    optimize(&p, &base, &args).code(1);
+    assert_eq!(run_dirs(&p).len(), 1, "no run directory is created");
+}
+
+#[test]
 fn optimize_guardrails_at_the_cap_run_and_reach_the_new_run() {
     let p = Project::new(SITE);
     p.generate(&p.full_script(), &["--skip-url-check"])

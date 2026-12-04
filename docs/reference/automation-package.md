@@ -143,8 +143,8 @@ A blank status leaves the status the account has.
 
 | Case | Row |
 |---|---|
-| Campaign outside the run, with `--pause-outside-run`, enabled in the reports and not in the new account | A `Pause` row in `Campaigns`, so `S1` writes `Edit` and `Paused`. The row carries only the campaign key and name. |
-| Campaign outside the run named by `--outside-budget` | An `Edit` row in `Campaigns` with only the key, name, `Budget` and `Budget type` `Daily`, so `S1` writes `Edit`, the budget and a blank status. |
+| Campaign outside the run, with `--pause-outside-run`, enabled in the reports and not in the new account | A `Pause` row in `Campaigns`, so `S1` writes `Edit` and `Paused`. The row carries only the campaign key and name. A name with no ASCII letter or digit, such as `品牌`, has no slug, so its name is its key. |
+| Campaign outside the run named by `--outside-budget` | An `Edit` row in `Campaigns` with only the key, name, `Budget` and `Budget type` `Daily`, so `S1` writes `Edit`, the budget and a blank status. The key follows the same rule. A `Campaigns` row with no key stops the export with an error, because `S1` would leave it out. |
 | Campaign outside the run, without the flags | No row. |
 | Campaign the run removed | Never touched. |
 | Dropped ad group of a fixed Search campaign | A `Pause` row with no keyword, so `S3` pauses the group. |

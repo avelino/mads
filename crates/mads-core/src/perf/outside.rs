@@ -62,7 +62,20 @@ pub fn no_budget_message(names: &str) -> String {
     )
 }
 
+/// Why a capped account cannot be checked: no campaigns report was read, so what the campaigns
+/// outside the run spend is unknown.
+pub fn no_campaigns_report_message() -> String {
+    "guardrails.max_account_daily is set and no campaigns report was read, so what the campaigns outside the run spend is unknown: export the Campaigns report (or Campaigns by day) with the budget column into the reports folder".into()
+}
+
 impl Performance {
+    /// True when no Campaigns or Campaigns by day report was read: `outside` is then empty
+    /// because nothing was read, not because nothing runs outside the run.
+    pub fn campaigns_unread(&self) -> bool {
+        self.missing_reports
+            .contains(&super::table::ReportKind::Campaigns)
+    }
+
     /// Campaigns outside the run that spend without converting.
     pub fn outside_blind(&self) -> Vec<&OutsideCampaign> {
         self.outside.iter().filter(|o| o.spends_blind).collect()

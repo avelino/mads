@@ -101,9 +101,11 @@ An invalid `--app` value is exit `2` and prints the `app.*` message from [busine
 | `cannot read reports folder <dir>: <reason>` | `optimize` |
 | `no Google Ads report in <dir>: export search terms, keywords or campaigns as CSV (<details>)` | `optimize`. The details list each CSV with the reason it was skipped, or `no .csv file`. |
 | `cannot read app events <file>: <reason>` | `optimize --app-events` |
+| `automation package: the campaign row '<name>' has no key` | Export of the automation package. A row of the `Campaigns` tab has an empty key, which `S1` would leave out. |
 | `the account would spend <total> a day (...) and guardrails.max_account_daily is <cap>: pass --daily-budget <room> or less, or --pause-outside-run to pause the ones that spend without converting, or --outside-budget <campaign>=<amount> to give one of them a lower budget` | `optimize`, exit `1`. |
 | `guardrails.max_account_daily is set and these enabled campaigns outside the run have no daily budget in the reports: <names>: export a campaigns report with the budget column, or pass --pause-outside-run to pause them, or --outside-budget <campaign>=<amount> to give one a budget` | `optimize`, exit `1`. |
-| `--outside-budget <campaign>: <reason>` | `optimize`, exit `1`. The campaign is not outside the run in the reports, is paused or removed there, is in the run, is paused by `--pause-outside-run`, or is named twice. |
+| `guardrails.max_account_daily is set and no campaigns report was read, so what the campaigns outside the run spend is unknown: export the Campaigns report (or Campaigns by day) with the budget column into the reports folder` | `optimize`, exit `1`. |
+| `--outside-budget <campaign>: <reason>` | `optimize`, exit `1`. The campaign is not outside the run in the reports, is paused or removed there, is in the run, is in `guardrails.lock_budget`, is paused by `--pause-outside-run`, or is named twice. |
 | `--outside-budget <spec>: <reason>` | `optimize`, exit `2`. The spec has no `=`, an empty name, or an amount that is not greater than 0 with at most 2 decimals. |
 | `--guardrails <file>: <key>: <message>` and `cannot read --guardrails <file>: <reason>` | `optimize --guardrails`, exit `2`. |
 | `--guardrails <file>: no [guardrails] table` | `optimize --guardrails`, exit `2`. The file has no `[guardrails]` table, or the name is misspelled. An empty `[guardrails]` table is valid. |

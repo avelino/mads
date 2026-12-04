@@ -7,7 +7,7 @@ use super::output::cents_to_f64;
 use crate::{
     google::{Campaign, Cents, Issue, normalize},
     input::{Guardrails, Input},
-    perf::{AdPerf, Live, LiveStatus, no_budget_message},
+    perf::{AdPerf, Live, LiveStatus, no_budget_message, no_campaigns_report_message},
 };
 
 /// E41, E42 and E44 of a plan on a live account.
@@ -25,6 +25,14 @@ fn account_cap(campaigns: &[Campaign], live: &Live, g: &Guardrails, issues: &mut
     let Some(cap) = g.max_account_daily else {
         return;
     };
+    if live.performance.campaigns_unread() {
+        issues.push(Issue::error(
+            "E41",
+            "campaigns",
+            no_campaigns_report_message(),
+        ));
+        return;
+    }
     let (outside, unknown) = outside_spend(campaigns, live);
     if !unknown.is_empty() {
         let msg = no_budget_message(&unknown.join(", "));

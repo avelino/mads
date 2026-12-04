@@ -156,7 +156,7 @@ async fn get_brief(t: &MissionTools, slug: &str) -> ToolOutput {
         result["design"] = json!(ws.input.design);
     }
     if let Some(live) = &ws.live {
-        let (ran, performance) = super::live::brief_view(live, &c.name);
+        let (ran, performance) = super::live::brief_view(live, &c.name, &ws.input.guardrails);
         result["live"] = ran;
         result["performance"] = performance;
         result["live_detail"] = json!(super::live::DETAIL_HINT);

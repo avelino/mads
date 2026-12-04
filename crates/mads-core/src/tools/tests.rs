@@ -3320,6 +3320,7 @@ async fn get_business_gives_the_room_the_guardrails_leave_the_run() {
         no_budget_increase: vec!["Acme - Brand".into()],
         lock_budget: vec!["Acme - Search".into()],
         lock_final_urls: true,
+        rewrite_only_on_findings: true,
         ..Default::default()
     })
     .await;
@@ -3336,6 +3337,7 @@ async fn get_business_gives_the_room_the_guardrails_leave_the_run() {
     assert_eq!(g["lock_budget"][0]["name"], "Acme - Search");
     assert_eq!(g["lock_budget"][0]["daily_budget"], 30.0);
     assert_eq!(g["lock_final_urls"], true);
+    assert_eq!(g["rewrite_only_on_findings"], true);
     assert!(g["rule"].as_str().unwrap().contains("E44"), "{g}");
 
     let plain = acme_live(Default::default()).await;

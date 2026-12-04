@@ -1516,8 +1516,8 @@ fn editor_rows(run: &Path) -> Vec<EditorRow> {
 }
 
 /// The base run, then an optimize that rewrites the ad of "alamos" (pins a winner) with the Ads
-/// report given. Returns the base run and the new one.
-fn optimize_alamos_ad(p: &Project, ads_report: &str) -> (PathBuf, PathBuf) {
+/// report given and `extra` flags. Returns the base run and the new one.
+fn optimize_alamos_ad(p: &Project, ads_report: &str, extra: &[&str]) -> (PathBuf, PathBuf) {
     p.generate(&p.full_script(), &["--skip-url-check"])
         .success();
     let base = p.run_dir();
@@ -1561,6 +1561,7 @@ fn optimize_alamos_ad(p: &Project, ads_report: &str) -> (PathBuf, PathBuf) {
         .arg(&script)
         .args(["--out", "out", "--mission-retries", "0", "--skip-url-check"])
         .args(["--format", "plain"])
+        .args(extra)
         .assert()
         .success();
     let stderr = String::from_utf8_lossy(&out.get_output().stderr).to_string();
@@ -1573,7 +1574,7 @@ fn optimize_alamos_ad(p: &Project, ads_report: &str) -> (PathBuf, PathBuf) {
 #[test]
 fn optimize_replaces_a_search_ad_pins_a_winner_and_tests_it_next_to_the_old_ad() {
     let p = Project::new(SITE);
-    let (_, new) = optimize_alamos_ad(&p, ADS_REPORT);
+    let (_, new) = optimize_alamos_ad(&p, ADS_REPORT, &[]);
     let ads: Vec<EditorRow> = editor_rows(&new)
         .into_iter()
         .filter(|r| cell(r, "Ad Group") == "alamos" && cell(r, "Ad type") == "Responsive search ad")
@@ -1607,7 +1608,7 @@ fn optimize_replaces_a_search_ad_pins_a_winner_and_tests_it_next_to_the_old_ad()
 #[test]
 fn optimize_skips_a_search_rewrite_in_a_group_already_serving_three_ads() {
     let p = Project::new(SITE);
-    let (_, new) = optimize_alamos_ad(&p, ADS_REPORT_THREE);
+    let (_, new) = optimize_alamos_ad(&p, ADS_REPORT_THREE, &[]);
     let ads: Vec<EditorRow> = editor_rows(&new)
         .into_iter()
         .filter(|r| cell(r, "Ad Group") == "alamos" && cell(r, "Ad type") == "Responsive search ad")
@@ -1624,6 +1625,35 @@ fn optimize_skips_a_search_rewrite_in_a_group_already_serving_three_ads() {
     assert!(!report.contains("old ad is paused"), "{report}");
     assert!(!report.contains("the live ad"), "{report}");
     assert!(!report.contains("runs next to the old one"), "{report}");
+}
+
+#[test]
+fn optimize_holds_a_search_rewrite_with_no_finding_under_rewrite_only_on_findings() {
+    let p = Project::new(SITE);
+    let file = guardrails_file(&p, "rewrite_only_on_findings = true\n");
+    // The same reports as the test above: the Low text ran 40 impressions, so nothing is a finding.
+    let (_, new) = optimize_alamos_ad(&p, ADS_REPORT, &["--guardrails", &file]);
+    let ads: Vec<EditorRow> = editor_rows(&new)
+        .into_iter()
+        .filter(|r| cell(r, "Ad Group") == "alamos" && cell(r, "Ad type") == "Responsive search ad")
+        .collect();
+    assert!(ads.is_empty(), "no new ad and no pause row: {ads:?}");
+    let bulk = fs::read_to_string(new.join("google-ads/bulk/5-responsive-search-ads.csv")).unwrap();
+    assert!(!bulk.contains("alamos"), "no ad row for the group: {bulk}");
+    assert!(!bulk.contains("Paused"), "{bulk}");
+    let report = fs::read_to_string(new.join("report.md")).unwrap();
+    assert!(
+        report.contains("alamos: the new ad is left out of the files because guardrails.rewrite_only_on_findings is on and nothing has a finding"),
+        "{report}"
+    );
+    assert!(!report.contains("runs next to the old one"), "{report}");
+    assert!(!report.contains("already serves"), "{report}");
+    let json: Value =
+        serde_json::from_str(&fs::read_to_string(new.join("workspace.json")).unwrap()).unwrap();
+    assert_eq!(
+        json["input"]["guardrails"]["rewrite_only_on_findings"],
+        true
+    );
 }
 
 #[test]

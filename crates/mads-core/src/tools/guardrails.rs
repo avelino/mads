@@ -214,6 +214,7 @@ pub(super) fn view(input: &Input, live: &Live) -> Option<Value> {
         "rule": "hard limits of the advertiser: a plan that crosses one is refused (E41 to E44)",
         "lock_final_urls": g.lock_final_urls,
         "lock_networks": g.lock_networks,
+        "rewrite_only_on_findings": g.rewrite_only_on_findings,
     });
     if let Some(cap) = g.max_account_daily {
         let outside = live.performance.outside_enabled_daily();

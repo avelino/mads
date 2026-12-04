@@ -29,6 +29,7 @@ When `get_business` has `guardrails`, they are the advertiser's hard limits and 
 - A campaign in `no_budget_increase` keeps the `daily_budget` it shows or gets less (`E42`), whatever its numbers say.
 - A campaign in `lock_budget` keeps exactly the `daily_budget` it shows (`E44`), even when its numbers ask for more or less. The lock wins over `budget_cap` (`E27`) and over `no_budget_increase` (`E42`): a locked campaign shows no `budget_cap` because the cap does not apply to it. Split the rest of the budget among the other campaigns.
 - With `lock_final_urls`, leave `final_url` empty for an ad group that already runs, or write the URL it runs with. Another page, even one of the site, is refused (`E43`).
+- With `rewrite_only_on_findings`, a Search ad changes only for a finding (`LowAssets`, `TrailingAd`): a rewrite with no finding reaches no file. Do not keep or reshape a group only to get a new ad.
 
 Move budget toward campaigns that bring customers at a lower cost and away from campaigns that spend without results.
 

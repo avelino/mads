@@ -71,7 +71,8 @@ pub fn render_report(d: &ReportData) -> String {
     bids(&mut md, d);
     strategy(&mut md, d);
     if let Some(live) = &d.live {
-        crate::report_live::changes(&mut md, live, &d.account, d.input.export.decimal_comma);
+        let comma = d.input.export.decimal_comma;
+        crate::report_live::changes(&mut md, live, &d.account, comma, &d.input.guardrails);
     }
     validation(&mut md, d);
     url_check(&mut md, d);

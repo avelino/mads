@@ -18,7 +18,7 @@ use super::{
     normalize,
 };
 use crate::{
-    input::{App, AppGoal, Input},
+    input::{App, AppGoal, Guardrails, Input},
     money::Cents,
     perf::{
         AdFinding, AdGroupPerf, AdPerf, AdText, Live, LiveStatus, ReportKind, ReportedMatch,
@@ -214,11 +214,13 @@ pub(crate) enum Dropped<'a> {
         group: &'a AdGroup,
     },
     /// The responsive search ad of a kept ad group that the new plan replaced, with no finding
-    /// on any ad of the group, in a group that would hold more than `MAX_ENABLED_RSA` enabled
-    /// ads with the new one. The new ad is left out of the files and nothing is paused.
+    /// on any ad of the group. The new ad is left out of the files and nothing is paused. `full`
+    /// is true when the group would hold more than `MAX_ENABLED_RSA` enabled ads with the new
+    /// one, and false when `guardrails.rewrite_only_on_findings` held a group that had room.
     AdHeld {
         campaign: &'a Campaign,
         group: &'a AdGroup,
+        full: bool,
     },
     /// An ad the report shows serving in a kept Search ad group that is not the ad the baseline
     /// exported, and that the import pauses because it trails the best one. Its content comes
@@ -237,13 +239,13 @@ pub(crate) enum Dropped<'a> {
 
 /// The groups whose rewritten ad the files leave out (`Dropped::AdHeld`), as normalized
 /// (campaign, ad group) names.
-pub(crate) fn held_rsa(live: &Live, new: &Account) -> Vec<(String, String)> {
-    dropped_items(live, new)
+pub(crate) fn held_rsa(live: &Live, g: &Guardrails, new: &Account) -> Vec<(String, String)> {
+    dropped_items(live, g, new)
         .into_iter()
         .filter_map(|d| match d {
-            Dropped::AdHeld { campaign, group } => {
-                Some((normalize(&campaign.name), normalize(&group.name)))
-            }
+            Dropped::AdHeld {
+                campaign, group, ..
+            } => Some((normalize(&campaign.name), normalize(&group.name))),
             _ => None,
         })
         .collect()
@@ -252,8 +254,8 @@ pub(crate) fn held_rsa(live: &Live, new: &Account) -> Vec<(String, String)> {
 /// Puts the ad the baseline exported back into every held group. `workspace.json` keeps the
 /// rewrite that no file carried, and a later plan that leaves the group alone would export it as
 /// a fourth enabled ad.
-pub(crate) fn restore_held_ads(live: &Live, account: &mut Account) {
-    let held = held_rsa(live, account);
+pub(crate) fn restore_held_ads(live: &Live, guard: &Guardrails, account: &mut Account) {
+    let held = held_rsa(live, guard, account);
     for c in &mut account.campaigns {
         let Some(base) = baseline_campaign(live, &c.name) else {
             continue;
@@ -274,7 +276,11 @@ pub(crate) fn restore_held_ads(live: &Live, account: &mut Account) {
 /// The single owner of "what did the new plan drop": every live campaign, ad group, keyword and
 /// asset group with no match by name in `new`. A dropped group hides its keywords: pausing the
 /// group is enough.
-pub(crate) fn dropped_items<'a>(live: &'a Live, new: &'a Account) -> Vec<Dropped<'a>> {
+pub(crate) fn dropped_items<'a>(
+    live: &'a Live,
+    guard: &Guardrails,
+    new: &'a Account,
+) -> Vec<Dropped<'a>> {
     let mut out = Vec::new();
     for old in live
         .baseline
@@ -285,7 +291,7 @@ pub(crate) fn dropped_items<'a>(live: &'a Live, new: &'a Account) -> Vec<Dropped
         match new.campaigns.iter().find(|c| same_name(&c.name, &old.name)) {
             None => out.push(Dropped::Campaign { name: &old.name }),
             Some(c) => {
-                dropped_in(live, old, (c, new.brand_kit.as_ref()), &mut out);
+                dropped_in(live, old, (c, new.brand_kit.as_ref()), guard, &mut out);
                 out.extend(stray_in(live, old, c));
             }
         }
@@ -448,6 +454,7 @@ fn dropped_in<'a>(
     live: &'a Live,
     old: &'a Campaign,
     (c, new_kit): (&'a Campaign, Option<&BrandKit>),
+    guard: &Guardrails,
     out: &mut Vec<Dropped<'a>>,
 ) {
     for g in &old.ad_groups {
@@ -470,7 +477,7 @@ fn dropped_in<'a>(
         );
         let replaced =
             new_kit.is_some_and(|k| replaced_rsa(g, live.baseline.brand_kit.as_ref(), kept, k));
-        out.extend(search_ad_drops(live, old, (c, g), replaced));
+        out.extend(search_ad_drops(live, old, (c, g), replaced, guard));
     }
     for g in &old.asset_groups {
         match c.asset_groups.iter().find(|n| same_name(&n.name, &g.name)) {
@@ -571,12 +578,13 @@ impl<'a> GroupAds<'a> {
 /// `TrailingAd` names it, and any other serving ad a `TrailingAd` names (`LiveAd`). A rewrite
 /// with no finding runs as a test (`AdTest`) next to the live ads, unless the group would then
 /// hold more than `MAX_ENABLED_RSA` enabled ads: it is then held back (`AdHeld`), no ad is added
-/// and none is paused.
+/// and none is paused. With `guardrails.rewrite_only_on_findings` it is held back in every group.
 fn search_ad_drops<'a>(
     live: &'a Live,
     old: &'a Campaign,
     (c, g): (&'a Campaign, &'a AdGroup),
     replaced: bool,
+    guard: &Guardrails,
 ) -> Vec<Dropped<'a>> {
     let kit = live.baseline.brand_kit.as_ref();
     let perf = live.performance.campaign(&old.name);
@@ -585,7 +593,8 @@ fn search_ad_drops<'a>(
     let mut out = Vec::new();
     if replaced {
         let ran_low = old_ad_ran_low_texts(live, old, g, kit);
-        out.extend(rewrite_drop(&ads, ran_low, (c, g), kit));
+        let only_findings = guard.rewrite_only_on_findings;
+        out.extend(rewrite_drop(&ads, ran_low, (c, g), (kit, only_findings)));
     }
     out.extend(ads.paused_others().map(|ad| Dropped::LiveAd {
         campaign: c,
@@ -596,19 +605,22 @@ fn search_ad_drops<'a>(
 }
 
 /// What the import does with a rewritten ad. The old ad is paused only for a finding on it. The
-/// new ad is added only when the group, minus the ads this import pauses, has room for it.
+/// new ad is added only when the group, minus the ads this import pauses, has room for it, and,
+/// with `only_findings`, only when there is a finding.
 fn rewrite_drop<'a>(
     ads: &GroupAds,
     ran_low: bool,
     (c, g): (&'a Campaign, &'a AdGroup),
-    kit: Option<&'a BrandKit>,
+    (kit, only_findings): (Option<&'a BrandKit>, bool),
 ) -> Option<Dropped<'a>> {
     let finding = ran_low || ads.exported_trails();
     let freed = usize::from(finding && ads.exported_serves()) + ads.paused_others().count();
-    if ads.serving.len() + 1 - freed > MAX_ENABLED_RSA {
+    let full = ads.serving.len() + 1 - freed > MAX_ENABLED_RSA;
+    if full || (only_findings && !finding) {
         Some(Dropped::AdHeld {
             campaign: c,
             group: g,
+            full,
         })
     } else if finding {
         Some(Dropped::Ad {
@@ -727,7 +739,7 @@ impl Ctx<'_> {
         let Some(live) = self.live else {
             return Vec::new();
         };
-        let mut rows: Vec<Row> = dropped_items(live, new)
+        let mut rows: Vec<Row> = dropped_items(live, &self.input.guardrails, new)
             .into_iter()
             .filter_map(|d| {
                 Some(match d {
@@ -1072,7 +1084,9 @@ pub fn export_editor_live(
         kit: account.brand_kit.as_ref(),
         status: input.export.status.as_str(),
         live,
-        held: live.map(|l| held_rsa(l, account)).unwrap_or_default(),
+        held: live
+            .map(|l| held_rsa(l, &input.guardrails, account))
+            .unwrap_or_default(),
     };
     let mut cols = editor_columns();
     if ctx.has_in_app_goal(account) {
@@ -1893,7 +1907,7 @@ mod tests {
         );
         assert!(paused_keywords(&new, &base).is_empty());
         assert!(
-            !dropped_items(&base, &new)
+            !dropped_items(&base, &Guardrails::default(), &new)
                 .iter()
                 .any(|d| matches!(d, Dropped::Keyword { .. }))
         );
@@ -1928,7 +1942,7 @@ mod tests {
                 Some(LiveStatus::Enabled),
             )],
         );
-        let found: Vec<(&str, ReportedMatch)> = dropped_items(&base, &new)
+        let found: Vec<(&str, ReportedMatch)> = dropped_items(&base, &Guardrails::default(), &new)
             .into_iter()
             .filter_map(|d| match d {
                 Dropped::Keyword {
@@ -2176,7 +2190,15 @@ mod tests {
     }
 
     fn ad_rows(account: &Account, base: &Live) -> Vec<BTreeMap<String, String>> {
-        let file = export_editor_live(&crate::testutil::input(), account, Some(base)).unwrap();
+        ad_rows_with(&crate::testutil::input(), account, base)
+    }
+
+    fn ad_rows_with(
+        input: &Input,
+        account: &Account,
+        base: &Live,
+    ) -> Vec<BTreeMap<String, String>> {
+        let file = export_editor_live(input, account, Some(base)).unwrap();
         read_editor(&file.bytes)
             .unwrap()
             .into_iter()
@@ -2326,7 +2348,7 @@ mod tests {
         let new = account_with(with_ad(&["Novo"], &[]));
         let mut base = live_of(old);
         let count = |base: &Live, f: fn(&Dropped) -> bool| {
-            dropped_items(base, &new)
+            dropped_items(base, &Guardrails::default(), &new)
                 .into_iter()
                 .filter(|d| f(d))
                 .count()
@@ -2414,10 +2436,10 @@ mod tests {
             ),
         ];
         put_ads(&mut base, ads);
-        let items = dropped_items(&base, &new);
+        let items = dropped_items(&base, &Guardrails::default(), &new);
         let held = items
             .iter()
-            .filter(|d| matches!(d, Dropped::AdHeld { .. }))
+            .filter(|d| matches!(d, Dropped::AdHeld { full: true, .. }))
             .count();
         assert_eq!(held, 1, "{items:?}");
         assert!(
@@ -2449,7 +2471,7 @@ mod tests {
         put_ads(&mut base, ads);
         let is_test = |d: &Dropped| matches!(d, Dropped::AdTest { .. });
         assert_eq!(
-            dropped_items(&base, &new)
+            dropped_items(&base, &Guardrails::default(), &new)
                 .iter()
                 .filter(|d| is_test(d))
                 .count(),
@@ -2463,6 +2485,149 @@ mod tests {
             ),
             (1, 0),
             "{rows:?}"
+        );
+    }
+
+    fn only_on_findings() -> Input {
+        let mut input = crate::testutil::input();
+        input.guardrails.rewrite_only_on_findings = true;
+        input
+    }
+
+    /// A group serving two ads, with room for the rewrite, and the rewrite.
+    fn a_group_with_room() -> (Account, Live) {
+        let new = account_with(with_ad(&["Novo"], &[]));
+        let mut base = live_of(with_ad(&["Velho"], &[]));
+        let ads = vec![
+            report_ad(&base, "1", None, LiveStatus::Enabled, (1_000, 10)),
+            report_ad(
+                &base,
+                "2",
+                Some(&["Outro"]),
+                LiveStatus::Enabled,
+                (1_000, 10),
+            ),
+        ];
+        put_ads(&mut base, ads);
+        (new, base)
+    }
+
+    #[test]
+    fn a_group_with_room_and_no_finding_tests_the_rewrite_unless_rewrite_only_on_findings() {
+        let (new, base) = a_group_with_room();
+        let off = dropped_items(&base, &Guardrails::default(), &new);
+        assert!(
+            matches!(off.as_slice(), [Dropped::AdTest { .. }]),
+            "{off:?}"
+        );
+        let rows = ad_rows(&new, &base);
+        assert_eq!(status_count(&rows, "Enabled"), 1, "{rows:?}");
+
+        let guard = only_on_findings().guardrails;
+        let on = dropped_items(&base, &guard, &new);
+        assert!(
+            matches!(on.as_slice(), [Dropped::AdHeld { full: false, .. }]),
+            "{on:?}"
+        );
+        assert_eq!(
+            held_rsa(&base, &guard, &new),
+            vec![(normalize("Catalogo"), normalize("tintos"))]
+        );
+        let rows = ad_rows_with(&only_on_findings(), &new, &base);
+        assert!(rows.is_empty(), "no new ad row and no pause: {rows:?}");
+    }
+
+    #[test]
+    fn rewrite_only_on_findings_holds_a_group_that_has_no_ads_report() {
+        let new = account_with(with_ad(&["Novo"], &[]));
+        let base = live_of(with_ad(&["Velho"], &[]));
+        let off = dropped_items(&base, &Guardrails::default(), &new);
+        assert!(
+            matches!(off.as_slice(), [Dropped::AdTest { .. }]),
+            "{off:?}"
+        );
+        let guard = only_on_findings().guardrails;
+        let on = dropped_items(&base, &guard, &new);
+        assert!(
+            matches!(on.as_slice(), [Dropped::AdHeld { full: false, .. }]),
+            "{on:?}"
+        );
+    }
+
+    #[test]
+    fn rewrite_only_on_findings_holds_a_rewrite_when_the_old_ad_is_paused_in_the_report() {
+        let new = account_with(with_ad(&["Novo"], &[]));
+        let mut base = live_of(with_ad(&["Velho"], &[]));
+        let ads = vec![
+            report_ad(&base, "1", None, LiveStatus::Paused, (1_000, 10)),
+            report_ad(
+                &base,
+                "2",
+                Some(&["Outro"]),
+                LiveStatus::Enabled,
+                (1_000, 10),
+            ),
+        ];
+        put_ads(&mut base, ads);
+        let off = dropped_items(&base, &Guardrails::default(), &new);
+        assert!(off.is_empty(), "{off:?}");
+        let guard = only_on_findings().guardrails;
+        let on = dropped_items(&base, &guard, &new);
+        assert!(
+            matches!(on.as_slice(), [Dropped::AdHeld { full: false, .. }]),
+            "{on:?}"
+        );
+    }
+
+    #[test]
+    fn a_low_assets_finding_still_swaps_the_ad_under_rewrite_only_on_findings() {
+        let (new, mut base) = a_group_with_room();
+        with_low_assets(&mut base, &["Velho"]);
+        let guard = only_on_findings().guardrails;
+        let items = dropped_items(&base, &guard, &new);
+        assert!(
+            items.iter().any(|d| matches!(d, Dropped::Ad { .. })),
+            "{items:?}"
+        );
+        assert!(
+            items.iter().all(|d| !matches!(d, Dropped::AdHeld { .. })),
+            "{items:?}"
+        );
+        let rows = ad_rows_with(&only_on_findings(), &new, &base);
+        assert_eq!(
+            (
+                status_count(&rows, "Enabled"),
+                status_count(&rows, "Paused")
+            ),
+            (1, 1),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_trailing_ad_still_swaps_the_ad_under_rewrite_only_on_findings() {
+        let new = account_with(with_ad(&["Novo"], &[]));
+        let mut base = live_of(with_ad(&["Velho"], &[]));
+        let ads = vec![
+            report_ad(&base, "1", None, LiveStatus::Enabled, (2_500, 100)),
+            report_ad(
+                &base,
+                "2",
+                Some(&["Outro"]),
+                LiveStatus::Enabled,
+                (1_000, 100),
+            ),
+        ];
+        put_ads(&mut base, ads);
+        let guard = only_on_findings().guardrails;
+        let items = dropped_items(&base, &guard, &new);
+        assert!(
+            items.iter().any(|d| matches!(d, Dropped::Ad { .. })),
+            "{items:?}"
+        );
+        assert!(
+            items.iter().all(|d| !matches!(d, Dropped::AdHeld { .. })),
+            "{items:?}"
         );
     }
 
@@ -2604,7 +2769,7 @@ mod tests {
         let mut base = live_of(old);
         let ads = vec![report_ad(&base, "1", None, LiveStatus::Paused, (1_000, 10))];
         put_ads(&mut base, ads);
-        let items = dropped_items(&base, &new);
+        let items = dropped_items(&base, &Guardrails::default(), &new);
         assert!(
             items
                 .iter()
@@ -2634,7 +2799,7 @@ mod tests {
             (1_000, 10),
         )];
         put_ads(&mut base, ads);
-        let items = dropped_items(&base, &new);
+        let items = dropped_items(&base, &Guardrails::default(), &new);
         assert_eq!(
             items
                 .iter()

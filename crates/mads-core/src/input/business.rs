@@ -135,6 +135,8 @@ struct RawGuardrails {
     lock_final_urls: bool,
     #[serde(default)]
     lock_networks: bool,
+    #[serde(default)]
+    rewrite_only_on_findings: bool,
 }
 
 /// Optional account details for the drive-folder Editor files.
@@ -661,6 +663,10 @@ pub struct Guardrails {
     /// Search stays on Google search: no Search Partners, no Display.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lock_networks: bool,
+    /// A Search ad is rewritten only for a finding. A rewrite with no finding is left out of the
+    /// files, in every group, instead of running as a test.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rewrite_only_on_findings: bool,
 }
 
 impl Guardrails {
@@ -962,6 +968,7 @@ fn check_guardrails(raw: RawGuardrails, daily: Cents) -> Result<Guardrails, Inpu
         lock_budget: raw.lock_budget,
         lock_final_urls: raw.lock_final_urls,
         lock_networks: raw.lock_networks,
+        rewrite_only_on_findings: raw.rewrite_only_on_findings,
     })
 }
 
@@ -1377,13 +1384,13 @@ currency = "BRL"
     fn guardrails_are_optional_and_parse_all_keys() {
         assert!(parse_input_toml(MINIMAL).unwrap().guardrails.is_empty());
         let toml = format!(
-            "{MINIMAL}\n[guardrails]\nmax_account_daily = 120.5\nno_budget_increase = [\"Acme - Brand\"]\nlock_budget = [\"Acme - Search\"]\nlock_final_urls = true\nlock_networks = true\n"
+            "{MINIMAL}\n[guardrails]\nmax_account_daily = 120.5\nno_budget_increase = [\"Acme - Brand\"]\nlock_budget = [\"Acme - Search\"]\nlock_final_urls = true\nlock_networks = true\nrewrite_only_on_findings = true\n"
         );
         let g = parse_input_toml(&toml).unwrap().guardrails;
         assert_eq!(g.max_account_daily, Some(Cents(12050)));
         assert_eq!(g.no_budget_increase, vec!["Acme - Brand"]);
         assert_eq!(g.lock_budget, vec!["Acme - Search"]);
-        assert!(g.lock_final_urls && g.lock_networks);
+        assert!(g.lock_final_urls && g.lock_networks && g.rewrite_only_on_findings);
         assert!(g.blocks_increase("  acme -  BRAND "));
         assert!(!g.blocks_increase("Acme - Search"));
         assert!(g.locks_budget("  acme -  SEARCH "));
@@ -1428,13 +1435,23 @@ currency = "BRL"
         assert_eq!(json, serde_json::json!({}));
         let g: Guardrails = serde_json::from_str("{}").unwrap();
         assert!(g.is_empty());
+        assert!(!g.rewrite_only_on_findings);
+        let on = Guardrails {
+            rewrite_only_on_findings: true,
+            ..Guardrails::default()
+        };
+        assert!(!on.is_empty());
+        assert_eq!(
+            serde_json::to_value(&on).unwrap(),
+            serde_json::json!({ "rewrite_only_on_findings": true })
+        );
     }
 
     #[test]
     fn parse_guardrails_toml_reads_only_its_table() {
-        let text = "[unrelated]\nx = 1\n[guardrails]\nlock_final_urls = true\nlock_budget = [\"Brand\"]\nmax_account_daily = 90\n";
+        let text = "[unrelated]\nx = 1\n[guardrails]\nlock_final_urls = true\nlock_budget = [\"Brand\"]\nmax_account_daily = 90\nrewrite_only_on_findings = true\n";
         let g = parse_guardrails_toml(text, Cents(5000)).unwrap();
-        assert!(g.lock_final_urls);
+        assert!(g.lock_final_urls && g.rewrite_only_on_findings);
         assert_eq!(g.lock_budget, vec!["Brand"]);
         assert_eq!(g.max_account_daily, Some(Cents(9000)));
         let low = parse_guardrails_toml("[guardrails]\nmax_account_daily = 10\n", Cents(5000));

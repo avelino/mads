@@ -156,7 +156,7 @@ fn ad_rules(p: &Performance) -> Vec<String> {
         return Vec::new();
     }
     vec![format!(
-        "ads: an ad group lists how many of its texts Google rates best, good, low, learning or pending, and the ad strength of its ads. Ad strength is Google's grade of the ad, not a result: it is not a reason to rewrite. Rewrite an ad that `TrailingAd` names: an enabled ad with at least {AD_JUDGE_CLICKS} clicks whose conversion rate (with {AD_JUDGE_CONVERSIONS} conversions across it and the best ad of its group) or else click-through rate is {AD_GAP_PCT} percent or more below the best ad of its group. Replace the worst and no more. A text rated Low that ran (at least {ASSET_JUDGE_IMPRESSIONS} impressions, or any cost) is refused again if you repeat it (E40). A text rated Best or Good, or that converted, comes back if you drop it (W16): keep it, in the same position when it was pinned. Learning and pending texts have no verdict yet: leave them. An image campaign or App campaign asset group is read the same way, per asset. A thin campaign has counts and no findings: its ads are not judged. A Search rewrite runs as a test: the import adds the new ad enabled next to the old one and both serve for {AD_TEST_DAYS} days. The import pauses an ad only for a finding: the old Search ad when it ran texts rated Low or a `TrailingAd` names it, and any other serving ad a `TrailingAd` names. A group that already serves three ads and has no finding to pause one keeps them and gets no new ad: rewrite it only for a finding. A `TrailingAd` on an ad this run did not export is paused by the import, so do not rewrite the group only for it. A rewrite of an App or Demand Gen ad still pauses the old ad."
+        "ads: an ad group lists how many of its texts Google rates best, good, low, learning or pending, and the ad strength of its ads. Ad strength is Google's grade of the ad, not a result: it is not a reason to rewrite. Rewrite an ad that `TrailingAd` names: an enabled ad with at least {AD_JUDGE_CLICKS} clicks whose conversion rate (with {AD_JUDGE_CONVERSIONS} conversions across it and the best ad of its group) or else click-through rate is {AD_GAP_PCT} percent or more below the best ad of its group. Replace the worst and no more. A text rated Low that ran (at least {ASSET_JUDGE_IMPRESSIONS} impressions, or any cost) is refused again if you repeat it (E40). A text rated Best or Good, or that converted, comes back if you drop it (W16): keep it, in the same position when it was pinned. Learning and pending texts have no verdict yet: leave them. An image campaign or App campaign asset group is read the same way, per asset. A thin campaign has counts and no findings: its ads are not judged. A Search rewrite runs as a test: the import adds the new ad enabled next to the old one and both serve for {AD_TEST_DAYS} days, unless `rewrite_only_on_findings` is in these rules: then there is no test. The import pauses an ad only for a finding: the old Search ad when it ran texts rated Low or a `TrailingAd` names it, and any other serving ad a `TrailingAd` names. A group that already serves three ads and has no finding to pause one keeps them and gets no new ad: rewrite it only for a finding. A `TrailingAd` on an ad this run did not export is paused by the import, so do not rewrite the group only for it. A rewrite of an App or Demand Gen ad still pauses the old ad."
     )]
 }
 
@@ -188,6 +188,18 @@ fn drift_rules(d: &Drift) -> Vec<String> {
         rules.push("Budgets were changed outside mads: the daily_budget of live_account and the budget in performance are what the campaigns run with now, so plan from that live baseline and not from the budgets the last run exported. When the live budgets add up to more than the account budget (account_budget_pct), the account spends more than it is asked to: cut what does not spend before you move money to others.".into());
     }
     rules
+}
+
+/// Told when `guardrails.rewrite_only_on_findings` is on: a rewrite with no finding reaches no file.
+const FINDINGS_ONLY_RULE: &str = "rewrite_only_on_findings: the advertiser wants no new Search ad without a reason. Rewrite a Search ad only for a `LowAssets` text that ran or a `TrailingAd`. A rewrite with no finding is left out of the files, with no test, and the group keeps its ads.";
+
+/// `rules`, plus `FINDINGS_ONLY_RULE` when the advertiser asked for it.
+fn with_findings_only(rules: String, g: &Guardrails) -> String {
+    if g.rewrite_only_on_findings {
+        format!("{rules} {FINDINGS_ONLY_RULE}")
+    } else {
+        rules
+    }
 }
 
 const APP_EVENTS_RULE: &str = "app_installs_seen is what the advertiser's own analytics counted for the store of an App campaign, in_app_actions what those installs led to, install_to_action_pct their share and cost_per_in_app_action what each action cost. store_vs_app_install_ratio is Google's conversions over the installs the app saw: well above 1 means Google counts installs the app never sees, so the cost per install the store reports is a weak signal. A store whose installs rarely become in-app actions should not get more budget just because its cost per install is low: weigh its App campaign by cost_per_in_app_action.";
@@ -322,6 +334,7 @@ pub fn business_view(live: &Live, budget: &Budget, g: &Guardrails) -> (Value, Va
     if let Some(rule) = target_rule(budget) {
         rules = format!("{rules} {rule}");
     }
+    let rules = with_findings_only(rules, g);
     let mut perf = json!({
         "window": p.window, "thin_rule": thin_rule(), "live_rules": rules,
         "idle_budget": p.idle_budget, "missing_reports": p.missing_reports,
@@ -654,7 +667,7 @@ fn known_groups(live: &Live, campaign: &str) -> Vec<String> {
 }
 
 /// For one campaign mission: the campaign as it ran and its numbers, one line per ad group.
-pub fn brief_view(live: &Live, campaign: &str) -> (Value, Value) {
+pub fn brief_view(live: &Live, campaign: &str, g: &Guardrails) -> (Value, Value) {
     let ran = ran_campaign(live, campaign).map_or(Value::Null, |c| {
         json!({
             "daily_budget": cents_to_f64(c.daily_budget),
@@ -687,7 +700,7 @@ pub fn brief_view(live: &Live, campaign: &str) -> (Value, Value) {
             v["ad_groups"] = groups.collect::<Vec<_>>().into();
             v["window"] = json!(live.performance.window);
             v["thin_rule"] = json!(thin_rule());
-            v["live_rules"] = json!(live_rules(&live.performance));
+            v["live_rules"] = json!(with_findings_only(live_rules(&live.performance), g));
             v
         });
     (ran, perf)
@@ -1007,6 +1020,31 @@ mod tests {
     }
 
     #[test]
+    fn the_findings_only_rule_is_told_only_when_the_key_is_on() {
+        let live = big();
+        let on = Guardrails {
+            rewrite_only_on_findings: true,
+            ..Default::default()
+        };
+        let rules = |perf: &Value| perf["live_rules"].as_str().unwrap().to_string();
+        let (_, off) = business_view(&live, &targets(None, None), &Default::default());
+        assert!(!rules(&off).contains("rewrite_only_on_findings"));
+        let (_, off) = brief_view(&live, "Catalogo", &Default::default());
+        assert!(!rules(&off).contains("rewrite_only_on_findings"));
+        let (_, plan) = business_view(&live, &targets(None, None), &on);
+        let (_, brief) = brief_view(&live, "Catalogo", &on);
+        for rules in [rules(&plan), rules(&brief)] {
+            for needle in [
+                "rewrite_only_on_findings",
+                "no new Search ad without a reason",
+                "left out of the files",
+            ] {
+                assert!(rules.contains(needle), "missing {needle} in {rules}");
+            }
+        }
+    }
+
+    #[test]
     fn a_group_of_an_older_import_is_marked_in_the_brief() {
         let mut live = big();
         live.performance.campaigns[0].ad_groups[0].live_status =
@@ -1016,7 +1054,7 @@ mod tests {
             live_status: Some(crate::perf::LiveStatus::Enabled),
             ..Default::default()
         });
-        let (_, perf) = brief_view(&live, "Catalogo");
+        let (_, perf) = brief_view(&live, "Catalogo", &Default::default());
         let groups = perf["ad_groups"].as_array().unwrap();
         assert!(groups[0].get("not_in_run").is_none(), "{}", groups[0]);
         assert_eq!(groups[7]["name"], "Uvas antigas");
@@ -1025,7 +1063,7 @@ mod tests {
 
     #[test]
     fn a_large_campaign_brief_is_a_small_summary() {
-        let (ran, perf) = brief_view(&big(), "Catalogo");
+        let (ran, perf) = brief_view(&big(), "Catalogo", &Default::default());
         let size = ran.to_string().len() + perf.to_string().len();
         assert!(size < BRIEF_BUDGET, "{size} chars");
         let g = &perf["ad_groups"][0];
@@ -1078,7 +1116,7 @@ mod tests {
         };
         m.derive();
         live.performance.campaigns[0].ad_groups[0].metrics = Some(m);
-        let (_, perf) = brief_view(&live, "Catalogo");
+        let (_, perf) = brief_view(&live, "Catalogo", &Default::default());
         assert_eq!(perf["ad_groups"][0]["metrics"]["clicks"], 30);
         assert_eq!(
             perf["ad_groups"][1]["metrics"]["clicks"], 2,
@@ -1253,7 +1291,7 @@ mod tests {
         ] {
             assert!(rules.contains(needle), "missing {needle} in {rules}");
         }
-        let (_, brief) = brief_view(&live, "Catalogo");
+        let (_, brief) = brief_view(&live, "Catalogo", &Default::default());
         assert!(
             brief["live_rules"]
                 .as_str()

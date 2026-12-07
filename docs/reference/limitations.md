@@ -44,6 +44,7 @@ Other pages link here for these facts. Nothing else keeps a copy.
 |---|---|
 | Search and App rows in the Editor file | Match a real export of Editor 2.13.3. |
 | Demand Gen rows | A file with Search, App and Demand Gen imported into Editor 2.13.3 with no error. |
+| Demand Gen video ads | `editor/account.csv` writes only `Demand Gen image ad` rows. mads has no video asset data, so an enabled video ad of the Ads report is never written, moved or paused. `report.md` names its group and page under Changes: move or pause it by hand in Google Ads. The video ad type name in the Ads report is unverified: a name without the word video gives no warning. |
 | Performance Max rows | Follow Google's documented headers. Not imported yet. |
 | Several places in one `1-campaign.csv` cell | Not tried in a real bulk upload. |
 

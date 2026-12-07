@@ -134,6 +134,14 @@ pub(crate) fn changes(
             o.name
         );
     }
+    let videos = demand_gen_video_ads(live, account);
+    if !videos.is_empty() {
+        md.push_str("Demand Gen video ads left out of the files:\n\n");
+        for line in videos {
+            let _ = writeln!(md, "- {line}");
+        }
+        md.push('\n');
+    }
     for name in outside_to_pause(live, account) {
         let _ = writeln!(
             md,
@@ -161,6 +169,52 @@ pub(crate) fn changes(
             "**{name}**: outside this run, {line} by the import (`--outside-budget`).\n"
         );
     }
+}
+
+/// The enabled Demand Gen video ads of the Ads report, one line each. The Editor file writes only
+/// `Demand Gen image ad` rows, so the import neither moves nor pauses these.
+fn demand_gen_video_ads(live: &Live, account: &Account) -> Vec<String> {
+    let mut out = Vec::new();
+    for c in account
+        .campaigns
+        .iter()
+        .filter(|c| c.kind == CampaignKind::DemandGen)
+    {
+        let Some(perf) = live.performance.campaign(&c.name) else {
+            continue;
+        };
+        for g in &c.asset_groups {
+            for p in perf.ad_groups.iter().filter(|p| same(&p.name, &g.name)) {
+                for (ad, _) in p.serving_ads() {
+                    if crate::input::fold(&ad.ad_type).contains("video") {
+                        out.push(video_line(g, ad));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn video_line(g: &AssetGroup, ad: &crate::perf::AdPerf) -> String {
+    let id = crate::perf::ad_name(ad).map_or(String::new(), |n| format!(" {n}"));
+    let page = if ad.final_url.trim().is_empty() {
+        "with no final URL in the report".to_string()
+    } else {
+        format!("on {}", ad.final_url)
+    };
+    let action = if page_key(&ad.final_url) == page_key(&g.final_url) {
+        "check it still fits the new ad, or pause it by hand in Google Ads".to_string()
+    } else {
+        format!(
+            "move it to {} or pause it by hand in Google Ads",
+            g.final_url
+        )
+    };
+    format!(
+        "{}: the Ads report lists an enabled Demand Gen video ad{id} {page} that the Editor file does not write, so the import neither moves nor pauses it. {action}",
+        g.name
+    )
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -1152,6 +1206,89 @@ mod tests {
             "https://example.com/app/",
         );
         assert!(!same.contains("final URL"), "{same}");
+    }
+
+    fn dg_ad(id: &str, ad_type: &str, status: LiveStatus) -> crate::perf::AdPerf {
+        crate::perf::AdPerf {
+            id: id.into(),
+            ad_type: ad_type.into(),
+            status: Some(status),
+            final_url: "https://example.com/app".into(),
+            ..Default::default()
+        }
+    }
+
+    /// A Demand Gen group "loja" on one page with the ads of the report.
+    fn dg_with_ads(kind: crate::google::CampaignKind, ads: Vec<crate::perf::AdPerf>) -> String {
+        let (mut live, mut acc) = fixture();
+        live.baseline.campaigns = vec![feed(kind, "https://example.com/app")];
+        live.performance.campaigns.clear();
+        live_enabled(&mut live, "Feed");
+        live.performance.campaigns[0].ad_groups = vec![AdGroupPerf {
+            name: "loja".into(),
+            ads,
+            ..Default::default()
+        }];
+        acc.campaigns = vec![feed(kind, "https://example.com/app")];
+        changes_md(&live, &acc)
+    }
+
+    #[test]
+    fn an_enabled_demand_gen_video_ad_is_named_with_its_page_and_what_to_do() {
+        use crate::{google::CampaignKind::DemandGen, perf::LiveStatus::Enabled};
+        let md = dg_with_ads(
+            DemandGen,
+            vec![
+                dg_ad("101", "Demand Gen image ad", Enabled),
+                dg_ad("102", "Demand Gen video ad", Enabled),
+            ],
+        );
+        let line = "loja: the Ads report lists an enabled Demand Gen video ad 102 on https://example.com/app that the Editor file does not write";
+        assert_eq!(md.matches(line).count(), 1, "{md}");
+        assert!(md.contains("pause it by hand in Google Ads"), "{md}");
+        assert!(!md.contains("101"), "{md}");
+    }
+
+    #[test]
+    fn a_portuguese_video_ad_type_also_warns() {
+        use crate::{google::CampaignKind::DemandGen, perf::LiveStatus::Enabled};
+        let md = dg_with_ads(
+            DemandGen,
+            vec![dg_ad(
+                "102",
+                "Anúncio em vídeo da Geração de demanda",
+                Enabled,
+            )],
+        );
+        assert!(md.contains("Demand Gen video ad 102"), "{md}");
+    }
+
+    #[test]
+    fn paused_video_ads_image_ads_and_other_campaigns_give_no_video_warning() {
+        use crate::{
+            google::CampaignKind::{DemandGen, Search},
+            perf::LiveStatus::{Enabled, Paused, Removed},
+        };
+        let video = "Demand Gen video ad";
+        for ads in [
+            vec![dg_ad("102", video, Paused)],
+            vec![dg_ad("102", video, Removed)],
+            vec![dg_ad("101", "Demand Gen image ad", Enabled)],
+        ] {
+            let md = dg_with_ads(DemandGen, ads);
+            assert!(!md.contains("video ad"), "{md}");
+        }
+        let md = dg_with_ads(Search, vec![dg_ad("102", video, Enabled)]);
+        assert!(!md.contains("video ad"), "{md}");
+    }
+
+    #[test]
+    fn a_video_ad_with_no_url_in_the_report_says_so() {
+        use crate::{google::CampaignKind::DemandGen, perf::LiveStatus::Enabled};
+        let mut ad = dg_ad("102", "Demand Gen video ad", Enabled);
+        ad.final_url.clear();
+        let md = dg_with_ads(DemandGen, vec![ad]);
+        assert!(md.contains("with no final URL in the report"), "{md}");
     }
 
     #[test]

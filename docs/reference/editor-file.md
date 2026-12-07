@@ -63,7 +63,7 @@ Each campaign writes one campaign row, then its location rows, then the rows bel
 |---|---|---|
 | Search | `Search` | Per ad group: an ad group row, one keyword row per keyword, one negative row per effective negative, one `Responsive search ad` row |
 | App installs | `App - Installs` | Per asset group: an ad group row and an `App ad for installs` row |
-| Demand Gen | `Demand Gen` | Per asset group: an ad group row and a `Demand Gen image ad` row |
+| Demand Gen | `Demand Gen` | Per asset group: an ad group row and a `Demand Gen image ad` row. In `mads optimize`, a `Paused` row for each live ad the Ads report lists, with the report's page, texts and type (`Demand Gen video ad` for a video ad). The type labels other than image are unverified |
 | Performance Max | `Performance Max` | One asset group row per asset group |
 
 The Search ad row is built from the ad group's responsive search ad merged with the brand kit when there is one.

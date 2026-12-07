@@ -1327,6 +1327,24 @@ fn optimize_guardrails_at_the_cap_run_and_reach_the_new_run() {
 }
 
 #[test]
+fn optimize_no_new_campaigns_reaches_the_run_and_the_report() {
+    let p = Project::new(SITE);
+    p.generate(&p.full_script(), &["--skip-url-check"])
+        .success();
+    let base = p.run_dir();
+    optimize(&p, &base, &["--no-new-campaigns"]).code(0);
+    let run = new_run(&p, &base);
+    let json: Value =
+        serde_json::from_str(&fs::read_to_string(run.join("workspace.json")).unwrap()).unwrap();
+    assert_eq!(
+        json["live"]["performance"]["no_new_campaigns"], true,
+        "{json}"
+    );
+    let report = fs::read_to_string(run.join("report.md")).unwrap();
+    assert!(report.contains("`--no-new-campaigns`"), "{report}");
+}
+
+#[test]
 fn optimize_guardrails_lock_a_budget_at_a_value() {
     let p = Project::new(SITE);
     p.generate(&p.full_script(), &["--skip-url-check"])

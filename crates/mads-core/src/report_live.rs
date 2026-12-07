@@ -37,6 +37,9 @@ pub(crate) fn performance(md: &mut String, live: &Live) {
         let _ = writeln!(md, "- `{file}`: app events from the product analytics");
     }
     md.push('\n');
+    if p.no_new_campaigns {
+        md.push_str("Mode: `--no-new-campaigns`, this run changes only the campaigns that already run. Budget left under `budget.daily` stays unused.\n\n");
+    }
     if p.mixed_windows {
         md.push_str("The reports cover different dates, so their numbers do not add up: the cost hidden from search terms is left out. Export them again for the same dates.\n\n");
     }
@@ -1686,5 +1689,18 @@ mod tests {
         let mut md = String::new();
         performance(&mut md, &live);
         assert!(!md.contains("left as they are"), "{md}");
+    }
+
+    #[test]
+    fn the_report_says_when_the_run_ran_with_no_new_campaigns() {
+        let (mut live, _) = fixture();
+        let mut md = String::new();
+        performance(&mut md, &live);
+        assert!(!md.contains("no-new-campaigns"), "{md}");
+        live.performance.no_new_campaigns = true;
+        let mut md = String::new();
+        performance(&mut md, &live);
+        assert!(md.contains("`--no-new-campaigns`"), "{md}");
+        assert!(md.contains("stays unused"), "{md}");
     }
 }

@@ -19,7 +19,7 @@ use crate::{
     google::{BULK_DIR, ExportLayout},
     images::{EDITOR_DIR, ImageModel, ImageStepConfig, ImageStepResult, run_image_step},
     input::Input,
-    mission::{PLAN_ID, campaign_id, campaign_mission, plan_mission},
+    mission::{PLAN_ID, campaign_id, campaign_mission, plan_mission_for},
     post::cross_negatives,
     report::{ReportData, ReportStatus, render_report},
     tools::{MissionKind, MissionTools, SharedWorkspace, ToolSettings},
@@ -302,7 +302,13 @@ impl Runner {
             let ws = self.ws.lock().await;
             (
                 !is_finished(&ws, PLAN_ID) || ws.account.campaigns.is_empty(),
-                plan_mission(&ws.input, ws.live.is_some()),
+                plan_mission_for(
+                    &ws.input,
+                    ws.live.is_some(),
+                    ws.live
+                        .as_ref()
+                        .is_some_and(|l| l.performance.no_new_campaigns),
+                ),
             )
         };
         if needs_plan

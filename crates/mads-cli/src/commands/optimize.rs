@@ -60,6 +60,7 @@ pub async fn run(args: OptimizeArgs, format: Format) -> anyhow::Result<i32> {
             target_cpa_in_app,
             app_events: args.app_events,
             pause_outside_run: args.pause_outside_run,
+            no_new_campaigns: args.no_new_campaigns,
             outside_budget,
             guardrails,
         },

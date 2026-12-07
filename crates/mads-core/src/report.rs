@@ -43,6 +43,8 @@ pub struct ReportData {
     pub live: Option<Live>,
     /// Which CSV set this run wrote.
     pub layout: ExportLayout,
+    /// The `--max-tokens` of this run. 0 means unlimited or unknown: no budget note.
+    pub max_tokens: u64,
 }
 
 const EXAMPLES_PER_CODE: usize = 5;
@@ -322,6 +324,46 @@ fn usage(md: &mut String, d: &ReportData) {
         "\nTotal: {} input tokens, {} output tokens, cost {total_cost}.\n",
         t.input_tokens, t.output_tokens
     );
+    token_budget_note(md, d);
+}
+
+/// Above this share of `--max-tokens` the report says where the tokens went.
+const BUDGET_NOTE_PERCENT: u64 = 80;
+const BUDGET_STEP: u64 = 100_000;
+
+/// A mission cut by the budget would have used more than it shows, so the
+/// suggestion is 1.5 times what was used, rounded up, and always above the old limit.
+fn suggested_max_tokens(used: u64, max_tokens: u64) -> u64 {
+    let wanted = used.saturating_add(used / 2).div_ceil(BUDGET_STEP) * BUDGET_STEP;
+    wanted.max(max_tokens.saturating_add(BUDGET_STEP))
+}
+
+fn token_budget_note(md: &mut String, d: &ReportData) {
+    let used = d.totals.input_tokens.saturating_add(d.totals.output_tokens);
+    let near = used.saturating_mul(100) > d.max_tokens.saturating_mul(BUDGET_NOTE_PERCENT);
+    if d.max_tokens == 0 || !near {
+        return;
+    }
+    let _ = writeln!(
+        md,
+        "### Token budget\n\nThe run used {used} of `--max-tokens` {} ({}%). Tokens per mission, largest first:\n",
+        d.max_tokens,
+        used.saturating_mul(100) / d.max_tokens
+    );
+    let mut per_mission: Vec<(&String, u64)> = d
+        .missions
+        .iter()
+        .map(|(id, m)| (id, m.usage.total_tokens()))
+        .collect();
+    per_mission.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    for (id, tokens) in per_mission {
+        let _ = writeln!(md, "- {id}: {tokens}");
+    }
+    let _ = writeln!(
+        md,
+        "\nFor the next run raise `--max-tokens` to at least {}.\n",
+        suggested_max_tokens(used, d.max_tokens)
+    );
 }
 
 /// The automation package: where it is, the one-time setup and the morning routine.
@@ -574,6 +616,7 @@ mod tests {
             images: Default::default(),
             live: None,
             layout: ExportLayout::Bulk,
+            max_tokens: 0,
         }
     }
 
@@ -793,6 +836,43 @@ mod tests {
             .find(|l| l.starts_with("| campaign:vinellu-catalogo"))
             .expect("campaign row");
         assert!(camp.contains("| 2 |") && camp.contains("$0.1234"), "{camp}");
+    }
+
+    fn with_budget(max_tokens: u64, input_tokens: u64) -> String {
+        let input = testutil::input();
+        let mut d = data(&input, &account());
+        d.max_tokens = max_tokens;
+        d.totals.input_tokens = input_tokens;
+        d.totals.output_tokens = 0;
+        render_report(&d)
+    }
+
+    #[test]
+    fn budget_note_lists_missions_and_suggests_a_new_max() {
+        let md = with_budget(1000, 900);
+        assert!(md.contains("### Token budget"), "{md}");
+        assert!(md.contains("used 900 of `--max-tokens` 1000 (90%)"), "{md}");
+        assert!(md.contains("- plan: "), "{md}");
+        assert!(
+            md.contains("raise `--max-tokens` to at least 101000"),
+            "{md}"
+        );
+    }
+
+    #[test]
+    fn no_budget_note_under_80_percent() {
+        assert!(!with_budget(1000, 700).contains("Token budget"));
+    }
+
+    #[test]
+    fn no_budget_note_without_max_tokens() {
+        assert!(!with_budget(0, 900).contains("Token budget"));
+    }
+
+    #[test]
+    fn the_suggested_max_is_never_below_the_old_one_plus_a_step() {
+        assert_eq!(suggested_max_tokens(2_000_000, 3_500_000), 3_600_000);
+        assert_eq!(suggested_max_tokens(4_000_000, 4_000_000), 6_000_000);
     }
 
     #[test]

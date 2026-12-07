@@ -18,6 +18,7 @@ use crate::{
     events::{Event, EventSink, Totals},
     input::{ResolvedStrategy, STRATEGY_FILE},
     money::Cents,
+    tools::ToolHost,
     usage::Usage,
 };
 
@@ -209,6 +210,7 @@ pub async fn run_init(
             cfg.max_turns,
             cfg.page_limit,
         ));
+        let host = tools.clone();
         let ctx = DriverCtx {
             events: events.clone(),
             max_turns: cfg.max_turns,
@@ -228,6 +230,8 @@ pub async fn run_init(
         usage.add(&report.usage);
         let (ok, reason) = match report.outcome {
             MissionOutcome::Finished => (true, None),
+            // Usage reported after `finish` is not a failure of a finished mission.
+            MissionOutcome::BudgetExceeded if host.finished() => (true, None),
             MissionOutcome::BudgetExceeded => (false, Some("token budget exceeded".to_string())),
             MissionOutcome::Failed(r) => (false, Some(r)),
         };
@@ -569,6 +573,35 @@ mod tests {
             all.push(e.event);
         }
         (result, all)
+    }
+
+    /// Usage that arrives after `finish` and trips the budget.
+    struct BudgetAfterFinish(Arc<dyn Driver>);
+
+    #[async_trait]
+    impl Driver for BudgetAfterFinish {
+        async fn run_mission(
+            &self,
+            m: &MissionSpec,
+            t: Arc<dyn ToolHost>,
+            c: &DriverCtx,
+        ) -> MissionReport {
+            let mut r = self.0.run_mission(m, t, c).await;
+            if r.outcome == MissionOutcome::Finished {
+                r.outcome = MissionOutcome::BudgetExceeded;
+            }
+            r
+        }
+    }
+
+    #[tokio::test]
+    async fn init_finished_before_the_budget_trips_stays_ok() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = Arc::new(BudgetAfterFinish(driver(json!({"init": [good_script()]}))));
+        let (result, _) = run(cfg(&dir), d).await;
+        let r = result.unwrap();
+        assert_eq!(r.exit_code, 0);
+        assert_eq!(r.totals.failed_missions, 0);
     }
 
     #[tokio::test]

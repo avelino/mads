@@ -10,8 +10,8 @@ use crate::{
     },
     input::{Guardrails, page_key},
     perf::{
-        AD_TEST_DAYS, DRIFT_SOURCE, Drift, JUDGE_CONVERSIONS, Live, LiveStatus, OutsideCampaign,
-        THIN_CLICKS, THIN_DAYS,
+        AD_TEST_DAYS, AdPerf, DRIFT_SOURCE, Drift, JUDGE_CONVERSIONS, Live, LiveStatus,
+        OutsideCampaign, THIN_CLICKS, THIN_DAYS,
     },
 };
 
@@ -124,6 +124,9 @@ pub(crate) fn changes(
             Some(o) => campaign(md, live, o, c, comma, &replaced),
         }
     }
+    for line in unknown_live_ads(live, account) {
+        let _ = writeln!(md, "{line}\n");
+    }
     for o in old
         .iter()
         .filter(|o| !account.campaigns.iter().any(|c| same(&c.name, &o.name)))
@@ -163,6 +166,25 @@ pub(crate) fn changes(
     }
 }
 
+/// Demand Gen and App campaigns the reports show but whose live ads the Ads report does not
+/// list: the Paused rows of their groups cannot name the live ad.
+fn unknown_live_ads(live: &Live, account: &Account) -> Vec<String> {
+    account
+        .campaigns
+        .iter()
+        .filter(|c| matches!(c.kind, CampaignKind::DemandGen | CampaignKind::AppInstalls))
+        .filter(|c| live.baseline.campaigns.iter().any(|o| same(&o.name, &c.name)))
+        .filter_map(|c| live.performance.campaign(&c.name).map(|p| (c, p)))
+        .filter(|(_, p)| p.ad_groups.iter().all(|g| g.ads.is_empty()))
+        .map(|(c, _)| {
+            format!(
+                "**{}**: the reports show this campaign, but the Ads report lists no ad for it. Its live ads are unknown, so pause rows fall back to the last run.",
+                c.name
+            )
+        })
+        .collect()
+}
+
 fn same(a: &str, b: &str) -> bool {
     normalize(a) == normalize(b)
 }
@@ -194,6 +216,9 @@ enum OldAd {
 struct Replaced {
     old: Vec<(String, String, OldAd)>,
     live: Vec<(String, String, String)>,
+    /// What the import pauses in an App or Demand Gen group, one line per live ad, or one line
+    /// saying the Paused row falls back to the last run.
+    asset: Vec<(String, String, String)>,
 }
 
 fn replaced_ads(live: &Live, guard: &Guardrails, account: &Account) -> Replaced {
@@ -203,7 +228,17 @@ fn replaced_ads(live: &Live, guard: &Guardrails, account: &Account) -> Replaced 
             Dropped::Ad {
                 campaign, group, ..
             } => (campaign, group.name.as_str(), OldAd::Paused),
-            Dropped::AssetAd { campaign, group } => (campaign, group.name.as_str(), OldAd::Paused),
+            Dropped::AssetAd {
+                campaign,
+                group,
+                live,
+            } => {
+                let key = (normalize(&campaign.name), normalize(&group.name));
+                for line in asset_ad_lines(group, &live) {
+                    out.asset.push((key.0.clone(), key.1.clone(), line));
+                }
+                (campaign, group.name.as_str(), OldAd::Paused)
+            }
             Dropped::AdTest { campaign, group } => (campaign, group.name.as_str(), OldAd::Tested),
             Dropped::AdHeld {
                 campaign,
@@ -241,6 +276,51 @@ fn replaced_ads(live: &Live, guard: &Guardrails, account: &Account) -> Replaced 
             .push((normalize(&campaign.name), normalize(group), state));
     }
     out
+}
+
+/// One line per live ad the import pauses, by type, page and ad id, so the operator can check the
+/// target. With no live ad in the reports the Paused row repeats the last run's ad.
+fn asset_ad_lines(group: &AssetGroup, live: &[&AdPerf]) -> Vec<String> {
+    if live.is_empty() {
+        return vec![format!(
+            "{}: the old ad is paused by the import. The Ads report lists no ad for this group, so the Paused row names the ad of the last run ({}) and may miss the live one",
+            group.name, group.final_url
+        )];
+    }
+    live.iter()
+        .map(|ad| {
+            let kind = if ad.ad_type.is_empty() {
+                "unknown type"
+            } else {
+                ad.ad_type.as_str()
+            };
+            let page = if ad.final_url.is_empty() {
+                String::new()
+            } else {
+                format!(" on {}", ad.final_url)
+            };
+            let id = if ad.id.is_empty() {
+                String::new()
+            } else {
+                format!(" (ad id {})", ad.id)
+            };
+            format!(
+                "{}: the live {kind}{page}{id} is paused by the import",
+                group.name
+            )
+        })
+        .collect()
+}
+
+/// The lines of `asset` for a group.
+fn asset_ads_paused(replaced: &Replaced, campaign: &str, group: &str) -> Vec<String> {
+    let key = (normalize(campaign), normalize(group));
+    replaced
+        .asset
+        .iter()
+        .filter(|(c, g, _)| (c, g) == (&key.0, &key.1))
+        .map(|(_, _, l)| l.clone())
+        .collect()
 }
 
 fn old_ad(replaced: &Replaced, campaign: &str, group: &str) -> OldAd {
@@ -373,7 +453,11 @@ fn asset_groups(live: &Live, o: &Campaign, c: &Campaign, replaced: &Replaced) ->
                 }
                 out.extend(asset_texts(x, g));
                 if old_ad(replaced, &c.name, &g.name) == OldAd::Paused {
-                    out.push(old_ad_paused(&g.name));
+                    let lines = asset_ads_paused(replaced, &c.name, &g.name);
+                    if lines.is_empty() {
+                        out.push(old_ad_paused(&g.name));
+                    }
+                    out.extend(lines);
                 }
             }
         }
@@ -1152,6 +1236,48 @@ mod tests {
             "https://example.com/app/",
         );
         assert!(!same.contains("final URL"), "{same}");
+    }
+
+    fn feed_with_ads(ads: Vec<crate::perf::AdPerf>) -> String {
+        let kind = crate::google::CampaignKind::DemandGen;
+        let (mut live, mut acc) = fixture();
+        live.baseline.campaigns = vec![feed(kind, "https://example.com/")];
+        live.performance.campaigns.clear();
+        live_enabled(&mut live, "Feed");
+        live.performance.campaigns[0].ad_groups = vec![AdGroupPerf {
+            name: "loja".into(),
+            ads,
+            ..Default::default()
+        }];
+        acc.campaigns = vec![feed(kind, "https://example.com/app")];
+        changes_md(&live, &acc)
+    }
+
+    #[test]
+    fn a_paused_live_demand_gen_ad_is_listed_by_type_page_and_id() {
+        let mut image = serving_ad("1001", &["Live"], crate::perf::LiveStatus::Enabled);
+        image.ad_type = "Demand Gen image ad".into();
+        image.final_url = "https://example.com/comunidade".into();
+        let md = feed_with_ads(vec![image]);
+        let line = "loja: the live Demand Gen image ad on https://example.com/comunidade (ad id 1001) is paused by the import";
+        assert!(md.contains(line), "{md}");
+        assert!(!md.contains("no ad for this group"), "{md}");
+        assert!(!md.contains("Its live ads are unknown"), "{md}");
+    }
+
+    #[test]
+    fn a_demand_gen_pause_with_no_live_ad_says_it_falls_back_to_the_last_run() {
+        let md = feed_report(
+            crate::google::CampaignKind::DemandGen,
+            "https://example.com/",
+            "https://example.com/app",
+        );
+        let line = "The Ads report lists no ad for this group, so the Paused row names the ad of the last run (https://example.com/)";
+        assert!(md.contains(line), "{md}");
+        assert!(
+            md.contains("**Feed**: the reports show this campaign, but the Ads report lists no ad for it. Its live ads are unknown"),
+            "{md}"
+        );
     }
 
     #[test]

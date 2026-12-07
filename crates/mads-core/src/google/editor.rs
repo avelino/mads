@@ -18,7 +18,7 @@ use super::{
     normalize,
 };
 use crate::{
-    input::{App, AppGoal, Guardrails, Input, fold},
+    input::{App, AppGoal, Guardrails, Input, fold, page_key},
     money::Cents,
     perf::{
         AD_JUDGE_CONVERSIONS, AdFinding, AdGroupPerf, AdPerf, AdText, Live, LiveStatus, ReportKind,
@@ -176,7 +176,7 @@ pub(crate) fn baseline_campaign<'a>(live: &'a Live, name: &str) -> Option<&'a Ca
 
 /// Something the live account serves that the new account dropped. Names come from the live
 /// account. `campaign` and `group` are the kept ones of the new account.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) enum Dropped<'a> {
     /// A whole campaign, any kind.
     Campaign { name: &'a str },
@@ -230,10 +230,14 @@ pub(crate) enum Dropped<'a> {
         group: &'a AdGroup,
         ad: &'a AdPerf,
     },
-    /// The same for the one ad of an App or Demand Gen ad group.
+    /// The same for the ads of an App or Demand Gen ad group. `group` is the baseline's. `live`
+    /// holds the enabled ads the Ads report lists for the group that the import pauses, with the
+    /// page and texts they run on. Empty when the reports have no ad for the group: the paused
+    /// row then names the ad of the baseline.
     AssetAd {
         campaign: &'a Campaign,
         group: &'a AssetGroup,
+        live: Vec<&'a AdPerf>,
     },
     /// The ad of a kept App ad group that converts and whose only finding is texts rated Low: the
     /// rewrite is left out of the files and nothing is paused. `group` is the baseline's. The
@@ -542,25 +546,91 @@ fn dropped_in<'a>(
                 campaign: c,
                 name: &g.name,
             }),
-            Some(kept) if replaced_asset_ad(c.kind, g, kept) => {
-                let edited =
-                    c.kind == CampaignKind::AppInstalls && app_ad_edited(live, &old.name, g);
-                out.push(if edited || app_ad_hold(live, c.kind, &old.name, &g.name) {
-                    Dropped::AppAdHeld {
-                        campaign: c,
-                        group: g,
-                        edited,
-                    }
-                } else {
-                    Dropped::AssetAd {
-                        campaign: c,
-                        group: g,
-                    }
-                });
-            }
-            Some(_) => {}
+            Some(kept) => out.extend(asset_ad_drop(live, (old, c), g, kept)),
         }
     }
+}
+
+/// What the import does to the ad of a kept App or Demand Gen group. The ads to pause are the
+/// enabled ones the Ads report lists, not the baseline's, which can be on another page. They are
+/// paused when the plan rewrote the ad (`replaced_asset_ad`) or, for Demand Gen, when a live ad
+/// runs on a page other than the one the plan wants. A live ad that is the new ad stays.
+fn asset_ad_drop<'a>(
+    live: &'a Live,
+    (old, c): (&'a Campaign, &'a Campaign),
+    g: &'a AssetGroup,
+    kept: &AssetGroup,
+) -> Option<Dropped<'a>> {
+    let reported = live_asset_ads(live, &old.name, &g.name);
+    let others: Vec<&AdPerf> = reported
+        .iter()
+        .copied()
+        .filter(|ad| !is_new_asset_ad(ad, kept))
+        .collect();
+    let item = |live: Vec<&'a AdPerf>| Dropped::AssetAd {
+        campaign: c,
+        group: g,
+        live,
+    };
+    if replaced_asset_ad(c.kind, g, kept) {
+        let edited = c.kind == CampaignKind::AppInstalls && app_ad_edited(live, &old.name, g);
+        if edited || app_ad_hold(live, c.kind, &old.name, &g.name) {
+            return Some(Dropped::AppAdHeld {
+                campaign: c,
+                group: g,
+                edited,
+            });
+        }
+        // Reports that list ads, all of them the new one: nothing is left to pause.
+        return (reported.is_empty() || !others.is_empty()).then(|| item(others));
+    }
+    if c.kind != CampaignKind::DemandGen {
+        return None;
+    }
+    let want = page_key(&kept.final_url);
+    let moved: Vec<&AdPerf> = others
+        .into_iter()
+        .filter(|ad| page_key(&ad.final_url).is_some_and(|p| Some(p) != want))
+        .collect();
+    (!moved.is_empty()).then(|| item(moved))
+}
+
+/// The Editor `Ad type` of an App or Demand Gen ad. The labels for video and carousel ads are
+/// not verified against a real export.
+fn editor_asset_ad_type(kind: CampaignKind, reported: &str) -> &'static str {
+    if kind != CampaignKind::DemandGen {
+        return "App ad for installs";
+    }
+    let t = reported.to_lowercase();
+    if t.contains("video") || t.contains("vídeo") {
+        "Demand Gen video ad"
+    } else if t.contains("carousel") || t.contains("carrossel") {
+        "Demand Gen carousel ad"
+    } else {
+        "Demand Gen image ad"
+    }
+}
+
+/// The ads of an App or Demand Gen group that serve, as the Ads report lists them.
+fn live_asset_ads<'a>(live: &'a Live, campaign: &str, group: &str) -> Vec<&'a AdPerf> {
+    let Some(perf) = live.performance.campaign(campaign) else {
+        return Vec::new();
+    };
+    perf.ad_groups
+        .iter()
+        .filter(|a| same_name(&a.name, group))
+        .flat_map(|a| a.serving_ads())
+        .map(|(ad, _)| ad)
+        .collect()
+}
+
+/// The live ad already is the ad the plan wants: same page and same texts.
+fn is_new_asset_ad(ad: &AdPerf, new: &AssetGroup) -> bool {
+    let texts = |v: &[AdText]| -> Vec<String> { v.iter().map(|t| normalize(&t.text)).collect() };
+    let own = |v: &[String]| -> Vec<String> { v.iter().map(|t| normalize(t)).collect() };
+    page_key(&ad.final_url) == page_key(&new.final_url)
+        && texts(&ad.headlines) == own(&new.headlines)
+        && texts(&ad.descriptions) == own(&new.descriptions)
 }
 
 /// A report ad is the ad the baseline exported when its headlines are the same, each with the
@@ -913,8 +983,8 @@ impl Ctx<'_> {
         };
         let mut rows: Vec<Row> = dropped_items(live, &self.input.guardrails, new)
             .into_iter()
-            .filter_map(|d| {
-                Some(match d {
+            .flat_map(|d| {
+                vec![match d {
                     Dropped::Campaign { name } => Row::default()
                         .set("Campaign", name)
                         .set("Campaign Status", PAUSED),
@@ -953,7 +1023,7 @@ impl Ctx<'_> {
                         PAUSED,
                     ),
                     Dropped::AdTest { .. } | Dropped::AdHeld { .. } | Dropped::AppAdHeld { .. } => {
-                        return None;
+                        return Vec::new();
                     }
                     Dropped::LiveAd {
                         campaign,
@@ -967,10 +1037,12 @@ impl Ctx<'_> {
                         };
                         self.rsa_row(campaign, group, url, &live_rsa(ad), PAUSED)
                     }
-                    Dropped::AssetAd { campaign, group } => {
-                        self.asset_ad_row(campaign, group, PAUSED)
-                    }
-                })
+                    Dropped::AssetAd {
+                        campaign,
+                        group,
+                        live,
+                    } => return self.asset_ad_pauses(campaign, group, &live),
+                }]
             })
             .collect();
         rows.extend(outside_to_pause(live, new).into_iter().map(|name| {
@@ -1157,6 +1229,40 @@ impl Ctx<'_> {
         {
             out.push(self.asset_ad_row(c, g, ACTIVE));
         }
+    }
+
+    /// The rows that pause the ad of an App or Demand Gen group: one per live ad the Ads report
+    /// lists, or the baseline's ad when the report lists none.
+    fn asset_ad_pauses(&self, c: &Campaign, g: &AssetGroup, live: &[&AdPerf]) -> Vec<Row> {
+        if live.is_empty() {
+            return vec![self.asset_ad_row(c, g, PAUSED)];
+        }
+        live.iter()
+            .map(|ad| self.live_asset_ad_row(c, g, ad))
+            .collect()
+    }
+
+    /// A paused row for a live ad, with the page, type and texts the report shows. Editor has no
+    /// ad id in an import file, so it matches the ad by this content.
+    fn live_asset_ad_row(&self, c: &Campaign, g: &AssetGroup, ad: &AdPerf) -> Row {
+        let texts = |v: &[AdText]| -> Vec<String> { v.iter().map(|t| t.text.clone()).collect() };
+        let mut row = self
+            .in_group(c, &g.name)
+            .set("Ad type", editor_asset_ad_type(c.kind, &ad.ad_type))
+            .numbered("Headline", 1, &texts(&ad.headlines))
+            .numbered("Description", 1, &texts(&ad.descriptions))
+            .set("Status", PAUSED);
+        if c.kind == CampaignKind::DemandGen {
+            let url = if ad.final_url.is_empty() {
+                &g.final_url
+            } else {
+                &ad.final_url
+            };
+            row = row
+                .set("Final URL", url)
+                .set("Business name", &g.business_name);
+        }
+        row
     }
 
     /// The one ad of an App or Demand Gen ad group. A paused one names the old ad by its content.
@@ -2517,6 +2623,161 @@ mod tests {
             assert_eq!(cell(ad, "Headline 1"), "H");
             assert_eq!(cell(ad, "Description 1"), "D");
         }
+    }
+
+    /// A live ad of the group "tintos" of "Feed" as the Ads report lists it.
+    fn live_ad(id: &str, ad_type: &str, url: &str, status: LiveStatus) -> crate::perf::AdPerf {
+        let text = |t: &str| AdText {
+            text: t.into(),
+            pin: None,
+        };
+        crate::perf::AdPerf {
+            id: id.into(),
+            status: Some(status),
+            ad_type: ad_type.into(),
+            final_url: url.into(),
+            headlines: vec![text(&format!("Comunidade H{id}"))],
+            descriptions: vec![text(&format!("Comunidade D{id}"))],
+            ..Default::default()
+        }
+    }
+
+    fn set_live_ads(base: &mut Live, ads: Vec<crate::perf::AdPerf>) {
+        base.performance.campaigns[0].ad_groups = vec![AdGroupPerf {
+            name: "tintos".into(),
+            ads,
+            ..Default::default()
+        }];
+    }
+
+    /// The baseline on the home page, two enabled live ads on /comunidade, one image and one video.
+    fn comunidade_base() -> Live {
+        let mut base = feed_live(feed_on("https://vinellu.com"));
+        let on = "https://vinellu.com/comunidade";
+        set_live_ads(
+            &mut base,
+            vec![
+                live_ad("1001", "Demand Gen image ad", on, LiveStatus::Enabled),
+                live_ad("1002", "Demand Gen video ad", on, LiveStatus::Enabled),
+            ],
+        );
+        base
+    }
+
+    fn feed_account(url: &str) -> Account {
+        Account {
+            brand_kit: None,
+            campaigns: vec![feed_on(url)],
+        }
+    }
+
+    fn paused_of(rows: &[BTreeMap<String, String>]) -> Vec<&BTreeMap<String, String>> {
+        rows.iter()
+            .filter(|r| cell(r, "Status") == "Paused")
+            .collect()
+    }
+
+    fn assert_pauses_the_live_ads(rows: &[BTreeMap<String, String>]) {
+        let paused = paused_of(rows);
+        assert_eq!(paused.len(), 2, "one Paused row per live ad: {rows:?}");
+        for (row, (kind, id)) in paused.iter().zip([("image", "1001"), ("video", "1002")]) {
+            assert_eq!(cell(row, "Ad type"), format!("Demand Gen {kind} ad"));
+            assert_eq!(cell(row, "Final URL"), "https://vinellu.com/comunidade");
+            assert_eq!(cell(row, "Headline 1"), format!("Comunidade H{id}"));
+            assert_eq!(cell(row, "Description 1"), format!("Comunidade D{id}"));
+            assert!(!row.contains_key("Ad ID"), "{row:?}");
+        }
+    }
+
+    #[test]
+    fn a_demand_gen_pause_names_the_live_ads_not_the_last_run() {
+        let base = comunidade_base();
+        for url in [
+            "https://vinellu.com/comunidade",
+            "https://vinellu.com/ofertas",
+        ] {
+            let rows = ad_rows(&feed_account(url), &base);
+            assert_eq!(rows.len(), 3, "{rows:?}");
+            assert_pauses_the_live_ads(&rows);
+            let new = rows
+                .iter()
+                .find(|r| cell(r, "Status") == "Enabled")
+                .unwrap();
+            assert_eq!(cell(new, "Final URL"), url);
+        }
+    }
+
+    #[test]
+    fn a_demand_gen_ad_on_another_page_is_paused_even_if_the_plan_did_not_rewrite_it() {
+        let base = comunidade_base();
+        let rows = ad_rows(&feed_account("https://vinellu.com"), &base);
+        assert_pauses_the_live_ads(&rows);
+    }
+
+    #[test]
+    fn a_demand_gen_pause_with_no_live_ad_in_the_reports_falls_back_to_the_last_run() {
+        let base = feed_live(feed_on("https://vinellu.com/"));
+        let new = feed_account("https://vinellu.com/app");
+        let items = dropped_items(&base, &Guardrails::default(), &new);
+        assert!(
+            items
+                .iter()
+                .any(|d| matches!(d, Dropped::AssetAd { live, .. } if live.is_empty())),
+            "{items:?}"
+        );
+        let rows = ad_rows(&new, &base);
+        let paused = paused_of(&rows);
+        assert_eq!(paused.len(), 1, "{rows:?}");
+        assert_eq!(cell(paused[0], "Final URL"), "https://vinellu.com/");
+    }
+
+    #[test]
+    fn a_paused_removed_or_new_live_ad_gets_no_pause_row() {
+        let mut base = feed_live(feed_on("https://vinellu.com"));
+        let on = "https://vinellu.com/comunidade";
+        let mut same_as_new = live_ad("1003", "Demand Gen image ad", on, LiveStatus::Enabled);
+        same_as_new.headlines[0].text = "H".into();
+        same_as_new.descriptions[0].text = "D".into();
+        set_live_ads(
+            &mut base,
+            vec![
+                live_ad("1001", "Demand Gen image ad", on, LiveStatus::Paused),
+                live_ad("1002", "Demand Gen video ad", on, LiveStatus::Removed),
+                same_as_new,
+            ],
+        );
+        let rows = ad_rows(&feed_account(on), &base);
+        assert!(paused_of(&rows).is_empty(), "{rows:?}");
+    }
+
+    #[test]
+    fn an_app_pause_names_the_live_app_ad() {
+        let mut base = app_base(&["Velho"]);
+        set_live_ads_of(
+            &mut base,
+            "Catalogo",
+            vec![live_ad("1001", "App ad", "", LiveStatus::Enabled)],
+        );
+        let rows = ad_rows(&app_account(&["Novo"]), &base);
+        let paused = paused_of(&rows);
+        assert_eq!(paused.len(), 1, "{rows:?}");
+        assert_eq!(cell(paused[0], "Ad type"), "App ad for installs");
+        assert_eq!(cell(paused[0], "Headline 1"), "Comunidade H1001");
+        assert_eq!(cell(paused[0], "Final URL"), "");
+    }
+
+    fn set_live_ads_of(base: &mut Live, campaign: &str, ads: Vec<crate::perf::AdPerf>) {
+        let p = base
+            .performance
+            .campaigns
+            .iter_mut()
+            .find(|c| c.name == campaign)
+            .unwrap();
+        p.ad_groups = vec![AdGroupPerf {
+            name: "tintos".into(),
+            ads,
+            ..Default::default()
+        }];
     }
 
     #[test]

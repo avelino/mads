@@ -211,6 +211,9 @@ async fn get_business(t: &MissionTools) -> ToolOutput {
         result["required_formats"] = json!(ws.input.formats);
     }
     if let Some(live) = &ws.live {
+        if live.performance.no_new_campaigns {
+            result["no_new_campaigns"] = json!(true);
+        }
         if let Some(view) = guardrails::view(&ws.input, live) {
             result["guardrails"] = view;
         }
@@ -335,7 +338,13 @@ async fn set_brand_kit(t: &MissionTools, a: SetBrandKitArgs) -> ToolOutput {
 async fn set_account_plan(t: &MissionTools, a: SetAccountPlanArgs) -> ToolOutput {
     let mut guard = t.ws.lock().await;
     let ws: &mut Workspace = &mut guard;
-    let rules = Rules::new(&ws.input, t.settings.max_ad_groups).with_live(ws.live.is_some());
+    let rules = Rules::new(&ws.input, t.settings.max_ad_groups)
+        .with_live(ws.live.is_some())
+        .with_existing_only(
+            ws.live
+                .as_ref()
+                .is_some_and(|l| l.performance.no_new_campaigns),
+        );
     let mut issues = Vec::new();
     let campaigns: Vec<Campaign> = a
         .campaigns
@@ -351,6 +360,7 @@ async fn set_account_plan(t: &MissionTools, a: SetAccountPlanArgs) -> ToolOutput
         check_live_groups(&campaigns, live, &mut issues);
         check_live_budgets(&campaigns, live, &ws.input, &mut issues);
         guardrails::check(&campaigns, live, &ws.input.guardrails, &mut issues);
+        issues.extend(live.new_campaign_issues(&campaigns));
         check_live_app_stores(&campaigns, live, &mut issues);
     }
     // `[campaigns] formats` is the advertiser's choice: E21 checks it, nothing else asks why.

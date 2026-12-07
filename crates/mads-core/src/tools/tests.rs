@@ -4002,3 +4002,97 @@ async fn a_takeover_may_change_its_url_without_the_lock() {
         .await;
     assert!(!out.is_error, "{}", out.content);
 }
+
+// ---- optimize --no-new-campaigns (E45) ----
+
+fn acme_plan_with_new(search: f64, brand: f64, new: f64) -> Value {
+    let mut plan = acme_plan(search, brand);
+    plan["campaigns"].as_array_mut().unwrap().push(json!(
+        {"name": "Acme - Generic", "intent": "generic", "daily_budget": new,
+         "bid_strategy": {"type": "manual_cpc"}, "rationale": "new demand",
+         "ad_groups": [{"name": "generic", "theme": "acme generic", "entity_ids": []}]}
+    ));
+    plan
+}
+
+async fn acme_existing_only(on: bool) -> SharedWorkspace {
+    let ws = acme_live(Default::default()).await;
+    ws.lock()
+        .await
+        .live
+        .as_mut()
+        .unwrap()
+        .performance
+        .no_new_campaigns = on;
+    ws
+}
+
+#[tokio::test]
+async fn e45_refuses_a_new_campaign_and_names_it() {
+    let ws = acme_existing_only(true).await;
+    let before = ws.lock().await.account.clone();
+    let out = plan_tools(&ws)
+        .await
+        .call("set_account_plan", acme_plan_with_new(20.0, 20.0, 10.0))
+        .await;
+    assert_eq!(error_codes(&out), ["E45"], "{}", out.content);
+    assert!(
+        out.content.to_string().contains("Acme - Generic"),
+        "{}",
+        out.content
+    );
+    assert_eq!(
+        ws.lock().await.account,
+        before,
+        "a refused call changes nothing"
+    );
+}
+
+#[tokio::test]
+async fn e45_is_off_without_the_mode() {
+    let ws = acme_existing_only(false).await;
+    let out = plan_tools(&ws)
+        .await
+        .call("set_account_plan", acme_plan_with_new(20.0, 20.0, 10.0))
+        .await;
+    assert!(!out.is_error, "{}", out.content);
+}
+
+#[tokio::test]
+async fn e45_accepts_existing_campaigns_and_a_takeover() {
+    let ws = acme_existing_only(true).await;
+    let mut plan = acme_plan(20.0, 20.0);
+    plan["campaigns"].as_array_mut().unwrap().push(json!(
+        {"name": "acme - legacy", "intent": "generic", "daily_budget": 10.0,
+         "bid_strategy": {"type": "manual_cpc"}, "rationale": "takes it over",
+         "ad_groups": [{"name": "generic", "theme": "acme generic", "entity_ids": []}]}
+    ));
+    let out = plan_tools(&ws).await.call("set_account_plan", plan).await;
+    assert!(!out.is_error, "{}", out.content);
+}
+
+#[tokio::test]
+async fn e45_mode_lets_the_budgets_sum_below_the_daily_budget() {
+    let ws = acme_existing_only(true).await;
+    let t = plan_tools(&ws).await;
+    let out = t.call("set_account_plan", acme_plan(20.0, 20.0)).await;
+    assert!(!out.is_error, "leftover stays unused: {}", out.content);
+    let out = t.call("set_account_plan", acme_plan(40.0, 20.0)).await;
+    assert_eq!(error_codes(&out), ["E06"], "{}", out.content);
+    let off = acme_existing_only(false).await;
+    let out = plan_tools(&off)
+        .await
+        .call("set_account_plan", acme_plan(20.0, 20.0))
+        .await;
+    assert_eq!(error_codes(&out), ["E06"], "{}", out.content);
+}
+
+#[tokio::test]
+async fn get_business_shows_the_mode_only_when_on() {
+    let on = acme_existing_only(true).await;
+    let out = plan_tools(&on).await.call("get_business", json!({})).await;
+    assert_eq!(out.content["result"]["no_new_campaigns"], true);
+    let off = acme_existing_only(false).await;
+    let out = plan_tools(&off).await.call("get_business", json!({})).await;
+    assert!(out.content["result"].get("no_new_campaigns").is_none());
+}

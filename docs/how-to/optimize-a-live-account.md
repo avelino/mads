@@ -57,7 +57,8 @@ mads optimize out/<run-id> --reports perf/2026-11-03 --provider anthropic --mode
 | `--target-cpi <n>` | The most you pay for one app install. |
 | `--target-cps <n>` | The most you pay for one in-app action. |
 | `--app-events <CSV>` | Your analytics counts, see step 4. |
-| `--pause-outside-run` | See step 5. |
+| `--no-new-campaigns` | See step 5. |
+| `--pause-outside-run` | See step 5b. |
 | `--outside-budget <campaign>=<amount>` | A new daily budget for a campaign outside the run, see step 6. |
 | `--guardrails <TOML>` | The limits of step 6. |
 
@@ -92,7 +93,17 @@ A comma, a semicolon or a tab separates the columns. Numbers can be `1020`, `1,0
 
 mads sums the rows inside the date range of the reports, per store. Two App campaigns of one store carry the same numbers, because the file does not say which campaign an install came from. To make an app optimize for an in-app action in the import, set `optimize_for` and `conversion_action` on the app. See [business.toml](../reference/business-toml.md). How the numbers are used is in [How optimize decides](../explanation/how-optimize-decides.md#judging-app-campaigns-by-in-app-actions).
 
-### 5. Pause spend outside the run (optional)
+### 5. Change only the campaigns that run (optional)
+
+By default the plan may add a campaign and spend what is left of `budget.daily` on it. With `--no-new-campaigns` the plan changes only campaigns the account already has: a new one is refused (`E45`), and the budget left under `budget.daily` stays unused. Use it when the budgets are locked and you do not want a campaign to appear.
+
+```bash
+mads optimize out/<run-id> --reports perf/2026-11-03 --no-new-campaigns --provider anthropic --model <model-id>
+```
+
+The mode is kept in the run, so `--resume` keeps it, and `report.md` says the run ran in it. A later `mads optimize` made from this run does not inherit it: pass the flag again.
+
+### 5b. Pause spend outside the run (optional)
 
 An older campaign that nobody planned can spend a large part of the account and convert nothing. By default mads leaves campaigns outside the run alone. With `--pause-outside-run` it writes a `Paused` row for each enabled one it flagged.
 

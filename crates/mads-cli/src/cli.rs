@@ -139,6 +139,11 @@ pub struct OptimizeArgs {
     /// campaign is never touched.
     #[arg(long)]
     pub pause_outside_run: bool,
+    /// Change only the campaigns the account already has. A plan with a new campaign is refused
+    /// (E45), and the budget left under the daily budget stays unused. The mode is kept in the run,
+    /// so --resume keeps it, and an optimize run made from this one does not inherit it.
+    #[arg(long)]
+    pub no_new_campaigns: bool,
     /// Give a campaign outside the run that keeps running a new daily budget, as `CAMPAIGN=AMOUNT`
     /// in the account currency. The cap of guardrails.max_account_daily (E41) counts this amount in
     /// place of the live one, and the import changes only the budget of the campaign. The name is
@@ -505,6 +510,22 @@ mod tests {
         assert_eq!(o.outside_budget, ["Old=15", "A=B: c=20.5"]);
         let help = arg_help("optimize", "outside_budget").unwrap_or_default();
         assert!(help.contains("E41"), "{help}");
+    }
+
+    #[test]
+    fn optimize_no_new_campaigns_is_a_flag_off_by_default() {
+        let parse = |extra: &[&str]| {
+            let mut v = vec!["mads", "optimize", "out/x", "--reports", "perf"];
+            v.extend(extra);
+            let Command::Optimize(o) = Cli::try_parse_from(v).unwrap().command else {
+                panic!("expected optimize")
+            };
+            o
+        };
+        assert!(!parse(&[]).no_new_campaigns);
+        assert!(parse(&["--no-new-campaigns"]).no_new_campaigns);
+        let help = arg_help("optimize", "no_new_campaigns").unwrap_or_default();
+        assert!(help.contains("E45"), "{help}");
     }
 
     #[test]

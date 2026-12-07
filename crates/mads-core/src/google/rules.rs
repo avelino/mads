@@ -54,6 +54,8 @@ pub struct Rules<'a> {
     min_share: Option<u8>,
     /// In `mads optimize` live performance wins over the strategy: E33 becomes W14.
     live: bool,
+    /// `mads optimize --no-new-campaigns`: the budgets may sum to less than `budget.daily`.
+    existing_only: bool,
 }
 
 /// Letters and digits only: in "Vivino: notas" and "(Vivino)" the word is still Vivino.
@@ -134,11 +136,19 @@ impl<'a> Rules<'a> {
             products: ProductScope::new(input),
             min_share: input.strategy.as_ref().map(|s| s.min_share),
             live: false,
+            existing_only: false,
         }
     }
 
     pub fn with_live(mut self, live: bool) -> Self {
         self.live = live;
+        self
+    }
+
+    /// With the mode on, leftover budget under `budget.daily` stays unused: E06 refuses only a
+    /// sum above it.
+    pub fn with_existing_only(mut self, existing_only: bool) -> Self {
+        self.existing_only = existing_only;
         self
     }
 
@@ -255,9 +265,15 @@ impl<'a> Rules<'a> {
             return;
         }
         let sum: u64 = a.campaigns.iter().map(|c| c.daily_budget.0).sum();
-        if sum != self.budget.daily.0 {
+        let off = if self.existing_only {
+            sum > self.budget.daily.0
+        } else {
+            sum != self.budget.daily.0
+        };
+        if off {
+            let bound = if self.existing_only { "at most " } else { "" };
             let msg = format!(
-                "campaign budgets sum to {sum} cents, budget.daily is {} cents",
+                "campaign budgets sum to {sum} cents, budget.daily is {bound}{} cents",
                 self.budget.daily.0
             );
             out.push(Issue::error("E06", "campaigns", msg));

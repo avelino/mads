@@ -73,9 +73,13 @@ pub async fn finalize(
     step(events, "validate", "checking limits and policies");
     let (mut errors, mut warnings): (Vec<_>, Vec<_>) = Rules::new(input, opts.max_ad_groups)
         .with_live(live.is_some())
+        .with_existing_only(live.is_some_and(|l| l.performance.no_new_campaigns))
         .account(account, true)
         .into_iter()
         .partition(Issue::is_error);
+    if let Some(l) = live {
+        errors.extend(l.new_campaign_issues(&account.campaigns));
+    }
     if opts.layout == ExportLayout::DriveFolders {
         // Package-specific gaps become W12 omissions instead of blocking E16/E18/E20/E24.
         // google_ads.app_id also satisfies the App campaign requirement that Rules checks via [app].
@@ -680,6 +684,58 @@ mod tests {
                 .all(|w| !w.message.contains("App campaign")),
             "app_id fallback should keep the App campaign: {:?}",
             drive.warnings
+        );
+    }
+
+    fn empty_live(no_new_campaigns: bool) -> Live {
+        Live {
+            baseline: Account {
+                brand_kit: None,
+                campaigns: Vec::new(),
+            },
+            performance: crate::perf::Performance {
+                no_new_campaigns,
+                ..Default::default()
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_campaign_with_no_new_campaigns_is_e45_and_exports_nothing() {
+        let account = reference_account();
+        let input = reference_input(&account);
+        let (events, _rx) = EventSink::channel();
+        let live = empty_live(true);
+        let out = finalize(
+            &input,
+            &account,
+            Some(&live),
+            &FakeWeb(HashMap::new()),
+            opts(true, 50, ExportLayout::Bulk),
+            &events,
+        )
+        .await;
+        assert_eq!(out.exit_code, 3);
+        assert!(
+            out.errors.iter().any(|e| e.code == "E45"),
+            "{:?}",
+            out.errors
+        );
+        assert!(out.csv.is_empty());
+        let live = empty_live(false);
+        let out = finalize(
+            &input,
+            &account,
+            Some(&live),
+            &FakeWeb(HashMap::new()),
+            opts(true, 50, ExportLayout::Bulk),
+            &events,
+        )
+        .await;
+        assert!(
+            out.errors.iter().all(|e| e.code != "E45"),
+            "{:?}",
+            out.errors
         );
     }
 }

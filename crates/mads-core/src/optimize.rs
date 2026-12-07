@@ -83,6 +83,9 @@ pub struct Overrides {
     /// The daily budget the import gives a campaign outside the run that keeps running. Guardrails
     /// count it in place of the live one.
     pub outside_budget: Vec<OutsideBudget>,
+    /// The plan may change only the campaigns the account already has. Per call: not inherited
+    /// from the base run.
+    pub no_new_campaigns: bool,
     /// Replaces the `[guardrails]` of the base run. None keeps them.
     pub guardrails: Option<Guardrails>,
 }
@@ -131,6 +134,7 @@ pub fn prepare(
             .map(|o| o.name.clone())
             .collect();
     }
+    performance.no_new_campaigns = overrides.no_new_campaigns;
     performance.outside_budget = plan_outside_budgets(
         &overrides.outside_budget,
         &performance,
@@ -1344,5 +1348,36 @@ mod tests {
         .err()
         .unwrap();
         assert!(err.to_string().starts_with("cannot read run"), "{err}");
+    }
+
+    #[test]
+    fn no_new_campaigns_is_kept_in_the_run_and_resume_reads_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = base_run(tmp.path(), MissionStatus::Finished);
+        let perf = reports(tmp.path(), &[("c.csv", OUTSIDE_REPORT)]);
+        for on in [true, false] {
+            let out = tmp.path().join(format!("new-{on}"));
+            let o = Overrides {
+                no_new_campaigns: on,
+                ..Overrides::default()
+            };
+            let prepared = prepare(&base, &perf, &out, &o).unwrap();
+            assert_eq!(prepared.performance.no_new_campaigns, on);
+            let ws = Workspace::load(&prepared.run_dir.join("workspace.json")).unwrap();
+            let live = ws.live.as_ref().unwrap();
+            assert_eq!(live.performance.no_new_campaigns, on);
+            let spec = crate::mission::plan_mission_for(
+                &ws.input,
+                true,
+                live.performance.no_new_campaigns,
+            );
+            assert_eq!(spec.system.contains("no_new_campaigns"), on);
+            let raw = std::fs::read_to_string(prepared.run_dir.join("workspace.json")).unwrap();
+            assert_eq!(
+                raw.contains("\"no_new_campaigns\""),
+                on,
+                "off is not written"
+            );
+        }
     }
 }

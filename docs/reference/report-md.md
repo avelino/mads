@@ -63,6 +63,7 @@ It adds these lines only when they apply.
 |---|---|
 | `skipped <file>` | A CSV that no report type matched. |
 | `<file>: app events from the product analytics` | The file read through `--app-events`. |
+| `Mode: --no-new-campaigns, ...` | Only when the run used `--no-new-campaigns`: the run changes only the campaigns that already run, and budget left under `budget.daily` stays unused. |
 | `The reports cover different dates...` | The reports have different windows, so cost hidden from search terms is left out. |
 | `Not part of this run, left as they are: ...` | Live campaigns outside the run. |
 | `Too little data to judge results (under 14 days or 100 clicks, and under 30 conversions)...` | A campaign with thin data. Only its structure changed. |

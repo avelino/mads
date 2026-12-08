@@ -6,11 +6,11 @@ use serde_json::{Value, json};
 use super::output::cents_to_f64;
 use crate::{
     google::{Campaign, Cents, Issue, normalize},
-    input::{Guardrails, Input},
+    input::{Guardrails, Input, page_key},
     perf::{AdPerf, Live, LiveStatus, no_budget_message, no_campaigns_report_message},
 };
 
-/// E41, E42 and E44 of a plan on a live account.
+/// E41, E42, E44 and E46 of a plan on a live account.
 pub(super) fn check(campaigns: &[Campaign], live: &Live, g: &Guardrails, issues: &mut Vec<Issue>) {
     account_cap(campaigns, live, g, issues);
     no_increase(campaigns, live, g, issues);
@@ -175,6 +175,27 @@ fn locked_budget(campaigns: &[Campaign], live: &Live, g: &Guardrails, issues: &m
     }
 }
 
+/// E46: a group of `guardrails.final_url_set` is on another page than the forced one.
+pub(super) fn forced_issue(name: &str, forced: &str, planned: &str, path: &str) -> Issue {
+    let msg = format!(
+        "'{name}' is set to {forced} by guardrails.final_url_set: write final_url {forced} (the plan has {planned})"
+    );
+    Issue::error("E46", path, msg)
+}
+
+/// E46 for a group already built: its URL is not on the page `final_url_set` forces.
+pub(super) fn forced_url_issue(
+    g: &Guardrails,
+    campaign: &str,
+    group: &str,
+    url: &str,
+    path: &str,
+) -> Option<Issue> {
+    let forced = g.forced_page(campaign, group)?;
+    (page_key(url) != page_key(forced))
+        .then(|| forced_issue(&format!("{campaign} / {group}"), forced, url, path))
+}
+
 /// The final URL a group keeps under `lock_final_urls`: the one its enabled ads run with in the
 /// Ads report, else the one the base run exported for it.
 pub(super) fn locked_url<'a>(live: &'a Live, campaign: &str, group: &str) -> Option<&'a str> {
@@ -247,7 +268,7 @@ pub(super) fn view(input: &Input, live: &Live) -> Option<Value> {
         return None;
     }
     let mut out = json!({
-        "rule": "hard limits of the advertiser: a plan that crosses one is refused (E41 to E44)",
+        "rule": "hard limits of the advertiser: a plan that crosses one is refused (E41 to E44, E46)",
         "lock_final_urls": g.lock_final_urls,
         "lock_networks": g.lock_networks,
     });
@@ -257,6 +278,19 @@ pub(super) fn view(input: &Input, live: &Live) -> Option<Value> {
     }
     if g.lock_final_urls && !g.final_url_allow.is_empty() {
         out["final_url_allow"] = json!(g.final_url_allow);
+    }
+    if !g.final_url_set.is_empty() {
+        let entries: Vec<Value> = g
+            .final_url_set
+            .iter()
+            .map(|(name, url)| {
+                let runs_on = name
+                    .split_once(" / ")
+                    .and_then(|(c, grp)| locked_url(live, c, grp));
+                json!({"name": name, "final_url": url, "runs_on": runs_on})
+            })
+            .collect();
+        out["final_url_set"] = json!(entries);
     }
     if let Some(cap) = g.max_account_daily {
         let outside = live.performance.outside_enabled_daily();

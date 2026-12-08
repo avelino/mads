@@ -286,6 +286,8 @@ mod tests {
             "final_url_allow",
             "E43",
             "E44",
+            "final_url_set",
+            "E46",
             "rewrite_only_on_findings",
         ] {
             assert!(p.system.contains(rule), "plan prompt misses rule: {rule}");

@@ -106,6 +106,7 @@ The whole table is optional. These are limits that `mads optimize` enforces in v
 | `lock_budget` | string array or table of name to number | `[]` | An array of campaign names, with the same checks as `no_budget_increase`. A listed campaign keeps exactly the daily budget it runs with, up or down, resolved in the same order. A campaign with no known budget is not checked, and neither is one the plan leaves out. A table of campaign name to daily budget moves a campaign to that value and holds it there. Each name has the same checks, each value is a money key (greater than 0, at most 2 decimals), and a bad value is reported as `guardrails.lock_budget.<name>`. A table value holds even when no report knows the live budget. A name in both lists is checked only by the lock, so it gets one `E44`. The lock also skips `E27` for that campaign when its budget is known, or when the table sets it. With the array form and no known budget `E27` stays. Locked budgets count in `budget.daily` and in `max_account_daily`. `mads optimize` refuses `--outside-budget` for a locked campaign (exit `1`), because the lock holds its budget. Any other value, `E44`. |
 | `lock_final_urls` | bool | `false` | The optimizer never rewrites a final URL. A group keeps the URL its enabled ads run with in the Ads report (the base run's URL when the report has no enabled ad for it), in new ads and in replacement ads, and a plan that writes another page, even another page of the site, gets `E43`. Groups with no enabled ad in the report and none in the base run are free. |
 | `final_url_allow` | string array | `[]` | Pages a locked group may move to. At most 20 entries, each 1 to 2048 characters and an http or https URL, and no two on the same page after a trailing `/` is dropped. Used only with `lock_final_urls`, and ignored without it. A group that runs may move from the URL it runs with to a listed page, and the plan writes the entry as listed. The page still has to pass `E07` and the focus, so a listed page the site does not have is refused. Any other move, `E43`. |
+| `final_url_set` | table of name to URL | `{}` | Pages a group must end on. A name is `Campaign / Group` or a campaign name that covers all its groups, and a `Campaign / Group` entry wins over a campaign entry. Names compare with `normalize`, each is 1 to 160 characters, with no empty part and no repeat. Each value is an http or https URL of 1 to 2048 characters. A plan that puts a named group on another page is refused with `E46`, and an empty `final_url` takes the listed page as written. It wins over `lock_final_urls` and `final_url_allow`: a locked group moves to the page even when it is not listed there. The page still has to pass `E07` and the focus. The same check runs in `upsert_ad_group` and `upsert_asset_group`. An App campaign ignores it, since its ads link to the store page. A campaign name that contains ` / ` is ambiguous for the `runs_on` shown to the agents, but the match itself uses the whole key. |
 | `lock_networks` | bool | `false` | Search campaigns stay on Google search, without Search Partners or Display. The export writes `Google search` for every Search campaign whatever the account reports, so this key states the rule and the plan has no network field to check. |
 | `rewrite_only_on_findings` | bool | `false` | A Search ad is rewritten only for a finding: a text rated Low that ran, or an ad that trails the best one of its group. A rewrite with no finding is left out of the files in every group, not only in one that serves three ads. No test ad is added and nothing is paused, and the next `mads optimize` starts from the ad that serves. It also holds a rewrite when the report shows the old ad paused, and one in a group with no Ads report, since only a text rated Low can be a finding there. App and Demand Gen ads are not affected. |
 
@@ -120,6 +121,9 @@ lock_final_urls = true
 final_url_allow = ["https://example.com/app"]
 lock_networks = true
 rewrite_only_on_findings = true
+
+[guardrails.final_url_set]
+"Brand / Downloads" = "https://example.com/app"
 ```
 
 To move a campaign to a value and hold it there, give `lock_budget` a table instead of an array. The array and the table cannot be mixed in one key.
@@ -136,6 +140,7 @@ Pick the key that matches the limit:
 - `lock_budget` for a campaign whose budget is set somewhere else, such as a contract or another team. Use the table form to set the value yourself.
 - `lock_final_urls` when someone else owns the landing pages.
 - `final_url_allow` with `lock_final_urls` when a group has to move to a known page and the rest stay put.
+- `final_url_set` when a group has to end on a page: the allow list only permits a move, this forces it.
 - `lock_networks` to state that Search stays on Google search.
 - `rewrite_only_on_findings` when a new Search ad needs a reason, such as a catalog whose ads should not change without one.
 

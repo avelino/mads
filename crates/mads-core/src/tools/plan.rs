@@ -548,7 +548,13 @@ fn plan_ad_groups(
                     (CampaignKind::AppInstalls, Some(app)) => app.store_url(),
                     _ => {
                         let locked = lock.and_then(|l| guardrails::locked_url(l, &c.name, &g.name));
-                        resolve_url(ws, rules, g, locked, &at, issues)
+                        // Like every guardrail, final_url_set only applies to a live run.
+                        let forced = ws
+                            .live
+                            .as_ref()
+                            .and_then(|_| ws.input.guardrails.forced_page(&c.name, &g.name))
+                            .map(|page| (c.name.as_str(), page));
+                        resolve_url(ws, rules, g, (locked, forced), &at, issues)
                     }
                 },
             }
@@ -558,15 +564,19 @@ fn plan_ad_groups(
 
 /// The final URL of a planned group. `locked` is the URL the group runs with in the account under
 /// `guardrails.lock_final_urls`: the group keeps it as written, and a plan that names another
-/// page is E43 unless `guardrails.final_url_allow` lists it.
+/// page is E43 unless `guardrails.final_url_allow` lists it. `forced` is the page
+/// `guardrails.final_url_set` names for the group: it comes first and wins over both.
 fn resolve_url(
     ws: &Workspace,
     rules: &Rules,
     g: &PlanAdGroup,
-    locked: Option<&str>,
+    (locked, forced): (Option<&str>, Option<(&str, &str)>),
     at: &str,
     issues: &mut Vec<Issue>,
 ) -> String {
+    if let Some((campaign, page)) = forced {
+        return forced_final_url(rules, g, (campaign, page), at, issues);
+    }
     if let Some(ran) = locked {
         return locked_final_url(rules, &ws.input.guardrails, g, ran, at, issues);
     }
@@ -600,6 +610,30 @@ fn resolve_url(
         .unwrap_or_else(|| ws.input.business.url.clone());
     rules.focus_url(issues, &format!("{at}.final_url"), &url);
     url
+}
+
+/// E46: a group named in `guardrails.final_url_set` ends on that page. An empty `final_url` or
+/// the same page stores the entry as written, any other page is refused. The page still has to
+/// pass E07 and the focus.
+fn forced_final_url(
+    rules: &Rules,
+    g: &PlanAdGroup,
+    (campaign, page): (&str, &str),
+    at: &str,
+    issues: &mut Vec<Issue>,
+) -> String {
+    let path = format!("{at}.final_url");
+    let asked = g.final_url.trim();
+    if !asked.is_empty() && page_key(asked) != page_key(page) {
+        let name = format!("{campaign} / {}", g.name);
+        issues.push(guardrails::forced_issue(&name, page, asked, &path));
+    }
+    rules.focus_url(issues, &path, page);
+    if !rules.url_allowed(page) {
+        let msg = format!("URL not allowed: {page}");
+        issues.push(Issue::error("E07", &path, msg));
+    }
+    page.to_string()
 }
 
 /// E43: with the URLs locked, a group that runs keeps its final URL. An empty `final_url` or the

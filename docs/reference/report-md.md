@@ -138,6 +138,8 @@ Shows the image model, how many images were generated and how many reused. A tab
 
 One row per mission with attempts, input tokens, output tokens, cost and result. The result is `finished`, `failed: <reason>`, `pending` or `running`. Cost is `n/a` when the provider reports none. A `Total` line closes the section.
 
+When the run used more than 80% of `--max-tokens`, a "Token budget" block follows the `Total` line. It lists the tokens of each mission, largest first, and the `--max-tokens` to try next. It does not appear without a limit, and `mads export` does not write it.
+
 ## How to import
 
 The text depends on the layout and the run.

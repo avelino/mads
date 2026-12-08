@@ -31,7 +31,11 @@ A big campaign needs room. Every ad group is at least one `upsert_ad_group` call
 
 The check runs after a response arrives. A run can go over the limit by one response.
 
-Agent CLIs report usage when their stream ends, often once per mission, so for them the check can lag by one mission. When it trips while a CLI mission runs, mads kills the CLI process. See [Agent CLIs](agent-clis.md).
+A mission that already called `finish` with a valid result stays finished, even if the budget trips afterwards. The budget only stops new turns and missions that have not started. Only an unfinished mission fails with `token budget exceeded`. Other missions running in parallel still stop, so the run can exit `1` because of them.
+
+Agent CLIs report usage when their stream ends, often once per mission, so for them the check can lag by one mission and the usage often arrives after `finish`. When it trips while a CLI mission runs, mads kills the CLI process. If the mission had finished, it stays finished, but the tokens counted for it can be a little low because the process was killed before its last usage line. See [Agent CLIs](agent-clis.md).
+
+When the run used more than 80% of `--max-tokens`, `report.md` adds a "Token budget" block under the Usage table. It lists the tokens of each mission, largest first, and a value to try on the next run: 1.5 times the tokens used, rounded up to the next 100000, and never below the old limit plus 100000. It is a rough guide, because a mission cut by the budget would have used more. A campaign with many ad groups is the usual cause, since the agent sends every group as a tool call and its context grows with each one. `mads export` does not know the limit, so a re-exported report has no block.
 
 A budget failure is never retried. A retry would spend the same budget again. Resume the run instead, and the new run starts with a fresh budget. See [Resume a run](../how-to/resume-a-run.md).
 

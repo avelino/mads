@@ -22,7 +22,7 @@ use crate::{
     mission::{PLAN_ID, campaign_id, campaign_mission, plan_mission_for},
     post::cross_negatives,
     report::{ReportData, ReportStatus, render_report},
-    tools::{MissionKind, MissionTools, SharedWorkspace, ToolSettings},
+    tools::{MissionKind, MissionTools, SharedWorkspace, ToolHost, ToolSettings},
     usage::Usage,
     web::Web,
     workspace::{MissionState, MissionStatus, Workspace},
@@ -252,7 +252,7 @@ impl Runner {
             };
             let report = match tokio::time::timeout(
                 self.mission_timeout,
-                driver.run_mission(&spec, tools, &ctx),
+                driver.run_mission(&spec, tools.clone(), &ctx),
             )
             .await
             {
@@ -265,7 +265,13 @@ impl Runner {
             };
             let used = report.usage;
             self.update(&spec.id, |m| m.usage.add(&used)).await;
-            match report.outcome {
+            // Usage that arrives after `finish` can trip the budget: the work
+            // is done and valid, so the mission stays finished.
+            let outcome = match report.outcome {
+                MissionOutcome::BudgetExceeded if tools.finished() => MissionOutcome::Finished,
+                other => other,
+            };
+            match outcome {
                 MissionOutcome::Finished => {
                     self.update(&spec.id, |m| m.status = MissionStatus::Finished)
                         .await;
@@ -474,6 +480,8 @@ pub async fn export_run(
     cfg.skip_url_check = skip_url_check;
     cfg.max_ad_groups = max_ad_groups;
     cfg.layout = layout;
+    // The limit of the original run is not kept, so the report writes no budget note.
+    cfg.max_tokens = 0;
     events.emit(Event::RunStarted {
         run_id: run.id(),
         run_dir: run.root().display().to_string(),
@@ -660,6 +668,7 @@ async fn conclude(
         images,
         live: guard.live.clone(),
         layout,
+        max_tokens: cfg.max_tokens,
     };
     std::fs::write(run.report_path(), render_report(&report))?;
     events.emit(Event::ArtifactWritten {
@@ -1010,6 +1019,74 @@ mod tests {
         assert!(report.contains("Incomplete") && report.contains("token budget"));
     }
 
+    /// Simulates usage that arrives after `finish` and trips the budget.
+    struct BudgetAfterFinish(Arc<dyn Driver>);
+
+    #[async_trait]
+    impl Driver for BudgetAfterFinish {
+        async fn run_mission(
+            &self,
+            m: &MissionSpec,
+            t: Arc<dyn ToolHost>,
+            c: &DriverCtx,
+        ) -> MissionReport {
+            let mut r = self.0.run_mission(m, t, c).await;
+            if r.outcome == MissionOutcome::Finished {
+                r.outcome = MissionOutcome::BudgetExceeded;
+            }
+            r
+        }
+    }
+
+    /// Trips the budget without ever calling `finish`.
+    struct BudgetWithoutFinish;
+
+    #[async_trait]
+    impl Driver for BudgetWithoutFinish {
+        async fn run_mission(
+            &self,
+            _: &MissionSpec,
+            _: Arc<dyn ToolHost>,
+            _: &DriverCtx,
+        ) -> MissionReport {
+            MissionReport {
+                outcome: MissionOutcome::BudgetExceeded,
+                usage: Usage::default(),
+                turns: 0,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_mission_finished_before_the_budget_trips_stays_finished() {
+        let dir = tempfile::tempdir().unwrap();
+        let d: Arc<dyn Driver> = Arc::new(BudgetAfterFinish(full_script()));
+        let (r, _) = run(cfg(&dir), d, web(&[])).await;
+        assert_eq!(r.exit_code, 0);
+        assert_eq!(r.totals.failed_missions, 0);
+        let ws = Workspace::load(&r.run_dir.join("workspace.json")).unwrap();
+        assert!(!ws.missions.is_empty());
+        assert!(
+            ws.missions
+                .values()
+                .all(|m| m.status == MissionStatus::Finished)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unfinished_mission_still_fails_on_the_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let (r, _) = run(cfg(&dir), Arc::new(BudgetWithoutFinish), web(&[])).await;
+        assert_eq!(r.exit_code, 1);
+        let ws = Workspace::load(&r.run_dir.join("workspace.json")).unwrap();
+        assert_eq!(
+            ws.missions["plan"].status,
+            MissionStatus::Failed {
+                reason: "token budget exceeded".into()
+            }
+        );
+    }
+
     struct SlowDriver;
 
     #[async_trait]
@@ -1109,6 +1186,25 @@ mod tests {
             report.contains("Ready to import") && report.contains("replay"),
             "provider is kept from run.json"
         );
+    }
+
+    #[tokio::test]
+    async fn export_run_writes_no_token_budget_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok = web(&[]);
+        let (first, _) = run(cfg(&dir), full_script(), ok.clone()).await;
+        let path = first.run_dir.join("workspace.json");
+        let mut ws = Workspace::load(&path).unwrap();
+        for m in ws.missions.values_mut() {
+            m.usage.input_tokens = 3_650_000;
+        }
+        std::fs::write(&path, serde_json::to_vec(&ws).unwrap()).unwrap();
+        let (events, _rx) = EventSink::channel();
+        let again = export_run(&first.run_dir, ok.as_ref(), true, 50, None, &events)
+            .await
+            .unwrap();
+        let report = std::fs::read_to_string(again.run_dir.join("report.md")).unwrap();
+        assert!(!report.contains("Token budget"), "{report}");
     }
 
     #[tokio::test]

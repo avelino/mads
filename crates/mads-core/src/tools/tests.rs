@@ -4096,3 +4096,350 @@ async fn get_business_shows_the_mode_only_when_on() {
     let out = plan_tools(&off).await.call("get_business", json!({})).await;
     assert!(out.content["result"].get("no_new_campaigns").is_none());
 }
+
+// ---- optimize: final_url_set (E46) ----
+
+fn setting(entries: &[(&str, &str)], base: crate::input::Guardrails) -> crate::input::Guardrails {
+    crate::input::Guardrails {
+        final_url_set: entries
+            .iter()
+            .map(|(n, u)| (n.to_string(), u.to_string()))
+            .collect(),
+        ..base
+    }
+}
+
+const FEED_PAGE: &str = "https://example.com/pricing";
+
+#[tokio::test]
+async fn a_group_on_another_page_than_final_url_set_is_refused_e46() {
+    let g = setting(&[("Acme - Search / plans", FEED_PAGE)], Default::default());
+    let ws = acme_live(g).await;
+    let t = plan_tools(&ws).await;
+    let before = ws.lock().await.account.clone();
+    let other = with_url(acme_plan(30.0, 20.0), "https://example.com/plans");
+    let out = t.call("set_account_plan", other).await;
+    assert_eq!(error_codes(&out), ["E46"], "{}", out.content);
+    let text = out.content.to_string();
+    assert!(text.contains("Acme - Search / plans"), "{text}");
+    assert!(
+        text.contains("https://example.com/plans"),
+        "planned: {text}"
+    );
+    assert!(text.contains(FEED_PAGE), "forced: {text}");
+    assert_eq!(
+        ws.lock().await.account,
+        before,
+        "a refused call changes nothing"
+    );
+
+    let same = with_url(acme_plan(30.0, 20.0), "https://example.com/pricing/");
+    let out = t.call("set_account_plan", same).await;
+    assert!(!out.is_error, "{}", out.content);
+    assert_eq!(first_group_url(&ws).await, FEED_PAGE, "stored as written");
+}
+
+#[tokio::test]
+async fn final_url_set_is_ignored_without_a_live_account() {
+    let g = setting(&[("Acme - Search / plans", FEED_PAGE)], Default::default());
+    let ws = acme_live(g).await;
+    ws.lock().await.live = None;
+    let other = with_url(acme_plan(30.0, 20.0), "https://example.com/plans");
+    let out = plan_tools(&ws).await.call("set_account_plan", other).await;
+    assert!(!out.is_error, "{}", out.content);
+    assert_eq!(first_group_url(&ws).await, "https://example.com/plans");
+}
+
+#[tokio::test]
+async fn an_empty_final_url_takes_the_forced_page() {
+    let g = setting(&[("Acme - Search / plans", FEED_PAGE)], Default::default());
+    let ws = acme_live(g).await;
+    let out = plan_tools(&ws)
+        .await
+        .call("set_account_plan", acme_plan(30.0, 20.0))
+        .await;
+    assert!(!out.is_error, "{}", out.content);
+    assert_eq!(first_group_url(&ws).await, FEED_PAGE);
+}
+
+#[tokio::test]
+async fn a_campaign_entry_of_final_url_set_covers_its_groups() {
+    let g = setting(&[("acme - search", FEED_PAGE)], Default::default());
+    let ws = acme_live(g).await;
+    let t = plan_tools(&ws).await;
+    let other = with_url(acme_plan(30.0, 20.0), "https://example.com/plans");
+    let out = t.call("set_account_plan", other).await;
+    assert_eq!(error_codes(&out), ["E46"], "{}", out.content);
+    let out = t.call("set_account_plan", acme_plan(30.0, 20.0)).await;
+    assert!(!out.is_error, "{}", out.content);
+    assert_eq!(first_group_url(&ws).await, FEED_PAGE);
+}
+
+#[tokio::test]
+async fn the_forced_page_wins_over_the_lock_and_the_allow_list() {
+    let g = setting(&[("Acme - Search / plans", FEED_PAGE)], lock_urls());
+    let ws = acme_live(g).await;
+    let t = plan_tools(&ws).await;
+    // Not in final_url_allow, and the group ran on /plans: it still has to move.
+    let out = t.call("set_account_plan", acme_plan(30.0, 20.0)).await;
+    assert!(!out.is_error, "{}", out.content);
+    assert_eq!(first_group_url(&ws).await, FEED_PAGE);
+    let moved = with_url(acme_plan(30.0, 20.0), FEED_PAGE);
+    assert!(!t.call("set_account_plan", moved).await.is_error);
+
+    // Staying on the live page is E46 now, not E43.
+    let stay = with_url(acme_plan(30.0, 20.0), "https://example.com/plans");
+    let out = t.call("set_account_plan", stay).await;
+    assert_eq!(error_codes(&out), ["E46"], "{}", out.content);
+}
+
+#[tokio::test]
+async fn a_forced_page_off_the_site_is_still_e07() {
+    let g = setting(
+        &[("Acme - Search / plans", "https://other.org/x")],
+        Default::default(),
+    );
+    let ws = acme_live(g).await;
+    let out = plan_tools(&ws)
+        .await
+        .call("set_account_plan", acme_plan(30.0, 20.0))
+        .await;
+    assert_eq!(error_codes(&out), ["E07"], "{}", out.content);
+}
+
+#[tokio::test]
+async fn the_campaign_mission_refuses_a_page_off_final_url_set_e46() {
+    let g = setting(&[("Acme - Search / plans", FEED_PAGE)], Default::default());
+    let ws = acme_live(g).await;
+    let out = plan_tools(&ws)
+        .await
+        .call("set_account_plan", acme_plan(30.0, 20.0))
+        .await;
+    assert!(!out.is_error, "{}", out.content);
+    // A plan stored before the set, or a guardrails file replaced on resume.
+    ws.lock().await.account.campaigns[0].planned_ad_groups[0].final_url =
+        "https://example.com/plans".into();
+    let t = campaign_tools(&ws, "acme-search").await;
+    t.call("get_ad_group_performance", json!({"ad_group": "plans"}))
+        .await;
+    let before = ws.lock().await.account.clone();
+    let out = t.call("upsert_ad_group", acme_rsa_args()).await;
+    assert_eq!(error_codes(&out), ["E46"], "{}", out.content);
+    assert_eq!(
+        ws.lock().await.account,
+        before,
+        "a refused call changes nothing"
+    );
+
+    ws.lock().await.account.campaigns[0].planned_ad_groups[0].final_url = FEED_PAGE.into();
+    let out = t.call("upsert_ad_group", acme_rsa_args()).await;
+    assert!(!out.is_error, "{}", out.content);
+    let guard = ws.lock().await;
+    assert_eq!(guard.account.campaigns[0].ad_groups[0].final_url, FEED_PAGE);
+}
+
+/// A Demand Gen group with two enabled live ads (image and video) on /comunidade, locked, with
+/// /app allowed. `set` is the final_url_set of the run.
+async fn vinellu_live(set: bool) -> SharedWorkspace {
+    use crate::perf::{AdGroupPerf, AdPerf, LiveStatus, Metrics};
+    let ws = acme_demand_gen_live().await;
+    let site = "https://vinellu.com";
+    let group = "Descobrir vinhos";
+    let mut guard = ws.lock().await;
+    guard.input.business.url = site.into();
+    guard.input.business.pages = ["app", "comunidade"]
+        .iter()
+        .map(|p| crate::input::Page {
+            name: (*p).into(),
+            url: format!("{site}/{p}"),
+        })
+        .collect();
+    let mut rules = lock_urls_allowing(&[&format!("{site}/app")]);
+    if set {
+        rules = setting(
+            &[(&format!("Acme - Search / {group}"), &format!("{site}/app"))],
+            rules,
+        );
+    }
+    guard.input.guardrails = rules;
+    let live = guard.live.as_mut().unwrap();
+    live.baseline.campaigns[1].ad_groups[0].final_url = site.into();
+    live.baseline.campaigns[0].asset_groups[0].name = group.into();
+    live.baseline.campaigns[0].asset_groups[0].final_url = format!("{site}/comunidade");
+    let ad = |id: &str, ad_type: &str| AdPerf {
+        id: id.into(),
+        status: Some(LiveStatus::Enabled),
+        ad_type: ad_type.into(),
+        final_url: format!("{site}/comunidade"),
+        metrics: Metrics {
+            impressions: 10,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    live.performance.campaigns[0].ad_groups = vec![AdGroupPerf {
+        name: group.into(),
+        ads: vec![ad("ad-1", "Image ad"), ad("ad-2", "Video ad")],
+        ..Default::default()
+    }];
+    drop(guard);
+    ws
+}
+
+fn vinellu_plan(url: &str) -> Value {
+    let mut plan = with_url(demand_gen_plan(), url);
+    plan["campaigns"][0]["ad_groups"][0]["name"] = json!("Descobrir vinhos");
+    plan
+}
+
+#[tokio::test]
+async fn vinellu_final_url_set_forces_the_demand_gen_group_to_app() {
+    let ws = vinellu_live(true).await;
+    let plan_t = MissionTools::new(ws.clone(), MissionKind::Plan, image_settings(), None)
+        .await
+        .unwrap();
+    let before = ws.lock().await.account.clone();
+    let out = plan_t
+        .call(
+            "set_account_plan",
+            vinellu_plan("https://vinellu.com/comunidade"),
+        )
+        .await;
+    assert_eq!(error_codes(&out), ["E46"], "{}", out.content);
+    assert_eq!(ws.lock().await.account, before);
+
+    let out = plan_t.call("set_account_plan", vinellu_plan("")).await;
+    assert!(!out.is_error, "{}", out.content);
+    assert_eq!(first_group_url(&ws).await, "https://vinellu.com/app");
+
+    let kind = MissionKind::Campaign {
+        slug: "acme-search".into(),
+    };
+    let t = MissionTools::new(ws.clone(), kind, image_settings(), None)
+        .await
+        .unwrap();
+    t.call(
+        "get_ad_group_performance",
+        json!({"ad_group": "Descobrir vinhos"}),
+    )
+    .await;
+    let args = json!({"name": "Descobrir vinhos", "business_name": "Vinellu",
+        "headlines": texts("New title", 5),
+        "long_headlines": [],
+        "descriptions": ["Every wine in one place", "Compare wines and join today"],
+        "search_themes": []});
+    let out = t.call("upsert_asset_group", args).await;
+    assert!(!out.is_error, "{}", out.content);
+    let guard = ws.lock().await;
+    assert_eq!(
+        guard.account.campaigns[0].asset_groups[0].final_url,
+        "https://vinellu.com/app"
+    );
+}
+
+#[tokio::test]
+async fn upsert_asset_group_refuses_a_page_off_final_url_set_e46() {
+    let ws = vinellu_live(true).await;
+    let plan_t = MissionTools::new(ws.clone(), MissionKind::Plan, image_settings(), None)
+        .await
+        .unwrap();
+    let out = plan_t.call("set_account_plan", vinellu_plan("")).await;
+    assert!(!out.is_error, "{}", out.content);
+    let kind = MissionKind::Campaign {
+        slug: "acme-search".into(),
+    };
+    let t = MissionTools::new(ws.clone(), kind, image_settings(), None)
+        .await
+        .unwrap();
+    t.call(
+        "get_ad_group_performance",
+        json!({"ad_group": "Descobrir vinhos"}),
+    )
+    .await;
+    let args = json!({"name": "Descobrir vinhos", "business_name": "Vinellu",
+        "headlines": texts("New title", 5),
+        "long_headlines": [],
+        "descriptions": ["Every wine in one place", "Compare wines and join today"],
+        "search_themes": []});
+
+    // Failing case: a plan stored before the set, or a guardrails file replaced on resume,
+    // leaves the planned group on /comunidade.
+    ws.lock().await.account.campaigns[0].planned_ad_groups[0].final_url =
+        "https://vinellu.com/comunidade".into();
+    let before = ws.lock().await.account.clone();
+    let out = t.call("upsert_asset_group", args.clone()).await;
+    assert_eq!(error_codes(&out), ["E46"], "{}", out.content);
+    assert!(
+        out.content.to_string().contains("guardrails.final_url_set"),
+        "{}",
+        out.content
+    );
+    assert_eq!(
+        ws.lock().await.account,
+        before,
+        "a refused call changes nothing"
+    );
+
+    // Passing case: the planned group is on the forced page, so the build goes through.
+    ws.lock().await.account.campaigns[0].planned_ad_groups[0].final_url =
+        "https://vinellu.com/app".into();
+    let out = t.call("upsert_asset_group", args).await;
+    assert!(!out.is_error, "{}", out.content);
+    let guard = ws.lock().await;
+    let group = &guard.account.campaigns[0].asset_groups[0];
+    assert_eq!(group.name, "Descobrir vinhos");
+    assert_eq!(group.final_url, "https://vinellu.com/app");
+}
+
+#[tokio::test]
+async fn final_url_set_does_not_block_an_app_campaign_mission() {
+    let mut p = image_plan_args();
+    p["campaigns"][1] = json!({"name": "Vinellu - App", "kind": "app_installs", "intent": "generic",
+        "daily_budget": 20.0, "bid_strategy": {"type": "maximize_conversions"}, "rationale": "instalacoes",
+        "ad_groups": [{"name": "app", "theme": "app de vinhos"}]});
+    let mut input = app_input();
+    input.guardrails = setting(
+        &[
+            ("Vinellu - App", "https://example.com/other"),
+            ("Vinellu - App / app", "https://example.com/other"),
+        ],
+        Default::default(),
+    );
+    let (ws, out) = plan_with(input, p).await;
+    assert!(!out.is_error, "{}", out.content);
+    let kind = MissionKind::Campaign {
+        slug: "vinellu-app".into(),
+    };
+    let t = MissionTools::new(ws.clone(), kind, image_settings(), None)
+        .await
+        .unwrap();
+    let out = t
+        .call("upsert_asset_group", app_group_args(&texts("Titulo", 5)))
+        .await;
+    assert!(!out.is_error, "{}", out.content);
+}
+
+#[tokio::test]
+async fn vinellu_without_final_url_set_stays_on_comunidade() {
+    let ws = vinellu_live(false).await;
+    let plan_t = MissionTools::new(ws.clone(), MissionKind::Plan, image_settings(), None)
+        .await
+        .unwrap();
+    let out = plan_t.call("set_account_plan", vinellu_plan("")).await;
+    assert!(!out.is_error, "{}", out.content);
+    assert_eq!(first_group_url(&ws).await, "https://vinellu.com/comunidade");
+}
+
+#[tokio::test]
+async fn get_business_lists_final_url_set_with_the_page_it_runs_on() {
+    let ws = vinellu_live(true).await;
+    let out = plan_tools(&ws).await.call("get_business", json!({})).await;
+    let set = &out.content["result"]["guardrails"]["final_url_set"];
+    assert_eq!(
+        set[0]["name"], "Acme - Search / Descobrir vinhos",
+        "{}",
+        out.content
+    );
+    assert_eq!(set[0]["final_url"], "https://vinellu.com/app");
+    assert_eq!(set[0]["runs_on"], "https://vinellu.com/comunidade");
+}

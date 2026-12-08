@@ -126,6 +126,9 @@ lock_final_urls = true
 final_url_allow = ["https://example.com/app"]
 lock_networks = true
 rewrite_only_on_findings = true
+
+[guardrails.final_url_set]
+"Brand / Downloads" = "https://example.com/app"
 ```
 
 ```bash
@@ -138,6 +141,7 @@ mads optimize out/<run-id> --reports perf/2026-11-03 --guardrails guardrails.tom
 - `lock_budget` names the campaigns that keep exactly the daily budget they run with, up or down (`E44`). The lock wins over `no_budget_increase` and over the `E27` limit for the same campaign, when its budget is known. To move a campaign to a value and hold it there, write a table: `lock_budget = { "Brand" = 18.50 }`. The plan then gives that campaign 18.50 (a cut or a raise), even when no report knows its live budget.
 - `lock_final_urls` means the optimizer never rewrites a final URL. New and replacement ads keep the URL its live ads use, and a plan that names another page is refused (`E43`). This holds too for a campaign outside the run that the plan takes over, when the Ads report shows its ads.
 - `final_url_allow` lists the pages a locked group may move to. A group that runs may leave its page for one of them, and no other. Without `lock_final_urls` the list does nothing. The page still has to be one the site allows (`E07`). A Demand Gen asset group that moves gets a new ad on the new page and its old ad is paused. A Search group that moves is a rewrite like any other, so it follows the rules of step 8.
+- `final_url_set` forces a group onto a page. Name it as `Campaign / Group`, or name a campaign to cover all its groups. A plan that leaves it on another page is refused (`E46`), even when `lock_final_urls` would keep it there and the page is not in `final_url_allow`.
 - `lock_networks` keeps Search campaigns on Google search, without Search Partners or Display.
 - `rewrite_only_on_findings` adds a new Search ad only for a finding. Without it, a rewrite with no finding runs as a test (see [Optimize the ads](#8-optimize-the-ads)). With it, that rewrite is left out of the files in every group and the next run starts from the ad that serves.
 

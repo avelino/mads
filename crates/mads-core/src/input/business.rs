@@ -150,6 +150,8 @@ struct RawGuardrails {
     #[serde(default)]
     final_url_allow: Vec<String>,
     #[serde(default)]
+    final_url_set: BTreeMap<String, String>,
+    #[serde(default)]
     lock_networks: bool,
     #[serde(default)]
     rewrite_only_on_findings: bool,
@@ -683,6 +685,10 @@ pub struct Guardrails {
     /// With `lock_final_urls`: the pages a group may move to. Any other move is refused.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub final_url_allow: Vec<String>,
+    /// Pages a group must end on, keyed by `Campaign / Group` or by a bare campaign name. It wins
+    /// over `lock_final_urls` and `final_url_allow`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub final_url_set: BTreeMap<String, String>,
     /// Search stays on Google search: no Search Partners, no Display.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lock_networks: bool,
@@ -704,6 +710,20 @@ impl Guardrails {
             .iter()
             .find(|u| page_key(u).as_ref() == Some(&key))
             .map(String::as_str)
+    }
+
+    /// The page `final_url_set` forces on a group, as written. A `Campaign / Group` entry wins over
+    /// a bare campaign entry. Names compare whole through `normalize`.
+    pub fn forced_page(&self, campaign: &str, group: &str) -> Option<&str> {
+        let norm = crate::google::normalize;
+        let by = |name: &str| {
+            let key = norm(name);
+            self.final_url_set
+                .iter()
+                .find(|(k, _)| norm(k) == key)
+                .map(|(_, v)| v.as_str())
+        };
+        by(&format!("{campaign} / {group}")).or_else(|| by(campaign))
     }
 
     /// True when `name` is in `no_budget_increase`, compared through `normalize`.
@@ -1017,6 +1037,7 @@ fn check_guardrails(raw: RawGuardrails, daily: Cents) -> Result<Guardrails, Inpu
         RawLockBudget::Values(values) => (Vec::new(), check_locked_values(values)?),
     };
     let final_url_allow = check_final_url_allow(raw.final_url_allow)?;
+    let final_url_set = check_final_url_set(raw.final_url_set)?;
     Ok(Guardrails {
         max_account_daily,
         no_budget_increase: raw.no_budget_increase,
@@ -1024,6 +1045,7 @@ fn check_guardrails(raw: RawGuardrails, daily: Cents) -> Result<Guardrails, Inpu
         lock_budget_at,
         lock_final_urls: raw.lock_final_urls,
         final_url_allow,
+        final_url_set,
         lock_networks: raw.lock_networks,
         rewrite_only_on_findings: raw.rewrite_only_on_findings,
     })
@@ -1052,6 +1074,33 @@ fn check_final_url_allow(urls: Vec<String>) -> Result<Vec<String>, InputError> {
         }
         seen.push(page);
         out.push(url.to_string());
+    }
+    Ok(out)
+}
+
+/// `final_url_set`: each name is `Campaign / Group` or a campaign, none repeated once folded by
+/// `normalize`, each value an http or https URL. Names and URLs come back trimmed.
+fn check_final_url_set(
+    set: BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>, InputError> {
+    let mut seen = Vec::new();
+    let mut out = BTreeMap::new();
+    for (name, url) in set {
+        let key = format!("guardrails.final_url_set.{name}");
+        check_len(&key, &name, 1, 160)?;
+        let name = name.trim();
+        if name.is_empty() || name.starts_with('/') || name.ends_with('/') {
+            return Err(invalid(&key, "must name a campaign or 'Campaign / Group'"));
+        }
+        check_len(&key, &url, 1, 2048)?;
+        let url = url.trim();
+        page_key(url).ok_or_else(|| invalid(&key, "must be an http or https URL"))?;
+        let folded = crate::google::normalize(name);
+        if seen.contains(&folded) {
+            return Err(invalid(&key, "repeats another name"));
+        }
+        seen.push(folded);
+        out.insert(name.to_string(), url.to_string());
     }
     Ok(out)
 }
@@ -1706,6 +1755,80 @@ currency = "BRL"
         let g = parse_guardrails_toml(text, Cents(5000)).unwrap();
         assert_eq!(g.final_url_allow, vec!["https://example.com/app"]);
         let bad = "[guardrails]\nfinal_url_allow = [\"\"]\n";
+        assert!(matches!(
+            parse_guardrails_toml(bad, Cents(5000)),
+            Err(InputError::Invalid { .. })
+        ));
+    }
+
+    #[test]
+    fn final_url_set_parses_trims_and_picks_the_group_entry_first() {
+        let toml = format!(
+            "{MINIMAL}\n[guardrails.final_url_set]\n\"Acme / Feed\" = \" https://example.com/app \"\n\"Acme\" = \"https://example.com/home\"\n"
+        );
+        let g = parse_input_toml(&toml).unwrap().guardrails;
+        assert_eq!(g.final_url_set.len(), 2);
+        assert_eq!(
+            g.forced_page("acme", "FEED"),
+            Some("https://example.com/app")
+        );
+        assert_eq!(
+            g.forced_page("Acme", "Other"),
+            Some("https://example.com/home")
+        );
+        assert_eq!(g.forced_page("Beta", "Feed"), None);
+        assert!(!g.is_empty());
+    }
+
+    #[test]
+    fn final_url_set_absent_is_empty_and_a_group_alone_does_not_match_a_campaign() {
+        let g = parse_input_toml(&format!(
+            "{MINIMAL}\n[guardrails]\nlock_final_urls = true\n"
+        ))
+        .unwrap()
+        .guardrails;
+        assert!(g.final_url_set.is_empty());
+        assert_eq!(g.forced_page("Acme", "Feed"), None);
+    }
+
+    #[test]
+    fn final_url_set_rejects_an_empty_name_a_bad_url_and_a_repeat() {
+        let key = |body: &str| err_key(&format!("{MINIMAL}\n[guardrails.final_url_set]\n{body}\n"));
+        assert_eq!(
+            key("\"\" = \"https://example.com/a\""),
+            "guardrails.final_url_set."
+        );
+        assert_eq!(
+            key("\"  \" = \"https://example.com/a\""),
+            "guardrails.final_url_set.  "
+        );
+        assert_eq!(
+            key("\"Acme / \" = \"https://example.com/a\""),
+            "guardrails.final_url_set.Acme / "
+        );
+        assert_eq!(
+            key("\"Acme\" = \"ftp://example.com/a\""),
+            "guardrails.final_url_set.Acme"
+        );
+        assert_eq!(key("\"Acme\" = \"nope\""), "guardrails.final_url_set.Acme");
+        assert_eq!(key("\"Acme\" = \"\""), "guardrails.final_url_set.Acme");
+        assert_eq!(
+            key(
+                "\"Acme / Feed\" = \"https://example.com/a\"\n\"acme / feed \" = \"https://example.com/b\""
+            ),
+            "guardrails.final_url_set.acme / feed "
+        );
+    }
+
+    #[test]
+    fn parse_guardrails_toml_reads_final_url_set() {
+        let text = "[guardrails.final_url_set]\n\"Acme / Feed\" = \"https://example.com/app\"\n";
+        let g = parse_guardrails_toml(text, Cents(5000)).unwrap();
+        assert_eq!(
+            g.forced_page("Acme", "Feed"),
+            Some("https://example.com/app")
+        );
+        let bad = "[guardrails.final_url_set]\n\"Acme\" = \"x\"\n";
         assert!(matches!(
             parse_guardrails_toml(bad, Cents(5000)),
             Err(InputError::Invalid { .. })

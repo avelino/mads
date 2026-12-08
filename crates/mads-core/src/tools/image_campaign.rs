@@ -14,7 +14,8 @@ use super::{
 };
 use crate::{
     google::{
-        AspectRatio, AssetGroup, Campaign, ImageBrief, Issue, PlannedAdGroup, Rules, normalize,
+        AspectRatio, AssetGroup, Campaign, CampaignKind, ImageBrief, Issue, PlannedAdGroup, Rules,
+        normalize,
     },
     workspace::Workspace,
 };
@@ -223,6 +224,17 @@ async fn upsert_asset_group(t: &MissionTools, slug: &str, a: UpsertAssetGroupArg
     }
     let gi = place_group(&mut candidate, &planned, a);
     let mut issues = Vec::new();
+    // An App group keeps its store URL, which the agent cannot change, so final_url_set ignores it.
+    // Like every guardrail, it only applies to a live run (`mads optimize`).
+    if ws.live.is_some() && candidate.kind != CampaignKind::AppInstalls {
+        issues.extend(super::guardrails::forced_url_issue(
+            &ws.input.guardrails,
+            &candidate.name,
+            &planned.name,
+            &planned.final_url,
+            "final_url",
+        ));
+    }
     if let Some(live) = &ws.live {
         let (name, kind) = (candidate.name.clone(), candidate.kind);
         issues.extend(super::live::guard_ran_assets(

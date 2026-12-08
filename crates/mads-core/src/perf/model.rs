@@ -80,6 +80,154 @@ impl Live {
         })
         .collect()
     }
+
+    /// E47: with `--only-campaign` or `--only-group`, the plan touches nothing outside the scope. A
+    /// campaign of the plan must be in it, and a campaign that is in only for some groups keeps its
+    /// budget, kind and bid strategy and lists no other group. Empty without a scope.
+    pub fn scope_issues(&self, campaigns: &[Campaign]) -> Vec<Issue> {
+        let scope = &self.performance.scope;
+        let mut issues = Vec::new();
+        if scope.is_empty() {
+            return issues;
+        }
+        let known = self.known_campaigns();
+        for (i, c) in campaigns.iter().enumerate() {
+            let path = format!("campaigns[{i}]");
+            if !scope.in_scope(&c.name) {
+                // A name the account does not have is E45, so a campaign gets one issue.
+                if known.contains(&normalize(&c.name)) {
+                    let msg = format!(
+                        "'{}' is outside this run's scope (--only-campaign, --only-group): leave it out of the plan, the import does not touch it",
+                        c.name
+                    );
+                    issues.push(Issue::error("E47", format!("{path}.name"), msg));
+                }
+                continue;
+            }
+            if scope.group_only(&c.name) {
+                issues.extend(self.group_only_issues(c, &path));
+            }
+        }
+        issues
+    }
+
+    fn group_only_issues(&self, c: &Campaign, path: &str) -> Vec<Issue> {
+        let scope = &self.performance.scope;
+        let mut issues = Vec::new();
+        let kept = |what: &str, value: String| {
+            format!(
+                "'{}' is in this run only for its groups (--only-group): keep {what} {value}, the campaign itself is outside the scope and the import leaves it as it is",
+                c.name
+            )
+        };
+        if let Some(was) = self
+            .baseline
+            .campaigns
+            .iter()
+            .find(|b| normalize(&b.name) == normalize(&c.name))
+        {
+            if was.daily_budget != c.daily_budget {
+                let msg = kept("daily_budget", was.daily_budget.format_budget(false));
+                issues.push(Issue::error("E47", format!("{path}.daily_budget"), msg));
+            }
+            if was.kind != c.kind {
+                let msg = kept("kind", was.kind.label().to_string());
+                issues.push(Issue::error("E47", format!("{path}.kind"), msg));
+            }
+            if was.bid_strategy.label() != c.bid_strategy.label() {
+                let msg = kept("bid strategy", was.bid_strategy.label().to_string());
+                issues.push(Issue::error("E47", format!("{path}.bid_strategy"), msg));
+            }
+        }
+        // The plan writes its groups as `ad_groups`, whatever the kind. Each name counts once.
+        let planned: Vec<&String> = c.planned_ad_groups.iter().map(|g| &g.name).collect();
+        let built: Vec<&String> = c.ad_groups.iter().map(|g| &g.name).collect();
+        let assets: Vec<&String> = c.asset_groups.iter().map(|g| &g.name).collect();
+        let mut seen = std::collections::BTreeSet::new();
+        for (list, names) in [
+            ("ad_groups", planned),
+            ("ad_groups", built),
+            ("asset_groups", assets),
+        ] {
+            for (j, name) in names.into_iter().enumerate() {
+                if scope.group_in(&c.name, name) || !seen.insert(normalize(name)) {
+                    continue;
+                }
+                let msg = format!(
+                    "'{name}' is not a group of this run's scope (--only-group): '{}' lists only {}",
+                    c.name,
+                    scope.groups_of(&c.name).collect::<Vec<_>>().join(", ")
+                );
+                issues.push(Issue::error("E47", format!("{path}.{list}[{j}]"), msg));
+            }
+        }
+        issues
+    }
+}
+
+/// The part of a live account a run may change: `mads optimize --only-campaign` names whole
+/// campaigns and `--only-group` names groups, whose campaign stays as it is. Empty means the whole
+/// account. Everything outside it is handled like a campaign outside the run: no row is written.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Scope {
+    /// Campaigns in the scope as a whole.
+    #[serde(default)]
+    pub campaigns: Vec<String>,
+    /// Groups in the scope. Their campaign is touched only through them, unless it is also listed
+    /// in `campaigns`.
+    #[serde(default)]
+    pub groups: Vec<ScopedGroup>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScopedGroup {
+    pub campaign: String,
+    pub group: String,
+}
+
+impl Scope {
+    pub fn is_empty(&self) -> bool {
+        self.campaigns.is_empty() && self.groups.is_empty()
+    }
+
+    pub fn has_groups(&self) -> bool {
+        !self.groups.is_empty()
+    }
+
+    /// The whole campaign is in the scope.
+    pub fn has_campaign(&self, campaign: &str) -> bool {
+        let key = normalize(campaign);
+        self.campaigns.iter().any(|c| normalize(c) == key)
+    }
+
+    /// The campaign is touched only through its listed groups.
+    pub fn group_only(&self, campaign: &str) -> bool {
+        !self.has_campaign(campaign) && self.groups_of(campaign).next().is_some()
+    }
+
+    /// The campaign is in the run: an empty scope, a whole campaign or a group-only one.
+    pub fn in_scope(&self, campaign: &str) -> bool {
+        self.is_empty() || self.has_campaign(campaign) || self.groups_of(campaign).next().is_some()
+    }
+
+    /// The group is in the run: everything with an empty scope, every group of a whole campaign,
+    /// the listed groups of a group-only campaign and nothing else.
+    pub fn group_in(&self, campaign: &str, group: &str) -> bool {
+        if self.is_empty() || self.has_campaign(campaign) {
+            return true;
+        }
+        let key = normalize(group);
+        self.groups_of(campaign).any(|g| normalize(g) == key)
+    }
+
+    /// The listed groups of a campaign, as written in the scope.
+    pub fn groups_of<'a>(&'a self, campaign: &str) -> impl Iterator<Item = &'a str> {
+        let key = normalize(campaign);
+        self.groups
+            .iter()
+            .filter(move |g| normalize(&g.campaign) == key)
+            .map(|g| g.group.as_str())
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -108,6 +256,10 @@ pub struct Performance {
     /// `mads optimize --no-new-campaigns`: the plan may change only campaigns the account has.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_new_campaigns: bool,
+    /// `mads optimize --only-campaign` and `--only-group`: the part of the account the run may
+    /// change. Empty means all of it.
+    #[serde(default, skip_serializing_if = "Scope::is_empty")]
+    pub scope: Scope,
     /// What changed in Google Ads since the base run exported its account.
     #[serde(default, skip_serializing_if = "Drift::is_empty")]
     pub drift: Drift,
@@ -848,6 +1000,19 @@ impl Performance {
             ));
         }
         out
+    }
+
+    /// Drops the report groups a group-only campaign has outside the scope, so nothing that walks
+    /// the groups of the reports sees them.
+    pub fn keep_scope(&mut self) {
+        let scope = self.scope.clone();
+        for c in self
+            .campaigns
+            .iter_mut()
+            .filter(|c| scope.group_only(&c.name))
+        {
+            c.ad_groups.retain(|g| scope.group_in(&c.name, &g.name));
+        }
     }
 
     pub fn campaign(&self, name: &str) -> Option<&CampaignPerf> {

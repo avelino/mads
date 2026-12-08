@@ -11,7 +11,7 @@ use crate::{
     input::{Guardrails, page_key},
     perf::{
         AD_TEST_DAYS, AdPerf, DRIFT_SOURCE, Drift, JUDGE_CONVERSIONS, Live, LiveStatus,
-        OutsideCampaign, THIN_CLICKS, THIN_DAYS,
+        OutsideCampaign, Scope, THIN_CLICKS, THIN_DAYS,
     },
 };
 
@@ -20,6 +20,9 @@ const LISTED: usize = 10;
 pub(crate) fn performance(md: &mut String, live: &Live) {
     let p = &live.performance;
     md.push_str("## Performance data\n\n");
+    if let Some(line) = scope_line(&p.scope) {
+        let _ = writeln!(md, "{line}\n");
+    }
     if let Some(w) = &p.window {
         let _ = writeln!(
             md,
@@ -37,7 +40,8 @@ pub(crate) fn performance(md: &mut String, live: &Live) {
         let _ = writeln!(md, "- `{file}`: app events from the product analytics");
     }
     md.push('\n');
-    if p.no_new_campaigns {
+    // The scope line says it already: a scope forces the mode.
+    if p.no_new_campaigns && p.scope.is_empty() {
         md.push_str("Mode: `--no-new-campaigns`, this run changes only the campaigns that already run. Budget left under `budget.daily` stays unused.\n\n");
     }
     if p.mixed_windows {
@@ -93,6 +97,29 @@ pub(crate) fn performance(md: &mut String, live: &Live) {
     drift(md, &p.drift);
 }
 
+/// `--only-campaign` and `--only-group`: the first thing the report says about the run.
+fn scope_line(scope: &Scope) -> Option<String> {
+    let mut parts = Vec::new();
+    if !scope.campaigns.is_empty() {
+        parts.push(scope.campaigns.join(", "));
+    }
+    if scope.has_groups() {
+        let groups: Vec<String> = scope
+            .groups
+            .iter()
+            .map(|g| format!("{} / {}", g.campaign, g.group))
+            .collect();
+        parts.push(format!("groups {}", groups.join(", ")));
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "This run is limited to: {}. Everything else is left as it is.",
+        parts.join(" and ")
+    ))
+}
+
 /// What changed in Google Ads since the base run exported its account.
 fn drift(md: &mut String, d: &Drift) {
     if d.is_empty() {
@@ -134,6 +161,10 @@ pub(crate) fn changes(
         .iter()
         .filter(|o| !account.campaigns.iter().any(|c| same(&c.name, &o.name)))
     {
+        if live.performance.scope.group_only(&o.name) {
+            let _ = writeln!(md, "{}\n", dropped_scoped_groups(o));
+            continue;
+        }
         let _ = writeln!(
             md,
             "**{}**: dropped, paused by the Editor import.\n",
@@ -246,6 +277,22 @@ fn unknown_live_ads(live: &Live, account: &Account) -> Vec<String> {
             )
         })
         .collect()
+}
+
+/// A campaign kept only for some groups that the plan left out: the campaign stays as it is, and
+/// the import pauses the groups of the scope.
+fn dropped_scoped_groups(o: &Campaign) -> String {
+    let names: Vec<&str> = o
+        .ad_groups
+        .iter()
+        .map(|g| g.name.as_str())
+        .chain(o.asset_groups.iter().map(|g| g.name.as_str()))
+        .collect();
+    format!(
+        "**{}**: not in the plan, so the import pauses only its groups of this run: {}.",
+        o.name,
+        names.join(", ")
+    )
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -429,6 +476,12 @@ fn by_hand(live: &Live, o: &Campaign, c: &Campaign) -> Vec<String> {
             p.bid_strategy
         ));
     }
+    out.extend(stray_lines(live, o, c));
+    out
+}
+
+fn stray_lines(live: &Live, o: &Campaign, c: &Campaign) -> Vec<String> {
+    let mut out = Vec::new();
     for d in stray_in(live, o, c) {
         if let Dropped::AdGroup { name, .. } | Dropped::AssetGroup { name, .. } = d {
             out.push(format!(
@@ -447,12 +500,20 @@ fn campaign(
     comma: bool,
     replaced: &Replaced,
 ) {
-    let paused = live
-        .performance
-        .campaign(&c.name)
-        .is_some_and(|p| p.live_status == Some(LiveStatus::Paused));
-    let mut lines = by_hand(live, o, c);
-    if o.daily_budget != c.daily_budget {
+    // A campaign kept only for some groups is not written: it keeps its status, budget, bids
+    // and campaign negatives, so the report says nothing of them.
+    let group_only = live.performance.scope.group_only(&c.name);
+    let paused = !group_only
+        && live
+            .performance
+            .campaign(&c.name)
+            .is_some_and(|p| p.live_status == Some(LiveStatus::Paused));
+    let mut lines = if group_only {
+        stray_lines(live, o, c)
+    } else {
+        by_hand(live, o, c)
+    };
+    if o.daily_budget != c.daily_budget && !group_only {
         lines.push(format!(
             "daily budget {} to {}",
             o.daily_budget.format_cpc(comma),
@@ -478,7 +539,9 @@ fn campaign(
         lines.push(format!("ad group {} dropped, paused by the import", x.name));
     }
     lines.extend(asset_groups(live, o, c, replaced));
-    lines.extend(negatives("campaign", &o.negatives, &c.negatives));
+    if !group_only {
+        lines.extend(negatives("campaign", &o.negatives, &c.negatives));
+    }
     let head = if paused {
         format!("**{}** is paused in Google Ads and comes enabled", c.name)
     } else {
@@ -1884,5 +1947,93 @@ mod tests {
         performance(&mut md, &live);
         assert!(md.contains("`--no-new-campaigns`"), "{md}");
         assert!(md.contains("stays unused"), "{md}");
+    }
+
+    /// "Catalogo" is in the run only for its group "tintos". "Marca" and "Antiga" are outside it,
+    /// and so is "Nova", which a scope never lets in.
+    fn scoped_fixture() -> (Live, Account) {
+        let (mut live, mut new) = fixture();
+        live.performance.scope = crate::perf::Scope {
+            campaigns: Vec::new(),
+            groups: vec![crate::perf::ScopedGroup {
+                campaign: "Catalogo".into(),
+                group: "tintos".into(),
+            }],
+        };
+        live.performance.ignored_campaigns = vec!["Marca".into(), "Antiga".into()];
+        live.performance.campaigns[0].live_status = Some(LiveStatus::Paused);
+        live.baseline.campaigns.truncate(1);
+        live.baseline.campaigns[0].ad_groups.truncate(1);
+        live.baseline.campaigns[0].negatives = vec![kw("preço", MatchType::Phrase)];
+        new.campaigns.truncate(1);
+        new.campaigns[0].negatives = vec![kw("outro", MatchType::Phrase)];
+        (live, new)
+    }
+
+    #[test]
+    fn a_scoped_report_opens_with_the_scope_and_names_nothing_outside_it_as_changed() {
+        let (live, new) = scoped_fixture();
+        let mut perf = String::new();
+        performance(&mut perf, &live);
+        let first: Vec<&str> = perf.lines().take(3).collect();
+        let line =
+            "This run is limited to: groups Catalogo / tintos. Everything else is left as it is.";
+        assert!(first.contains(&line), "{first:?}");
+        assert!(
+            !perf.contains("no-new-campaigns"),
+            "the scope line says it: {perf}"
+        );
+        assert!(
+            perf.contains("Not part of this run, left as they are: Marca, Antiga."),
+            "{perf}"
+        );
+        let mut md = String::new();
+        changes(&mut md, &live, &new, true, &Guardrails::default());
+        for out in ["Marca", "Antiga", "Nova"] {
+            for l in md.lines().chain(perf.lines()).filter(|l| l.contains(out)) {
+                let allowed = l.starts_with("Not part of this run, left as they are")
+                    || l.starts_with("This run is limited to");
+                assert!(allowed, "'{out}' is named outside the scope: {l}");
+            }
+        }
+        assert!(!md.contains("comes enabled"), "{md}");
+        assert!(!md.contains("campaign: negatives"), "{md}");
+        assert!(!md.contains("daily budget"), "{md}");
+        assert!(!md.contains("dropped"), "{md}");
+        assert!(md.contains("**Catalogo**"), "{md}");
+    }
+
+    #[test]
+    fn a_whole_campaign_scope_says_so_and_a_run_with_no_scope_has_no_scope_line() {
+        let (mut live, _) = fixture();
+        let mut md = String::new();
+        performance(&mut md, &live);
+        assert!(!md.contains("limited to"), "{md}");
+        live.performance.scope = crate::perf::Scope {
+            campaigns: vec!["Catalogo".into(), "Marca".into()],
+            groups: Vec::new(),
+        };
+        let mut md = String::new();
+        performance(&mut md, &live);
+        assert!(
+            md.contains(
+                "This run is limited to: Catalogo, Marca. Everything else is left as it is."
+            ),
+            "{md}"
+        );
+    }
+
+    #[test]
+    fn a_campaign_kept_for_its_groups_that_the_plan_left_out_reports_its_groups_only() {
+        let (mut live, new) = scoped_fixture();
+        let other = Account {
+            brand_kit: None,
+            campaigns: new.campaigns[..0].to_vec(),
+        };
+        live.baseline.campaigns[0].ad_groups = vec![group("tintos", 120, vec![])];
+        let mut md = String::new();
+        changes(&mut md, &live, &other, true, &Guardrails::default());
+        assert!(md.contains("**Catalogo**: not in the plan, so the import pauses only its groups of this run: tintos."), "{md}");
+        assert!(!md.contains("dropped, paused by the Editor import"), "{md}");
     }
 }

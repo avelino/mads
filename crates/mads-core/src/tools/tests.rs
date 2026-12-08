@@ -4097,6 +4097,320 @@ async fn get_business_shows_the_mode_only_when_on() {
     assert!(out.content["result"].get("no_new_campaigns").is_none());
 }
 
+// ---- optimize --only-campaign and --only-group (E47) ----
+
+async fn acme_scoped(campaigns: &[&str], groups: &[(&str, &str)]) -> SharedWorkspace {
+    let ws = acme_live(Default::default()).await;
+    {
+        let mut guard = ws.lock().await;
+        let p = &mut guard.live.as_mut().unwrap().performance;
+        p.scope = crate::perf::Scope {
+            campaigns: campaigns.iter().map(|c| (*c).to_string()).collect(),
+            groups: groups
+                .iter()
+                .map(|(campaign, group)| crate::perf::ScopedGroup {
+                    campaign: (*campaign).into(),
+                    group: (*group).into(),
+                })
+                .collect(),
+        };
+        p.no_new_campaigns = true;
+    }
+    ws
+}
+
+/// A plan with the Search campaign only, with the given budget and groups.
+fn acme_search_plan(budget: f64, groups: &[&str]) -> Value {
+    let groups: Vec<Value> = groups
+        .iter()
+        .map(|g| json!({"name": g, "theme": "acme plans", "entity_ids": []}))
+        .collect();
+    json!({"campaigns": [
+        {"name": "Acme - Search", "intent": "generic", "daily_budget": budget,
+         "bid_strategy": {"type": "manual_cpc"}, "rationale": "keeps what ran",
+         "ad_groups": groups}
+    ]})
+}
+
+#[tokio::test]
+async fn e47_refuses_a_campaign_outside_the_scope_even_one_the_account_has() {
+    let ws = acme_scoped(&["Acme - Search"], &[]).await;
+    let before = ws.lock().await.account.clone();
+    let t = plan_tools(&ws).await;
+    // Brand is a campaign of the run's base account that the scope leaves out.
+    let out = t.call("set_account_plan", acme_plan(20.0, 20.0)).await;
+    assert_eq!(error_codes(&out), ["E47"], "{}", out.content);
+    assert!(out.content.to_string().contains("Acme - Brand"));
+    // The takeover of a campaign outside the run is E47 too, where the mode alone allows it.
+    let mut takeover = acme_search_plan(20.0, &["plans"]);
+    takeover["campaigns"].as_array_mut().unwrap().push(json!(
+        {"name": "acme - legacy", "intent": "generic", "daily_budget": 10.0,
+         "bid_strategy": {"type": "manual_cpc"}, "rationale": "takes it over",
+         "ad_groups": [{"name": "generic", "theme": "acme generic", "entity_ids": []}]}
+    ));
+    let out = t.call("set_account_plan", takeover).await;
+    assert_eq!(error_codes(&out), ["E47"], "{}", out.content);
+    assert_eq!(
+        ws.lock().await.account,
+        before,
+        "a refused call changes nothing"
+    );
+    let out = t
+        .call("set_account_plan", acme_search_plan(20.0, &["plans"]))
+        .await;
+    assert!(
+        !out.is_error,
+        "the scoped campaign alone passes: {}",
+        out.content
+    );
+}
+
+#[tokio::test]
+async fn a_new_campaign_in_a_scoped_run_is_e45_only() {
+    let ws = acme_scoped(&["Acme - Search"], &[]).await;
+    let out = plan_tools(&ws)
+        .await
+        .call("set_account_plan", acme_plan_with_new(20.0, 20.0, 10.0))
+        .await;
+    let codes = error_codes(&out);
+    assert!(codes.contains(&"E45".to_string()), "{codes:?}");
+    assert_eq!(codes.iter().filter(|c| *c == "E45").count(), 1);
+    assert_eq!(
+        codes.iter().filter(|c| *c == "E47").count(),
+        1,
+        "{codes:?}: Brand only"
+    );
+}
+
+#[tokio::test]
+async fn e47_keeps_the_budget_of_a_campaign_that_is_in_only_for_a_group() {
+    let ws = acme_scoped(&[], &[("Acme - Search", "plans")]).await;
+    let before = ws.lock().await.account.clone();
+    let t = plan_tools(&ws).await;
+    let out = t
+        .call("set_account_plan", acme_search_plan(20.0, &["plans"]))
+        .await;
+    assert_eq!(error_codes(&out), ["E47"], "{}", out.content);
+    let text = out.content.to_string();
+    assert!(
+        text.contains("daily_budget") && text.contains("30"),
+        "{text}"
+    );
+    assert!(text.contains("--only-group"), "{text}");
+    assert_eq!(
+        ws.lock().await.account,
+        before,
+        "a refused call changes nothing"
+    );
+    let out = t
+        .call("set_account_plan", acme_search_plan(30.0, &["plans"]))
+        .await;
+    assert!(!out.is_error, "the live budget is kept: {}", out.content);
+}
+
+#[tokio::test]
+async fn e47_keeps_the_budget_even_when_the_campaign_spends_without_converting() {
+    // E27 would ask for a lower budget on such a campaign: E47 holds it where it is.
+    let ws = acme_scoped(&[], &[("Acme - Search", "plans")]).await;
+    {
+        let mut guard = ws.lock().await;
+        let live = guard.live.as_mut().unwrap();
+        live.performance.campaigns[0].stalled = true;
+    }
+    let out = plan_tools(&ws)
+        .await
+        .call("set_account_plan", acme_search_plan(30.0, &["plans"]))
+        .await;
+    assert!(!out.is_error, "{}", out.content);
+}
+
+#[tokio::test]
+async fn e47_refuses_a_kind_or_a_bid_strategy_other_than_the_one_that_ran() {
+    let ws = acme_scoped(&[], &[("Acme - Search", "plans")]).await;
+    let guard = ws.lock().await;
+    let live = guard.live.as_ref().unwrap();
+    let mut changed = live.baseline.campaigns[0].clone();
+    assert!(live.scope_issues(std::slice::from_ref(&changed)).is_empty());
+    changed.kind = CampaignKind::DemandGen;
+    changed.bid_strategy = crate::google::BidStrategy::MaximizeConversions;
+    let issues = live.scope_issues(&[changed]);
+    let paths: Vec<&str> = issues.iter().map(|i| i.path.as_str()).collect();
+    assert_eq!(paths, ["campaigns[0].kind", "campaigns[0].bid_strategy"]);
+    assert!(issues.iter().all(|i| i.code == "E47"));
+}
+
+#[tokio::test]
+async fn e47_lists_only_the_scoped_groups_of_a_group_only_campaign() {
+    let ws = acme_scoped(&[], &[("Acme - Search", "plans")]).await;
+    let before = ws.lock().await.account.clone();
+    let t = plan_tools(&ws).await;
+    let out = t
+        .call(
+            "set_account_plan",
+            acme_search_plan(30.0, &["plans", "extra"]),
+        )
+        .await;
+    assert_eq!(error_codes(&out), ["E47"], "{}", out.content);
+    assert!(
+        out.content.to_string().contains("'extra'"),
+        "{}",
+        out.content
+    );
+    assert_eq!(
+        ws.lock().await.account,
+        before,
+        "a refused call changes nothing"
+    );
+    let out = t
+        .call("set_account_plan", acme_search_plan(30.0, &["plans"]))
+        .await;
+    assert!(!out.is_error, "{}", out.content);
+    // A whole campaign in scope takes a new group as always.
+    let whole = acme_scoped(&["Acme - Search"], &[]).await;
+    let out = plan_tools(&whole)
+        .await
+        .call(
+            "set_account_plan",
+            acme_search_plan(20.0, &["plans", "extra"]),
+        )
+        .await;
+    assert!(!out.is_error, "{}", out.content);
+}
+
+#[tokio::test]
+async fn e47_refuses_campaign_negatives_and_assets_on_a_group_only_campaign() {
+    let negatives = json!({"negatives": [{"text": "free", "match": "phrase"}]});
+    let scoped = acme_scoped(&[], &[("Acme - Search", "plans")]).await;
+    plan_tools(&scoped)
+        .await
+        .call("set_account_plan", acme_search_plan(30.0, &["plans"]))
+        .await;
+    let before = scoped.lock().await.account.clone();
+    let t = campaign_tools(&scoped, "acme-search").await;
+    let out = t.call("set_campaign_negatives", negatives.clone()).await;
+    assert_eq!(error_codes(&out), ["E47"], "{}", out.content);
+    let out = t
+        .call(
+            "set_assets",
+            json!({"sitelinks": [], "callouts": [], "snippets": []}),
+        )
+        .await;
+    assert_eq!(error_codes(&out), ["E47"], "{}", out.content);
+    assert_eq!(
+        scoped.lock().await.account,
+        before,
+        "a refused call changes nothing"
+    );
+
+    let whole = acme_scoped(&["Acme - Search"], &[]).await;
+    plan_tools(&whole)
+        .await
+        .call("set_account_plan", acme_search_plan(20.0, &["plans"]))
+        .await;
+    let t = campaign_tools(&whole, "acme-search").await;
+    let out = t.call("set_campaign_negatives", negatives).await;
+    assert!(!out.is_error, "{}", out.content);
+    assert_eq!(whole.lock().await.account.campaigns[0].negatives.len(), 1);
+}
+
+#[tokio::test]
+async fn a_group_only_campaign_is_not_asked_for_assets_it_cannot_set() {
+    let assets_missing = |out: &ToolOutput| {
+        out.content["result"]["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["path"] == "campaign.assets")
+    };
+    for (scoped, expected) in [(true, false), (false, true)] {
+        let ws = if scoped {
+            acme_scoped(&[], &[("Acme - Search", "plans")]).await
+        } else {
+            acme_scoped(&["Acme - Search"], &[]).await
+        };
+        let budget = if scoped { 30.0 } else { 20.0 };
+        plan_tools(&ws)
+            .await
+            .call("set_account_plan", acme_search_plan(budget, &["plans"]))
+            .await;
+        let out = campaign_tools(&ws, "acme-search")
+            .await
+            .call("validate", json!({}))
+            .await;
+        assert_eq!(
+            assets_missing(&out),
+            expected,
+            "group only: {scoped}: {}",
+            out.content
+        );
+    }
+}
+
+async fn acme_with_other_group_running(scoped: bool) -> SharedWorkspace {
+    let ws = if scoped {
+        acme_scoped(&[], &[("Acme - Search", "plans")]).await
+    } else {
+        acme_scoped(&["Acme - Search"], &[]).await
+    };
+    {
+        let mut guard = ws.lock().await;
+        let live = guard.live.as_mut().unwrap();
+        live.performance.campaigns[0].ad_groups = vec![crate::perf::AdGroupPerf {
+            name: "other".into(),
+            keywords: vec![crate::perf::KeywordPerf {
+                text: "acme other".into(),
+                match_type: None,
+                live_status: None,
+                status_reasons: String::new(),
+                signals: Vec::new(),
+                max_cpc: None,
+                quality_score: None,
+                first_page_bid: None,
+                top_of_page_bid: None,
+                metrics: crate::perf::Metrics {
+                    impressions: 500,
+                    ..Default::default()
+                },
+            }],
+            ..Default::default()
+        }];
+    }
+    ws
+}
+
+#[tokio::test]
+async fn e25_asks_nothing_of_a_group_outside_the_scope() {
+    let inside = acme_with_other_group_running(false).await;
+    let out = plan_tools(&inside)
+        .await
+        .call("set_account_plan", acme_search_plan(20.0, &["plans"]))
+        .await;
+    assert_eq!(
+        error_codes(&out),
+        ["E25"],
+        "a group in scope: {}",
+        out.content
+    );
+    let outside = acme_with_other_group_running(true).await;
+    let out = plan_tools(&outside)
+        .await
+        .call("set_account_plan", acme_search_plan(30.0, &["plans"]))
+        .await;
+    assert!(!out.is_error, "a group outside the scope: {}", out.content);
+}
+
+#[tokio::test]
+async fn get_business_shows_the_scope_only_when_it_is_set() {
+    let ws = acme_scoped(&["Acme - Brand"], &[("Acme - Search", "plans")]).await;
+    let out = plan_tools(&ws).await.call("get_business", json!({})).await;
+    let scope = &out.content["result"]["scope"];
+    assert_eq!(scope["campaigns"][0], "Acme - Brand");
+    assert_eq!(scope["groups"][0], "Acme - Search / plans");
+    let off = acme_existing_only(true).await;
+    let out = plan_tools(&off).await.call("get_business", json!({})).await;
+    assert!(out.content["result"].get("scope").is_none());
+}
+
 // ---- optimize: final_url_set (E46) ----
 
 fn setting(entries: &[(&str, &str)], base: crate::input::Guardrails) -> crate::input::Guardrails {

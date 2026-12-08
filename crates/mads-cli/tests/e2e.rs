@@ -1345,6 +1345,24 @@ fn optimize_no_new_campaigns_reaches_the_run_and_the_report() {
 }
 
 #[test]
+fn optimize_only_group_with_an_unknown_name_or_drive_folders_exits_2_and_creates_no_run() {
+    let p = Project::new(SITE);
+    p.generate(&p.full_script(), &["--skip-url-check"])
+        .success();
+    let base = p.run_dir();
+    let before = run_dirs(&p).len();
+    let out = optimize(&p, &base, &["--only-group", "No such group"]).code(2);
+    let stderr = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(stderr.contains("--only-group 'No such group'"), "{stderr}");
+    optimize(&p, &base, &["--only-campaign", "No such campaign"]).code(2);
+    let args = ["--only-group", "Whatever", "--layout", "drive-folders"];
+    let out = optimize(&p, &base, &args).code(2);
+    let stderr = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(stderr.contains("drive-folders"), "{stderr}");
+    assert_eq!(run_dirs(&p).len(), before, "no run directory is created");
+}
+
+#[test]
 fn optimize_guardrails_lock_a_budget_at_a_value() {
     let p = Project::new(SITE);
     p.generate(&p.full_script(), &["--skip-url-check"])

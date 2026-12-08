@@ -79,6 +79,14 @@ pub async fn finalize(
         .partition(Issue::is_error);
     if let Some(l) = live {
         errors.extend(l.new_campaign_issues(&account.campaigns));
+        errors.extend(l.scope_issues(&account.campaigns));
+        if opts.layout == ExportLayout::DriveFolders && l.performance.scope.has_groups() {
+            errors.push(Issue::error(
+                "E47",
+                "layout",
+                "--only-group needs the Editor file: the drive-folders layout cannot change one group without its campaign; export with --layout bulk",
+            ));
+        }
     }
     if opts.layout == ExportLayout::DriveFolders {
         // Package-specific gaps become W12 omissions instead of blocking E16/E18/E20/E24.
@@ -737,5 +745,79 @@ mod tests {
             "{:?}",
             out.errors
         );
+    }
+
+    fn scoped_live(account: &Account, groups: &[&str]) -> Live {
+        let campaign = account.campaigns[0].name.clone();
+        let mut live = empty_live(true);
+        live.baseline = account.clone();
+        live.performance.scope = crate::perf::Scope {
+            campaigns: Vec::new(),
+            groups: groups
+                .iter()
+                .map(|g| crate::perf::ScopedGroup {
+                    campaign: campaign.clone(),
+                    group: (*g).into(),
+                })
+                .collect(),
+        };
+        live
+    }
+
+    async fn errors_of(account: &Account, live: &Live, layout: ExportLayout) -> Vec<Issue> {
+        let input = reference_input(account);
+        let (events, _rx) = EventSink::channel();
+        let out = finalize(
+            &input,
+            account,
+            Some(live),
+            &FakeWeb(HashMap::new()),
+            opts(true, 50, layout),
+            &events,
+        )
+        .await;
+        out.errors
+    }
+
+    #[tokio::test]
+    async fn an_account_with_a_group_outside_the_scope_is_e47_and_exports_nothing() {
+        let account = reference_account();
+        let live = scoped_live(&account, &["rotulo-alamos"]);
+        let errors = errors_of(&account, &live, ExportLayout::Bulk).await;
+        let e47: Vec<_> = errors.iter().filter(|e| e.code == "E47").collect();
+        assert_eq!(
+            e47.len(),
+            account.campaigns[0].ad_groups.len() - 1,
+            "{errors:?}"
+        );
+        let mut scoped = account.clone();
+        scoped.campaigns[0].ad_groups.truncate(1);
+        scoped.campaigns[0].planned_ad_groups.truncate(1);
+        assert_eq!(scoped.campaigns[0].ad_groups[0].name, "rotulo-alamos");
+        let errors = errors_of(&scoped, &live, ExportLayout::Bulk).await;
+        assert!(errors.iter().all(|e| e.code != "E47"), "{errors:?}");
+    }
+
+    #[tokio::test]
+    async fn drive_folders_with_a_group_scope_is_e47_and_bulk_is_not() {
+        let mut account = reference_account();
+        account.campaigns[0].ad_groups.truncate(1);
+        account.campaigns[0].planned_ad_groups.truncate(1);
+        let live = scoped_live(&account, &["rotulo-alamos"]);
+        let errors = errors_of(&account, &live, ExportLayout::DriveFolders).await;
+        let layout: Vec<_> = errors.iter().filter(|e| e.path == "layout").collect();
+        assert_eq!(layout.len(), 1, "{errors:?}");
+        assert_eq!(layout[0].code, "E47");
+        assert!(layout[0].message.contains("--layout bulk"));
+        let errors = errors_of(&account, &live, ExportLayout::Bulk).await;
+        assert!(errors.iter().all(|e| e.path != "layout"), "{errors:?}");
+        // A whole-campaign scope has no such limit.
+        let mut whole = live.clone();
+        whole.performance.scope = crate::perf::Scope {
+            campaigns: vec![account.campaigns[0].name.clone()],
+            groups: Vec::new(),
+        };
+        let errors = errors_of(&account, &whole, ExportLayout::DriveFolders).await;
+        assert!(errors.iter().all(|e| e.code != "E47"), "{errors:?}");
     }
 }

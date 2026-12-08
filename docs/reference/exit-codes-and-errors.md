@@ -19,7 +19,7 @@ Which codes each command can return.
 |---|---|---|
 | `mads generate` | `0` `1` `2` `3` | `--resume` with an unreadable `workspace.json` is `1`. |
 | `mads export` | `0` `1` `3` | Every read failure is `1`. Bad flags are `2`, raised by the argument parser. |
-| `mads optimize` | `0` `1` `2` `3` | Provider and flag errors are `2`. Run, report and app events errors are `1`. |
+| `mads optimize` | `0` `1` `2` `3` | Provider and flag errors are `2`, and so is a `--only-campaign` or `--only-group` name the base run cannot resolve. Run, report and app events errors are `1`. |
 | `mads init` | `0` `1` `2` | `1` when the mission does not finish. No files are written then. |
 | `mads providers` | `0` | Always `0`, whatever the statuses say. |
 
@@ -101,6 +101,10 @@ An invalid `--app` value is exit `2` and prints the `app.*` message from [busine
 | `cannot read reports folder <dir>: <reason>` | `optimize` |
 | `no Google Ads report in <dir>: export search terms, keywords or campaigns as CSV (<details>)` | `optimize`. The details list each CSV with the reason it was skipped, or `no .csv file`. |
 | `cannot read app events <file>: <reason>` | `optimize --app-events` |
+| `--only-campaign '<name>': the base run has no campaign with this name` | `optimize`, exit `2`, before a directory is created. |
+| `--only-group '<name>': no ad group or asset group of the base run has this name` | `optimize`, exit `2`. A group that only the reports know cannot be named. |
+| `--only-group '<name>' is ambiguous, <n> groups have this name: use one of '<Campaign / Group>', ...` | `optimize`, exit `2`. |
+| `--only-group does not work with the drive-folders layout: ...` | `optimize`, exit `2`. |
 | `automation package: the campaign row '<name>' has no key` | Export of the automation package. A row of the `Campaigns` tab has an empty key, which `S1` would leave out. |
 | `the account would spend <total> a day (...) and guardrails.max_account_daily is <cap>: pass --daily-budget <room> or less, or --pause-outside-run to pause the ones that spend without converting, or --outside-budget <campaign>=<amount> to give one of them a lower budget` | `optimize`, exit `1`. |
 | `guardrails.max_account_daily is set and these enabled campaigns outside the run have no daily budget in the reports: <names>: export a campaigns report with the budget column, or pass --pause-outside-run to pause them, or --outside-budget <campaign>=<amount> to give one a budget` | `optimize`, exit `1`. |

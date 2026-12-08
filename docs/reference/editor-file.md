@@ -68,6 +68,8 @@ Each campaign writes one campaign row, then its location rows, then the rows bel
 
 The Search ad row is built from the ad group's responsive search ad merged with the brand kit when there is one.
 
+With `mads optimize --only-group`, a campaign that is in the run only for some groups gets no campaign row, no campaign negative row, no campaign `Location` row and no `Campaign Status` on any row. The rows of its scoped groups (the group, keywords, ad-group negatives, ads, `Paused` rows for replaced ads) are written as for any kept campaign, and an enabled group of the campaign outside the scope is not paused. A Demand Gen `Location` is a row of its group, so it stays. With `--only-campaign` a campaign of the scope is written whole, and the campaigns outside it get no row.
+
 ## Campaign row
 
 | Column | Value |

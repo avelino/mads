@@ -1,9 +1,9 @@
 use std::path::Path;
 
 use mads_core::{
-    google::Cents,
+    google::{Cents, ExportLayout},
     input::{Guardrails, apps_from_specs, parse_guardrails_toml},
-    optimize::{Overrides, prepare},
+    optimize::{OptimizeError, Overrides, prepare},
     perf::{DRIFT_SOURCE, OutsideBudget, Performance},
     run::saved_layout,
     workspace::Workspace,
@@ -46,6 +46,13 @@ pub async fn run(args: OptimizeArgs, format: Format) -> anyhow::Result<i32> {
         .as_deref()
         .map(|file| read_guardrails(file, daily.unwrap_or(base.input.budget.daily)))
         .transpose()?;
+    // An explicit --layout wins; without it the new run keeps the base run's layout.
+    let layout = args
+        .run
+        .layout
+        .map(Layout::core)
+        .or_else(|| saved_layout(&args.run_dir));
+    refuse_group_scope_in_drive_folders(&args.only_group, layout)?;
     let drivers = drivers_for(&args.run, &base.input).await?;
     let prepared = prepare(
         &args.run_dir,
@@ -63,20 +70,21 @@ pub async fn run(args: OptimizeArgs, format: Format) -> anyhow::Result<i32> {
             no_new_campaigns: args.no_new_campaigns,
             outside_budget,
             guardrails,
+            only_campaigns: args.only_campaign,
+            only_groups: args.only_group,
         },
     )
     .map_err(|e| CliError {
-        code: 1,
+        // A name that resolves to nothing, or to two things, is a usage error like a bad flag value.
+        code: if matches!(e, OptimizeError::Scope(_)) {
+            2
+        } else {
+            1
+        },
         message: e.to_string(),
     })?;
     eprintln!("{}", summary(&prepared.performance));
     let ws = Workspace::load(&prepared.run_dir.join("workspace.json"))?;
-    // An explicit --layout wins; without it the new run keeps the base run's layout.
-    let layout = args
-        .run
-        .layout
-        .map(Layout::core)
-        .or_else(|| saved_layout(&args.run_dir));
     execute(
         &args.run,
         layout,
@@ -86,6 +94,20 @@ pub async fn run(args: OptimizeArgs, format: Format) -> anyhow::Result<i32> {
         format,
     )
     .await
+}
+
+/// The drive-folders package writes a campaign as a whole, so it cannot change one group alone.
+fn refuse_group_scope_in_drive_folders(
+    only_groups: &[String],
+    layout: Option<ExportLayout>,
+) -> Result<(), CliError> {
+    if only_groups.is_empty() || layout != Some(ExportLayout::DriveFolders) {
+        return Ok(());
+    }
+    Err(CliError {
+        code: 2,
+        message: "--only-group does not work with the drive-folders layout: it cannot change one group without its campaign. Use --layout bulk, or --only-campaign to limit the run to whole campaigns".into(),
+    })
 }
 
 /// Each `--outside-budget CAMPAIGN=AMOUNT`, split at the last `=` so a name may hold one. The
@@ -330,5 +352,22 @@ mod tests {
             assert!(text.contains(needle), "missing {needle} in\n{text}");
         }
         assert!(!summary(&Performance::default()).contains("drift"));
+    }
+
+    #[test]
+    fn only_group_is_refused_with_the_drive_folders_layout_and_only_campaign_is_not() {
+        let groups = vec!["Discover wines".to_string()];
+        let err = refuse_group_scope_in_drive_folders(&groups, Some(ExportLayout::DriveFolders))
+            .unwrap_err();
+        assert_eq!(err.code, 2);
+        assert!(err.message.contains("--only-group"), "{}", err.message);
+        assert!(err.message.contains("drive-folders"), "{}", err.message);
+        for layout in [None, Some(ExportLayout::Bulk)] {
+            assert!(refuse_group_scope_in_drive_folders(&groups, layout).is_ok());
+        }
+        let none: Vec<String> = Vec::new();
+        assert!(
+            refuse_group_scope_in_drive_folders(&none, Some(ExportLayout::DriveFolders)).is_ok()
+        );
     }
 }

@@ -434,7 +434,16 @@ fn import_steps(md: &mut String, d: &ReportData) {
          1. Open Google Ads Editor and get the recent changes of the account.\n\
          2. Account, Import, From file, and pick `google-ads/{EDITOR_FILE}`. Review the changes and keep them."
     );
-    if d.live.is_some() {
+    let scoped = d
+        .live
+        .as_ref()
+        .is_some_and(|l| !l.performance.scope.is_empty());
+    if scoped {
+        let _ = writeln!(
+            md,
+            "## How to import\n\nThis run replaces only the part of a live account named at the top of Performance data. Import it with Google Ads Editor only: the files in `google-ads/bulk/` would add every Search campaign a second time. A campaign of the scope arrives enabled, a campaign kept only for some of its groups keeps its status, and what this run dropped from the scope arrives paused. Nothing else in the account has a row.\n\n{editor}"
+        );
+    } else if d.live.is_some() {
         let _ = writeln!(
             md,
             "## How to import\n\nThis run replaces an account that is already live. Import it with Google Ads Editor only: the files in `google-ads/bulk/` would add every Search campaign a second time. Campaigns the plan keeps arrive enabled, new ones follow `export.status`, and what this run dropped arrives paused.\n\n{editor}"

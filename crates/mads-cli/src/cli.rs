@@ -144,6 +144,21 @@ pub struct OptimizeArgs {
     /// so --resume keeps it, and an optimize run made from this one does not inherit it.
     #[arg(long)]
     pub no_new_campaigns: bool,
+    /// Limit the run to this whole campaign: nothing outside the campaigns named by --only-campaign
+    /// and --only-group gets a row in any file. The others are treated as outside the run, so
+    /// --outside-budget and --pause-outside-run are the only way one of them gets a row. A plan that
+    /// takes over a campaign outside the scope is refused (E47). Repeat the flag for more campaigns.
+    /// The scope is kept in the run, and an optimize run made from it inherits it when no --only
+    /// flag is given. It implies --no-new-campaigns.
+    #[arg(long, value_name = "NAME")]
+    pub only_campaign: Vec<String>,
+    /// Limit the run to this ad group or asset group, as `Group` or `Campaign / Group`. Its campaign
+    /// stays as it is: no campaign row, status, budget, bid strategy or campaign negatives are
+    /// written, and a plan that changes them or lists another group of the campaign is refused
+    /// (E47). Needs the Editor file, so --layout drive-folders refuses it. Repeat the flag for more
+    /// groups. See --only-campaign.
+    #[arg(long, value_name = "NAME")]
+    pub only_group: Vec<String>,
     /// Give a campaign outside the run that keeps running a new daily budget, as `CAMPAIGN=AMOUNT`
     /// in the account currency. The cap of guardrails.max_account_daily (E41) counts this amount in
     /// place of the live one, and the import changes only the budget of the campaign. The name is
@@ -526,6 +541,45 @@ mod tests {
         assert!(parse(&["--no-new-campaigns"]).no_new_campaigns);
         let help = arg_help("optimize", "no_new_campaigns").unwrap_or_default();
         assert!(help.contains("E45"), "{help}");
+    }
+
+    #[test]
+    fn optimize_only_campaign_and_only_group_repeat_and_combine() {
+        let parse = |extra: &[&str]| {
+            let mut v = vec!["mads", "optimize", "out/x", "--reports", "perf"];
+            v.extend(extra);
+            let Command::Optimize(o) = Cli::try_parse_from(v).unwrap().command else {
+                panic!("expected optimize")
+            };
+            o
+        };
+        let none = parse(&[]);
+        assert!(none.only_campaign.is_empty() && none.only_group.is_empty());
+        let o = parse(&[
+            "--only-campaign",
+            "Shop - Search",
+            "--only-campaign",
+            "Shop - App",
+            "--only-group",
+            "Shop / Wines / Rose",
+            "--only-group",
+            "Discover wines",
+        ]);
+        assert_eq!(o.only_campaign, ["Shop - Search", "Shop - App"]);
+        assert_eq!(o.only_group, ["Shop / Wines / Rose", "Discover wines"]);
+        for arg in ["only_campaign", "only_group"] {
+            let help = arg_help("optimize", arg).unwrap_or_default();
+            assert!(help.contains("E47"), "{arg}: {help}");
+        }
+        let missing = Cli::try_parse_from([
+            "mads",
+            "optimize",
+            "out/x",
+            "--reports",
+            "p",
+            "--only-group",
+        ]);
+        assert!(missing.is_err(), "the flag needs a name");
     }
 
     #[test]

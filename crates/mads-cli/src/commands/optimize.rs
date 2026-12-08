@@ -3,8 +3,8 @@ use std::path::Path;
 use mads_core::{
     google::{Cents, ExportLayout},
     input::{Guardrails, apps_from_specs, parse_guardrails_toml},
-    optimize::{OptimizeError, Overrides, prepare},
-    perf::{DRIFT_SOURCE, OutsideBudget, Performance},
+    optimize::{OptimizeError, Overrides, effective_scope, prepare},
+    perf::{DRIFT_SOURCE, OutsideBudget, Performance, Scope},
     run::saved_layout,
     workspace::Workspace,
 };
@@ -52,37 +52,29 @@ pub async fn run(args: OptimizeArgs, format: Format) -> anyhow::Result<i32> {
         .layout
         .map(Layout::core)
         .or_else(|| saved_layout(&args.run_dir));
-    refuse_group_scope_in_drive_folders(&args.only_group, layout)?;
+    let overrides = Overrides {
+        daily_budget: daily,
+        apps,
+        export_status: args.status.map(StatusArg::core),
+        target_cpa,
+        target_cpi,
+        target_cpa_in_app,
+        app_events: args.app_events,
+        pause_outside_run: args.pause_outside_run,
+        no_new_campaigns: args.no_new_campaigns,
+        outside_budget,
+        guardrails,
+        only_campaigns: args.only_campaign,
+        only_groups: args.only_group,
+    };
+    // The same resolution `prepare` uses, so a scope inherited from the base run is refused here,
+    // before a run directory exists and before any mission spends tokens.
+    refuse_only_group_in_drive_folders(&overrides.only_groups, layout)?;
+    let scope = effective_scope(&base, &overrides).map_err(optimize_error)?;
+    refuse_inherited_group_scope_in_drive_folders(&scope, layout)?;
     let drivers = drivers_for(&args.run, &base.input).await?;
-    let prepared = prepare(
-        &args.run_dir,
-        &args.reports,
-        &args.run.out,
-        &Overrides {
-            daily_budget: daily,
-            apps,
-            export_status: args.status.map(StatusArg::core),
-            target_cpa,
-            target_cpi,
-            target_cpa_in_app,
-            app_events: args.app_events,
-            pause_outside_run: args.pause_outside_run,
-            no_new_campaigns: args.no_new_campaigns,
-            outside_budget,
-            guardrails,
-            only_campaigns: args.only_campaign,
-            only_groups: args.only_group,
-        },
-    )
-    .map_err(|e| CliError {
-        // A name that resolves to nothing, or to two things, is a usage error like a bad flag value.
-        code: if matches!(e, OptimizeError::Scope(_)) {
-            2
-        } else {
-            1
-        },
-        message: e.to_string(),
-    })?;
+    let prepared =
+        prepare(&args.run_dir, &args.reports, &args.run.out, &overrides).map_err(optimize_error)?;
     eprintln!("{}", summary(&prepared.performance));
     let ws = Workspace::load(&prepared.run_dir.join("workspace.json"))?;
     execute(
@@ -96,8 +88,20 @@ pub async fn run(args: OptimizeArgs, format: Format) -> anyhow::Result<i32> {
     .await
 }
 
+/// A name that resolves to nothing, or to two things, is a usage error like a bad flag value.
+fn optimize_error(e: OptimizeError) -> CliError {
+    CliError {
+        code: if matches!(e, OptimizeError::Scope(_)) {
+            2
+        } else {
+            1
+        },
+        message: e.to_string(),
+    }
+}
+
 /// The drive-folders package writes a campaign as a whole, so it cannot change one group alone.
-fn refuse_group_scope_in_drive_folders(
+fn refuse_only_group_in_drive_folders(
     only_groups: &[String],
     layout: Option<ExportLayout>,
 ) -> Result<(), CliError> {
@@ -107,6 +111,25 @@ fn refuse_group_scope_in_drive_folders(
     Err(CliError {
         code: 2,
         message: "--only-group does not work with the drive-folders layout: it cannot change one group without its campaign. Use --layout bulk, or --only-campaign to limit the run to whole campaigns".into(),
+    })
+}
+
+/// The same refusal for the scope the effective resolution returns. With no --only flag in this
+/// call the scope comes from the base run, which `prepare` would only refuse (E47) after the
+/// missions had run.
+fn refuse_inherited_group_scope_in_drive_folders(
+    scope: &Scope,
+    layout: Option<ExportLayout>,
+) -> Result<(), CliError> {
+    if !scope.has_groups() || layout != Some(ExportLayout::DriveFolders) {
+        return Ok(());
+    }
+    Err(CliError {
+        code: 2,
+        message: format!(
+            "the drive-folders layout cannot change one group without its campaign, and the base run was limited to {}: a run made from it inherits that scope. Use --layout bulk, or make a base run without the group scope",
+            scope.describe()
+        ),
     })
 }
 
@@ -204,6 +227,8 @@ mod tests {
             NO_ACTION_FOR_STORE, Network, NetworkPerf, OutsideCampaign, StoreEvents,
         },
     };
+
+    use mads_core::perf::ScopedGroup;
 
     use super::*;
 
@@ -357,17 +382,43 @@ mod tests {
     #[test]
     fn only_group_is_refused_with_the_drive_folders_layout_and_only_campaign_is_not() {
         let groups = vec!["Discover wines".to_string()];
-        let err = refuse_group_scope_in_drive_folders(&groups, Some(ExportLayout::DriveFolders))
-            .unwrap_err();
+        let drive = Some(ExportLayout::DriveFolders);
+        let err = refuse_only_group_in_drive_folders(&groups, drive).unwrap_err();
         assert_eq!(err.code, 2);
         assert!(err.message.contains("--only-group"), "{}", err.message);
         assert!(err.message.contains("drive-folders"), "{}", err.message);
         for layout in [None, Some(ExportLayout::Bulk)] {
-            assert!(refuse_group_scope_in_drive_folders(&groups, layout).is_ok());
+            assert!(refuse_only_group_in_drive_folders(&groups, layout).is_ok());
         }
-        let none: Vec<String> = Vec::new();
+        assert!(refuse_only_group_in_drive_folders(&[], drive).is_ok());
+    }
+
+    #[test]
+    fn an_inherited_group_scope_is_refused_with_drive_folders_and_a_campaign_scope_is_not() {
+        let groups = Scope {
+            campaigns: Vec::new(),
+            groups: vec![ScopedGroup {
+                campaign: "Shop".into(),
+                group: "Discover wines".into(),
+            }],
+        };
+        let drive = Some(ExportLayout::DriveFolders);
+        let err = refuse_inherited_group_scope_in_drive_folders(&groups, drive).unwrap_err();
+        assert_eq!(err.code, 2);
+        assert!(err.message.contains("base run"), "{}", err.message);
+        assert!(err.message.contains("drive-folders"), "{}", err.message);
         assert!(
-            refuse_group_scope_in_drive_folders(&none, Some(ExportLayout::DriveFolders)).is_ok()
+            err.message.contains("Shop / Discover wines"),
+            "{}",
+            err.message
         );
+        for layout in [None, Some(ExportLayout::Bulk)] {
+            assert!(refuse_inherited_group_scope_in_drive_folders(&groups, layout).is_ok());
+        }
+        let whole = Scope {
+            campaigns: vec!["Shop".into()],
+            groups: Vec::new(),
+        };
+        assert!(refuse_inherited_group_scope_in_drive_folders(&whole, drive).is_ok());
     }
 }

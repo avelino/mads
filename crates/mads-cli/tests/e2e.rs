@@ -1362,6 +1362,65 @@ fn optimize_only_group_with_an_unknown_name_or_drive_folders_exits_2_and_creates
     assert_eq!(run_dirs(&p).len(), before, "no run directory is created");
 }
 
+/// A finished optimize run whose saved scope is `scope`, as if it had been made with --only-*.
+fn scoped_mid_run(p: &Project, base: &Path, scope: Value) -> PathBuf {
+    optimize(p, base, &[]).code(0);
+    let mid = new_run(p, base);
+    let path = mid.join("workspace.json");
+    let mut json: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    json["live"]["performance"]["scope"] = scope;
+    fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
+    mid
+}
+
+fn group_scope() -> Value {
+    json!({"campaigns": [], "groups": [{"campaign": "Vinellu - Catalogo", "group": "alamos"}]})
+}
+
+fn assert_refused_before_a_run(p: &Project, mid: &Path, args: &[&str]) {
+    let before = run_dirs(p).len();
+    let out = optimize(p, mid, args).code(2);
+    let stderr = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(stderr.contains("drive-folders"), "{stderr}");
+    assert!(stderr.contains("base run"), "{stderr}");
+    assert_eq!(run_dirs(p).len(), before, "no run directory is created");
+}
+
+#[test]
+fn optimize_refuses_an_inherited_group_scope_with_drive_folders_before_any_run() {
+    let p = Project::new(SITE);
+    p.generate(&p.full_script(), &["--skip-url-check"])
+        .success();
+    let base = p.run_dir();
+    let mid = scoped_mid_run(&p, &base, group_scope());
+    assert_refused_before_a_run(&p, &mid, &["--layout", "drive-folders"]);
+
+    // The layout saved in the run counts the same as the flag.
+    let path = mid.join("run.json");
+    let mut json: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    json["layout"] = json!("drive-folders");
+    fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
+    assert_refused_before_a_run(&p, &mid, &[]);
+}
+
+#[test]
+fn optimize_does_not_refuse_an_inherited_whole_campaign_scope_with_drive_folders() {
+    let p = Project::new(SITE);
+    p.generate(&p.full_script(), &["--skip-url-check"])
+        .success();
+    let base = p.run_dir();
+    let scope = json!({"campaigns": ["Vinellu - Catalogo"], "groups": []});
+    let mid = scoped_mid_run(&p, &base, scope);
+    let before = run_dirs(&p).len();
+    // The replay plan may fail later for another reason: only the refusal is under test.
+    let out = optimize(&p, &mid, &["--layout", "drive-folders"])
+        .get_output()
+        .clone();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(!stderr.contains("cannot change one group"), "{stderr}");
+    assert_eq!(run_dirs(&p).len(), before + 1, "prepare ran: {stderr}");
+}
+
 #[test]
 fn optimize_guardrails_lock_a_budget_at_a_value() {
     let p = Project::new(SITE);

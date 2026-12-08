@@ -9,7 +9,7 @@ use super::{
     networks::NetworkPerf,
     table::{ReportKind, Window},
 };
-use crate::google::{Account, Campaign, Cents, Issue, MatchType, normalize};
+use crate::google::{Account, BidStrategy, Campaign, Cents, Issue, MatchType, normalize};
 
 /// Below this many days or clicks a campaign's numbers are noise: agents fix structure only.
 pub const THIN_DAYS: u32 = 14;
@@ -134,8 +134,12 @@ impl Live {
                 let msg = kept("kind", was.kind.label().to_string());
                 issues.push(Issue::error("E47", format!("{path}.kind"), msg));
             }
-            if was.bid_strategy.label() != c.bid_strategy.label() {
-                let msg = kept("bid strategy", was.bid_strategy.label().to_string());
+            if was.bid_strategy != c.bid_strategy {
+                let mut ran = was.bid_strategy.label().to_string();
+                if let BidStrategy::MaximizeClicks { max_cpc: Some(cpc) } = &was.bid_strategy {
+                    ran = format!("{ran} with a max CPC of {}", cpc.format_budget(false));
+                }
+                let msg = kept("bid strategy", ran);
                 issues.push(Issue::error("E47", format!("{path}.bid_strategy"), msg));
             }
         }
@@ -192,6 +196,23 @@ impl Scope {
 
     pub fn has_groups(&self) -> bool {
         !self.groups.is_empty()
+    }
+
+    /// The scope as one phrase: the campaigns, then `groups Campaign / Group, ...`.
+    pub fn describe(&self) -> String {
+        let mut parts = Vec::new();
+        if !self.campaigns.is_empty() {
+            parts.push(self.campaigns.join(", "));
+        }
+        if self.has_groups() {
+            let groups: Vec<String> = self
+                .groups
+                .iter()
+                .map(|g| format!("{} / {}", g.campaign, g.group))
+                .collect();
+            parts.push(format!("groups {}", groups.join(", ")));
+        }
+        parts.join(" and ")
     }
 
     /// The whole campaign is in the scope.

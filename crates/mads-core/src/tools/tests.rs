@@ -4240,6 +4240,26 @@ async fn e47_refuses_a_kind_or_a_bid_strategy_other_than_the_one_that_ran() {
 }
 
 #[tokio::test]
+async fn e47_compares_the_whole_bid_strategy_not_only_its_label() {
+    use crate::google::{BidStrategy, Cents};
+    let ws = acme_scoped(&[], &[("Acme - Search", "plans")]).await;
+    let mut guard = ws.lock().await;
+    let live = guard.live.as_mut().unwrap();
+    live.baseline.campaigns[0].bid_strategy = BidStrategy::MaximizeClicks {
+        max_cpc: Some(Cents(100)),
+    };
+    let mut planned = live.baseline.campaigns[0].clone();
+    assert!(live.scope_issues(std::slice::from_ref(&planned)).is_empty());
+    planned.bid_strategy = BidStrategy::MaximizeClicks {
+        max_cpc: Some(Cents(150)),
+    };
+    let issues = live.scope_issues(&[planned]);
+    let paths: Vec<&str> = issues.iter().map(|i| i.path.as_str()).collect();
+    assert_eq!(paths, ["campaigns[0].bid_strategy"]);
+    assert!(issues.iter().all(|i| i.code == "E47"));
+}
+
+#[tokio::test]
 async fn e47_lists_only_the_scoped_groups_of_a_group_only_campaign() {
     let ws = acme_scoped(&[], &[("Acme - Search", "plans")]).await;
     let before = ws.lock().await.account.clone();

@@ -328,6 +328,8 @@ fn a_new_scope_cannot_widen_the_scope_of_the_base_run() {
     let m = scope_error(tmp.path(), &first.run_dir, &overrides(&[SEARCH], &[]));
     assert!(m.contains("--only-campaign 'Shop - Search'"), "{m}");
     assert!(m.contains("can only narrow"), "{m}");
+    assert!(m.contains("leaves out 'Shop - Search'"), "{m}");
+    assert!(m.contains("groups Shop - Search / Red wines"), "{m}");
     let m = scope_error(
         tmp.path(),
         &first.run_dir,
@@ -349,8 +351,12 @@ fn a_new_scope_cannot_widen_the_scope_of_the_base_run() {
 
 /// The run `prepare` makes, with the Demand Gen group rewritten as a plan would.
 fn export(o: &Overrides) -> (Rows, Vec<String>) {
+    export_with(account(), o)
+}
+
+fn export_with(account: Account, o: &Overrides) -> (Rows, Vec<String>) {
     let tmp = tempfile::tempdir().unwrap();
-    let base = base_run(tmp.path(), account());
+    let base = base_run(tmp.path(), account);
     let p = prepare(&base, &reports(tmp.path()), &tmp.path().join("run"), o).unwrap();
     let mut ws = load(&p);
     for c in ws.account.campaigns.iter_mut() {
@@ -508,4 +514,65 @@ fn only_group_on_a_search_group_writes_its_keywords_but_no_campaign_row_in_any_f
         "no campaign negative expanded:\n{}",
         bulk[3]
     );
+}
+
+#[test]
+fn only_group_on_an_app_campaign_writes_its_asset_group_and_no_campaign_row() {
+    let (rows, bulk) = export(&overrides(&[], &["Install"]));
+    assert!(!rows.is_empty());
+    assert!(rows.iter().all(|r| cell(r, "Campaign") == APP), "{rows:?}");
+    assert_eq!(named(&rows, SEARCH) + named(&rows, DISCOVER), 0);
+    assert!(
+        rows.iter().all(|r| r.contains_key("Ad Group")),
+        "no row of the campaign itself: {rows:?}"
+    );
+    for column in ["Campaign Status", "Campaign Type", "Budget"] {
+        assert!(rows.iter().all(|r| !r.contains_key(column)), "{column}");
+    }
+    for file in &bulk {
+        for name in [SEARCH, DISCOVER] {
+            assert!(!file.contains(name), "{name} in a bulk file:\n{file}");
+        }
+    }
+}
+
+const PMAX: &str = "Shop - PMax";
+
+/// The account above plus a Performance Max campaign with two asset groups.
+fn pmax_account() -> Account {
+    let mut a = account();
+    let mut pmax = campaign(PMAX, CampaignKind::PerformanceMax, 1500);
+    pmax.asset_groups = vec![
+        asset_group("Wines A", "https://shop.test/a"),
+        asset_group("Wines B", "https://shop.test/b"),
+    ];
+    a.campaigns.push(pmax);
+    a
+}
+
+#[test]
+fn only_group_on_a_performance_max_group_leaves_its_sibling_and_the_campaign_alone() {
+    let (rows, bulk) = export_with(pmax_account(), &overrides(&[], &["Shop - PMax / Wines A"]));
+    assert!(
+        rows.iter().any(|r| cell(r, "Asset Group") == "Wines A"),
+        "{rows:?}"
+    );
+    for r in &rows {
+        assert_eq!(cell(r, "Campaign"), PMAX, "{rows:?}");
+        assert_ne!(cell(r, "Asset Group"), "Wines B", "{r:?}");
+        assert_ne!(cell(r, "Ad Group"), "Wines B", "{r:?}");
+    }
+    for other in [SEARCH, APP, DISCOVER] {
+        assert_eq!(named(&rows, other), 0, "{other}");
+    }
+    for column in ["Campaign Status", "Campaign Type", "Budget"] {
+        assert!(rows.iter().all(|r| !r.contains_key(column)), "{column}");
+    }
+    assert!(
+        rows.iter().all(|r| cell(r, "Status") != "Paused"),
+        "the sibling group is not paused: {rows:?}"
+    );
+    for file in &bulk {
+        assert!(!file.contains("Wines B"), "{file}");
+    }
 }

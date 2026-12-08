@@ -148,14 +148,15 @@ pub struct OptimizeArgs {
     /// and --only-group gets a row in any file. The others are treated as outside the run, so
     /// --outside-budget and --pause-outside-run are the only way one of them gets a row. A plan that
     /// takes over a campaign outside the scope is refused (E47). Repeat the flag for more campaigns.
-    /// The scope is kept in the run, and an optimize run made from it inherits it when no --only
-    /// flag is given. It implies --no-new-campaigns.
+    /// The scope is kept in the run, and an optimize run made from it inherits it when no --only-campaign
+    /// or --only-group is given. It implies --no-new-campaigns.
     #[arg(long, value_name = "NAME")]
     pub only_campaign: Vec<String>,
     /// Limit the run to this ad group or asset group, as `Group` or `Campaign / Group`. Its campaign
     /// stays as it is: no campaign row, status, budget, bid strategy or campaign negatives are
     /// written, and a plan that changes them or lists another group of the campaign is refused
-    /// (E47). Needs the Editor file, so --layout drive-folders refuses it. Repeat the flag for more
+    /// (E47). Needs the Editor file, so --layout drive-folders refuses it, also for a group scope
+    /// inherited from the base run. Repeat the flag for more
     /// groups. See --only-campaign.
     #[arg(long, value_name = "NAME")]
     pub only_group: Vec<String>,

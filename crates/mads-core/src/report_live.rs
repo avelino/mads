@@ -11,7 +11,7 @@ use crate::{
     input::{Guardrails, page_key},
     perf::{
         AD_TEST_DAYS, AdPerf, DRIFT_SOURCE, Drift, JUDGE_CONVERSIONS, Live, LiveStatus,
-        OutsideCampaign, Scope, THIN_CLICKS, THIN_DAYS,
+        OutsideCampaign, Performance, THIN_CLICKS, THIN_DAYS,
     },
 };
 
@@ -20,7 +20,7 @@ const LISTED: usize = 10;
 pub(crate) fn performance(md: &mut String, live: &Live) {
     let p = &live.performance;
     md.push_str("## Performance data\n\n");
-    if let Some(line) = scope_line(&p.scope) {
+    if let Some(line) = scope_line(p) {
         let _ = writeln!(md, "{line}\n");
     }
     if let Some(w) = &p.window {
@@ -98,25 +98,28 @@ pub(crate) fn performance(md: &mut String, live: &Live) {
 }
 
 /// `--only-campaign` and `--only-group`: the first thing the report says about the run.
-fn scope_line(scope: &Scope) -> Option<String> {
-    let mut parts = Vec::new();
-    if !scope.campaigns.is_empty() {
-        parts.push(scope.campaigns.join(", "));
-    }
-    if scope.has_groups() {
-        let groups: Vec<String> = scope
-            .groups
-            .iter()
-            .map(|g| format!("{} / {}", g.campaign, g.group))
-            .collect();
-        parts.push(format!("groups {}", groups.join(", ")));
-    }
-    if parts.is_empty() {
+fn scope_line(p: &Performance) -> Option<String> {
+    if p.scope.is_empty() {
         return None;
     }
+    let mut flags = Vec::new();
+    if !p.pause_outside_run.is_empty() {
+        flags.push("--pause-outside-run");
+    }
+    if !p.outside_budget.is_empty() {
+        flags.push("--outside-budget");
+    }
+    let tail = if flags.is_empty() {
+        "Everything else is left as it is.".to_string()
+    } else {
+        format!(
+            "Campaigns outside the scope are changed only by {}, and the report lists which ones.",
+            flags.join(" and ")
+        )
+    };
     Some(format!(
-        "This run is limited to: {}. Everything else is left as it is.",
-        parts.join(" and ")
+        "This run is limited to: {}. {tail}",
+        p.scope.describe()
     ))
 }
 
@@ -289,7 +292,7 @@ fn dropped_scoped_groups(o: &Campaign) -> String {
         .chain(o.asset_groups.iter().map(|g| g.name.as_str()))
         .collect();
     format!(
-        "**{}**: not in the plan, so the import pauses only its groups of this run: {}.",
+        "**{}**: not in the plan. The campaign stays as it is, and the import pauses only its groups in this run's scope: {}.",
         o.name,
         names.join(", ")
     )
@@ -2024,6 +2027,41 @@ mod tests {
     }
 
     #[test]
+    fn the_scope_line_says_which_flags_change_campaigns_outside_the_scope() {
+        let (mut live, _) = scoped_fixture();
+        let first = |live: &Live| {
+            let mut md = String::new();
+            performance(&mut md, live);
+            md.lines()
+                .find(|l| l.starts_with("This run is limited to"))
+                .unwrap_or_default()
+                .to_string()
+        };
+        live.performance.pause_outside_run = vec!["Antiga".into()];
+        let line = first(&live);
+        assert!(
+            line.ends_with(
+                "Campaigns outside the scope are changed only by --pause-outside-run, and the report lists which ones."
+            ),
+            "{line}"
+        );
+        assert!(!line.contains("Everything else"), "{line}");
+        live.performance.outside_budget = vec![crate::perf::OutsideBudget {
+            name: "Marca".into(),
+            daily: crate::google::Cents(1000),
+        }];
+        let line = first(&live);
+        assert!(
+            line.contains("changed only by --pause-outside-run and --outside-budget,"),
+            "{line}"
+        );
+        live.performance.pause_outside_run.clear();
+        let line = first(&live);
+        assert!(line.contains("changed only by --outside-budget,"), "{line}");
+        assert!(!line.contains("Everything else"), "{line}");
+    }
+
+    #[test]
     fn a_campaign_kept_for_its_groups_that_the_plan_left_out_reports_its_groups_only() {
         let (mut live, new) = scoped_fixture();
         let other = Account {
@@ -2033,7 +2071,7 @@ mod tests {
         live.baseline.campaigns[0].ad_groups = vec![group("tintos", 120, vec![])];
         let mut md = String::new();
         changes(&mut md, &live, &other, true, &Guardrails::default());
-        assert!(md.contains("**Catalogo**: not in the plan, so the import pauses only its groups of this run: tintos."), "{md}");
+        assert!(md.contains("**Catalogo**: not in the plan. The campaign stays as it is, and the import pauses only its groups in this run's scope: tintos."), "{md}");
         assert!(!md.contains("dropped, paused by the Editor import"), "{md}");
     }
 }

@@ -214,6 +214,9 @@ async fn get_business(t: &MissionTools) -> ToolOutput {
         if live.performance.no_new_campaigns {
             result["no_new_campaigns"] = json!(true);
         }
+        if !live.performance.scope.is_empty() {
+            result["scope"] = scope_view(&live.performance.scope);
+        }
         if let Some(view) = guardrails::view(&ws.input, live) {
             result["guardrails"] = view;
         }
@@ -222,6 +225,16 @@ async fn get_business(t: &MissionTools) -> ToolOutput {
         result["performance"] = performance;
     }
     ToolOutput::ok(result, &[], "get_business")
+}
+
+/// The scope of the run as the agents read it: whole campaigns, and groups as `Campaign / Group`.
+fn scope_view(scope: &crate::perf::Scope) -> Value {
+    let groups: Vec<String> = scope
+        .groups
+        .iter()
+        .map(|g| format!("{} / {}", g.campaign, g.group))
+        .collect();
+    json!({"campaigns": scope.campaigns, "groups": groups})
 }
 
 /// Why image campaigns can or cannot be planned in this run.
@@ -361,6 +374,7 @@ async fn set_account_plan(t: &MissionTools, a: SetAccountPlanArgs) -> ToolOutput
         check_live_budgets(&campaigns, live, &ws.input, &mut issues);
         guardrails::check(&campaigns, live, &ws.input.guardrails, &mut issues);
         issues.extend(live.new_campaign_issues(&campaigns));
+        issues.extend(live.scope_issues(&campaigns));
         check_live_app_stores(&campaigns, live, &mut issues);
     }
     // `[campaigns] formats` is the advertiser's choice: E21 checks it, nothing else asks why.
@@ -723,6 +737,7 @@ fn check_live_groups(campaigns: &[Campaign], live: &Live, issues: &mut Vec<Issue
         let dropped = perf
             .ad_groups
             .iter()
+            .filter(|g| live.performance.scope.group_in(&c.name, &g.name))
             .filter(|g| had_impressions(g))
             .filter(|g| {
                 !c.planned_ad_groups
@@ -785,6 +800,10 @@ fn check_live_app_stores(campaigns: &[Campaign], live: &Live, issues: &mut Vec<I
 /// nobody could measure, while the App campaign converted at its budget limit.
 fn check_live_budgets(campaigns: &[Campaign], live: &Live, input: &Input, issues: &mut Vec<Issue>) {
     for (i, c) in campaigns.iter().enumerate() {
+        // A campaign kept only for its groups keeps its budget (E47), whatever it spends.
+        if live.performance.scope.group_only(&c.name) {
+            continue;
+        }
         let Some((why, limit)) =
             super::live::enforced_cap(live, &input.budget, &input.guardrails, &c.name)
         else {

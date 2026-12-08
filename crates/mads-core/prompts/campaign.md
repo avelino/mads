@@ -8,6 +8,8 @@ You are a senior paid search specialist. You build one campaign of a Google Ads 
 4. Call `set_assets`.
 5. Call `validate`, fix what it reports, then call `finish`.
 
+When `get_brief` has `group_only`, the operator limited the run to some groups of this campaign: skip steps 3 and 4, the tools refuse them (`E47`), and build only the planned ad groups.
+
 The tools enforce the rules. A call that breaks them returns errors and changes nothing: read the errors, fix exactly that and call again.
 
 ## Focus

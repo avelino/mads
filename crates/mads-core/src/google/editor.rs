@@ -339,6 +339,9 @@ pub(crate) fn dropped_items<'a>(
         .filter(|c| is_live(live, &c.name))
     {
         match new.campaigns.iter().find(|c| same_name(&c.name, &old.name)) {
+            None if live.performance.scope.group_only(&old.name) => {
+                out.extend(dropped_groups_of(live, old));
+            }
             None => out.push(Dropped::Campaign { name: &old.name }),
             Some(c) => {
                 dropped_in(live, old, (c, new.brand_kit.as_ref()), guard, &mut out);
@@ -347,6 +350,30 @@ pub(crate) fn dropped_items<'a>(
         }
     }
     out
+}
+
+/// A campaign the run keeps only for some groups (`--only-group`) is never paused as a whole: the
+/// plan left it out, so only the groups of the scope are.
+fn dropped_groups_of<'a>(live: &'a Live, old: &'a Campaign) -> Vec<Dropped<'a>> {
+    let groups: Vec<Dropped<'a>> = match old.kind {
+        CampaignKind::Search => old
+            .ad_groups
+            .iter()
+            .map(|g| Dropped::AdGroup {
+                campaign: old,
+                name: g.name.as_str(),
+            })
+            .collect(),
+        _ => old
+            .asset_groups
+            .iter()
+            .map(|g| Dropped::AssetGroup {
+                campaign: old,
+                name: g.name.as_str(),
+            })
+            .collect(),
+    };
+    groups.into_iter().chain(stray_in(live, old, old)).collect()
 }
 
 /// Campaigns outside the run that `--pause-outside-run` pauses. The run named them, and they are
@@ -393,6 +420,7 @@ pub(crate) fn stray_groups<'a>(live: &'a Live, old: &Campaign) -> Vec<&'a str> {
         .into_iter()
         .flatten()
         .filter(|g| g.live_status == Some(LiveStatus::Enabled) && !known(&g.name))
+        .filter(|g| live.performance.scope.group_in(&old.name, &g.name))
         .map(|g| g.name.as_str())
         .collect()
 }
@@ -965,10 +993,20 @@ impl Ctx<'_> {
         }
     }
 
+    /// The campaign is in the run only for some groups (`--only-group`): its own rows and its
+    /// status are left out, so the import cannot change the campaign.
+    fn group_only(&self, c: &Campaign) -> bool {
+        self.live
+            .is_some_and(|l| l.performance.scope.group_only(&c.name))
+    }
+
     fn under(&self, c: &Campaign) -> Row {
-        Row::default()
-            .set("Campaign", &c.name)
-            .set("Campaign Status", self.status_of(c))
+        let row = Row::default().set("Campaign", &c.name);
+        if self.group_only(c) {
+            row
+        } else {
+            row.set("Campaign Status", self.status_of(c))
+        }
     }
 
     /// Rows that pause what the live account has and the new account dropped. Editor never
@@ -1304,9 +1342,15 @@ impl Ctx<'_> {
     }
 
     fn rows_of(&self, c: &Campaign) -> Vec<Row> {
-        let mut out = vec![self.campaign(c)];
-        out.extend(self.locations(c));
-        if c.kind == CampaignKind::Search {
+        let mut out = Vec::new();
+        if !self.group_only(c) {
+            out.push(self.campaign(c));
+        }
+        if !self.group_only(c) || c.kind == CampaignKind::DemandGen {
+            // A Demand Gen location is a row of its group, so it stays.
+            out.extend(self.locations(c));
+        }
+        if c.kind == CampaignKind::Search && !self.group_only(c) {
             for n in &c.negatives {
                 out.push(self.campaign_negative(
                     c,
@@ -4025,5 +4069,171 @@ mod tests {
         let filled = cells.iter().filter(|c| !c.is_empty()).count();
         // Three headlines, two descriptions and the pin of "Fixo".
         assert_eq!(filled, 3 + 2 + 1, "{cells:?}");
+    }
+
+    // ---- a scope (--only-campaign, --only-group) ----
+
+    fn scoped(base: &mut Live, campaigns: &[&str], groups: &[(&str, &str)]) {
+        base.performance.scope = crate::perf::Scope {
+            campaigns: campaigns.iter().map(|c| (*c).to_string()).collect(),
+            groups: groups
+                .iter()
+                .map(|(campaign, group)| crate::perf::ScopedGroup {
+                    campaign: (*campaign).into(),
+                    group: (*group).into(),
+                })
+                .collect(),
+        };
+    }
+
+    /// The Search campaign "Shop" with two groups, as it ran, with one more group enabled in the
+    /// reports that the run does not know: "Old wines".
+    fn shop_live() -> Live {
+        let old = vec![search(
+            "Shop",
+            &[("Red wines", &["malbec"]), ("White wines", &["riesling"])],
+        )];
+        let mut base = live(old, &[("Shop", LiveStatus::Enabled)]);
+        base.performance.campaigns[0].ad_groups = vec![AdGroupPerf {
+            name: "Old wines".into(),
+            live_status: Some(LiveStatus::Enabled),
+            ..Default::default()
+        }];
+        base
+    }
+
+    fn shop_account() -> Account {
+        Account {
+            brand_kit: None,
+            campaigns: vec![search("Shop", &[("Red wines", &["malbec"])])],
+        }
+    }
+
+    fn pauses_of_group(rows: &[BTreeMap<String, String>], group: &str) -> usize {
+        rows.iter()
+            .filter(|r| cell(r, "Ad Group") == group && cell(r, "Ad Group Status") == "Paused")
+            .count()
+    }
+
+    #[test]
+    fn a_stray_group_outside_a_group_only_scope_is_not_paused_and_inside_a_whole_scope_it_is() {
+        let account = shop_account();
+        let input = crate::testutil::input();
+        let rows_of_file = |base: &Live| {
+            let file = export_editor_live(&input, &account, Some(base)).unwrap();
+            read_editor(&file.bytes).unwrap()
+        };
+        let mut base = shop_live();
+        assert_eq!(
+            pauses_of_group(&rows_of_file(&base), "Old wines"),
+            1,
+            "no scope"
+        );
+        scoped(&mut base, &["Shop"], &[]);
+        assert_eq!(
+            pauses_of_group(&rows_of_file(&base), "Old wines"),
+            1,
+            "whole campaign"
+        );
+        scoped(&mut base, &[], &[("Shop", "Red wines")]);
+        let rows = rows_of_file(&base);
+        assert_eq!(pauses_of_group(&rows, "Old wines"), 0, "{rows:?}");
+        assert!(stray_groups(&base, &base.baseline.campaigns[0]).is_empty());
+    }
+
+    #[test]
+    fn a_group_only_campaign_writes_its_group_and_nothing_of_the_campaign() {
+        let mut base = shop_live();
+        scoped(&mut base, &[], &[("Shop", "Red wines")]);
+        let mut account = shop_account();
+        account.campaigns[0].negatives = vec![keyword("free", MatchType::Phrase)];
+        let mut input = crate::testutil::input();
+        input.business.locations = vec!["Brazil".into()];
+        let file = export_editor_live(&input, &account, Some(&base)).unwrap();
+        let rows = read_editor(&file.bytes).unwrap();
+        assert!(
+            rows.iter().all(|r| !r.contains_key("Campaign Status")),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter().all(|r| !r.contains_key("Campaign Type")),
+            "{rows:?}"
+        );
+        assert!(rows.iter().all(|r| !r.contains_key("Location")), "{rows:?}");
+        assert!(rows.iter().all(|r| !r.contains_key("Budget")), "{rows:?}");
+        assert!(
+            rows.iter().all(|r| r.contains_key("Ad Group")),
+            "no row of the campaign itself: {rows:?}"
+        );
+        assert!(
+            rows.iter().any(|r| cell(r, "Ad Group") == "Red wines"),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter().any(|r| cell(r, "Keyword") == "malbec"),
+            "{rows:?}"
+        );
+        // Without the scope the same account writes them all.
+        let mut whole = shop_live();
+        scoped(&mut whole, &["Shop"], &[]);
+        let rows = read_editor(
+            &export_editor_live(&input, &account, Some(&whole))
+                .unwrap()
+                .bytes,
+        )
+        .unwrap();
+        assert!(
+            rows.iter().any(|r| cell(r, "Campaign Type") == "Search"),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter().any(|r| cell(r, "Keyword") == "free"),
+            "{rows:?}"
+        );
+        assert!(rows.iter().any(|r| r.contains_key("Location")), "{rows:?}");
+    }
+
+    #[test]
+    fn a_group_only_campaign_the_plan_left_out_has_its_groups_paused_and_never_the_campaign() {
+        let mut base = shop_live();
+        scoped(&mut base, &[], &[("Shop", "Red wines")]);
+        base.baseline.campaigns[0].ad_groups.truncate(1);
+        let other = Account {
+            brand_kit: None,
+            campaigns: vec![search("Elsewhere", &[("x", &["y"])])],
+        };
+        let input = crate::testutil::input();
+        let rows = read_editor(
+            &export_editor_live(&input, &other, Some(&base))
+                .unwrap()
+                .bytes,
+        )
+        .unwrap();
+        assert_eq!(pauses_of_group(&rows, "Red wines"), 1, "{rows:?}");
+        assert_eq!(
+            pauses_of_group(&rows, "Old wines"),
+            0,
+            "outside the scope: {rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .filter(|r| cell(r, "Campaign") == "Shop")
+                .all(|r| cell(r, "Campaign Status").is_empty()),
+            "the campaign is not paused: {rows:?}"
+        );
+        // Whole campaign: the plan leaving it out pauses the campaign as it always did.
+        let mut whole = shop_live();
+        scoped(&mut whole, &["Shop"], &[]);
+        let rows = read_editor(
+            &export_editor_live(&input, &other, Some(&whole))
+                .unwrap()
+                .bytes,
+        )
+        .unwrap();
+        assert!(
+            rows.iter()
+                .any(|r| cell(r, "Campaign") == "Shop" && cell(r, "Campaign Status") == "Paused"),
+            "{rows:?}"
+        );
     }
 }

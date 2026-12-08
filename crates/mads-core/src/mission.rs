@@ -9,6 +9,7 @@ const PLAN_RESTRICTED: &str = include_str!("../prompts/plan/restricted.md");
 const PLAN_APPS: &str = include_str!("../prompts/plan/apps.md");
 const PLAN_LIVE: &str = include_str!("../prompts/plan/live.md");
 const PLAN_EXISTING_ONLY: &str = include_str!("../prompts/plan/existing-only.md");
+const PLAN_SCOPE: &str = include_str!("../prompts/plan/scope.md");
 const PLAN_TARGETS: &str = include_str!("../prompts/plan/targets.md");
 const PLAN_FINISH: &str = include_str!("../prompts/plan/finish.md");
 const CAMPAIGN_PROMPT: &str = include_str!("../prompts/campaign.md");
@@ -27,6 +28,12 @@ pub fn plan_prompt(input: &Input, live: bool) -> String {
 
 /// `existing_only` is `mads optimize --no-new-campaigns`.
 pub fn plan_prompt_for(input: &Input, live: bool, existing_only: bool) -> String {
+    plan_prompt_with(input, live, existing_only, false)
+}
+
+/// `scoped` is `mads optimize --only-campaign` or `--only-group`. Its section replaces the one of
+/// `existing_only`, which allows the takeover of a campaign outside the run.
+pub fn plan_prompt_with(input: &Input, live: bool, existing_only: bool, scoped: bool) -> String {
     let b = &input.budget;
     let targets =
         live && (b.target_cpa.is_some() || b.target_cpi.is_some() || b.target_cpa_in_app.is_some());
@@ -37,7 +44,8 @@ pub fn plan_prompt_for(input: &Input, live: bool, existing_only: bool) -> String
         (!input.business.restricted.is_empty(), PLAN_RESTRICTED),
         (!input.apps.is_empty(), PLAN_APPS),
         (live, PLAN_LIVE),
-        (live && existing_only, PLAN_EXISTING_ONLY),
+        (live && existing_only && !scoped, PLAN_EXISTING_ONLY),
+        (live && scoped, PLAN_SCOPE),
         (targets, PLAN_TARGETS),
         (true, PLAN_FINISH),
     ];
@@ -56,9 +64,18 @@ pub fn plan_mission(input: &Input, live: bool) -> MissionSpec {
 }
 
 pub fn plan_mission_for(input: &Input, live: bool, existing_only: bool) -> MissionSpec {
+    plan_mission_with(input, live, existing_only, false)
+}
+
+pub fn plan_mission_with(
+    input: &Input,
+    live: bool,
+    existing_only: bool,
+    scoped: bool,
+) -> MissionSpec {
     MissionSpec {
         id: PLAN_ID.into(),
-        system: plan_prompt_for(input, live, existing_only),
+        system: plan_prompt_with(input, live, existing_only, scoped),
         user: format!(
             "Plan the Google Ads account for {}. Write every ad text in {}. Call get_business first.",
             input.business.name, input.business.language
@@ -466,5 +483,34 @@ mod tests {
         let off = plan_prompt_for(&full_input(), true, false);
         assert!(!off.contains("E45") && !off.contains("no_new_campaigns"));
         assert!(!plan_prompt_for(&full_input(), false, true).contains("E45"));
+    }
+
+    #[test]
+    fn the_scope_section_comes_with_a_scope_only_and_replaces_the_existing_only_one() {
+        let on = plan_prompt_with(&full_input(), true, true, true);
+        for needle in [
+            "E47",
+            "ignored_campaigns",
+            "may NOT be taken over",
+            "bid strategy",
+        ] {
+            assert!(on.contains(needle), "missing {needle}");
+        }
+        assert!(
+            !on.contains("may be taken over, because"),
+            "the existing-only section allows what the scope forbids"
+        );
+        let off = plan_prompt_with(&full_input(), true, true, false);
+        assert!(!off.contains("E47") && off.contains("E45"));
+        assert!(!plan_prompt_with(&full_input(), false, false, true).contains("E47"));
+        assert_eq!(
+            plan_prompt_for(&full_input(), true, true),
+            plan_prompt_with(&full_input(), true, true, false)
+        );
+        assert!(
+            plan_mission_with(&full_input(), true, true, true)
+                .system
+                .contains("E47")
+        );
     }
 }

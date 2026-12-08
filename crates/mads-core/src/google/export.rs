@@ -189,23 +189,27 @@ pub fn export_csvs(
         .unwrap_or_default();
 
     for c in account.campaigns.iter().filter(|c| !c.kind.has_images()) {
-        let suffix = input.export.url_suffix.replace("{mads_campaign}", &c.slug);
-        let budget = c.daily_budget.format_budget(comma);
-        campaigns.row([
-            "Campaign",
-            "Add",
-            status,
-            &c.name,
-            "Search",
-            SEARCH_NETWORKS,
-            &budget,
-            "Daily",
-            bid_cell(c, live)?,
-            language,
-            &location,
-            &suffix,
-            eu,
-        ])?;
+        // A campaign the run keeps only for some groups (--only-group) gets no campaign row.
+        let group_only = live.is_some_and(|l| l.performance.scope.group_only(&c.name));
+        if !group_only {
+            let suffix = input.export.url_suffix.replace("{mads_campaign}", &c.slug);
+            let budget = c.daily_budget.format_budget(comma);
+            campaigns.row([
+                "Campaign",
+                "Add",
+                status,
+                &c.name,
+                "Search",
+                SEARCH_NETWORKS,
+                &budget,
+                "Daily",
+                bid_cell(c, live)?,
+                language,
+                &location,
+                &suffix,
+                eu,
+            ])?;
+        }
         for ag in &c.ad_groups {
             groups.row([
                 "Ad group",
@@ -232,7 +236,13 @@ pub fn export_csvs(
                     match_label(k.match_type),
                 ])?;
             }
-            for n in effective_negatives(c, ag) {
+            let own: Vec<&Keyword> = ag.negatives.iter().collect();
+            let negs = if group_only {
+                own
+            } else {
+                effective_negatives(c, ag)
+            };
+            for n in negs {
                 negatives.row([
                     "Negative keyword",
                     "Add",

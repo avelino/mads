@@ -19,8 +19,8 @@ use crate::{
     google::{BULK_DIR, ExportLayout},
     images::{EDITOR_DIR, ImageModel, ImageStepConfig, ImageStepResult, run_image_step},
     input::Input,
-    mission::{PLAN_ID, campaign_id, campaign_mission, plan_mission_for},
-    post::cross_negatives,
+    mission::{PLAN_ID, campaign_id, campaign_mission, plan_mission_with},
+    post::cross_negatives_except,
     report::{ReportData, ReportStatus, render_report},
     tools::{MissionKind, MissionTools, SharedWorkspace, ToolHost, ToolSettings},
     usage::Usage,
@@ -308,12 +308,15 @@ impl Runner {
             let ws = self.ws.lock().await;
             (
                 !is_finished(&ws, PLAN_ID) || ws.account.campaigns.is_empty(),
-                plan_mission_for(
+                plan_mission_with(
                     &ws.input,
                     ws.live.is_some(),
                     ws.live
                         .as_ref()
                         .is_some_and(|l| l.performance.no_new_campaigns),
+                    ws.live
+                        .as_ref()
+                        .is_some_and(|l| !l.performance.scope.is_empty()),
                 ),
             )
         };
@@ -598,7 +601,9 @@ async fn conclude(
         {
             let mut guard = ws.lock().await;
             let w: &mut Workspace = &mut guard;
-            notes = cross_negatives(&mut w.account, &w.input.business);
+            let scope = w.live.as_ref().map(|l| l.performance.scope.clone());
+            let skip = |name: &str| scope.as_ref().is_some_and(|s| s.group_only(name));
+            notes = cross_negatives_except(&mut w.account, &w.input.business, skip);
             w.save(&run.workspace_path())?;
         };
         images = images_step(run, ws, web, cfg, events, finish.image).await;

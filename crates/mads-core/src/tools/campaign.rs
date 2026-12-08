@@ -312,6 +312,15 @@ async fn get_brief(t: &MissionTools, slug: &str) -> ToolOutput {
     if ws.input.strategy.is_some() {
         result["strategy"] = super::brief_strategy(&ws.input, c);
     }
+    if ws
+        .live
+        .as_ref()
+        .is_some_and(|l| l.performance.scope.group_only(&c.name))
+    {
+        result["group_only"] = json!(
+            "this campaign is in the run only for its planned ad groups: skip set_campaign_negatives and set_assets, E47 refuses them"
+        );
+    }
     if let Some(live) = &ws.live {
         let (ran, performance) = super::live::brief_view(live, &c.name, &ws.input.guardrails);
         result["live"] = ran;
@@ -520,6 +529,25 @@ async fn upsert_ad_group(t: &MissionTools, slug: &str, a: UpsertAdGroupArgs) -> 
     ToolOutput::ok(result, &warnings, summary)
 }
 
+/// E47: a campaign that is in the run only for some groups (`--only-group`) is not written at the
+/// campaign level, so nothing the campaign itself holds can change.
+fn group_only_refusal(ws: &Workspace, ci: usize, what: &str, tool: &str) -> Option<ToolOutput> {
+    let name = &ws.account.campaigns[ci].name;
+    let live = ws.live.as_ref()?;
+    if !live.performance.scope.group_only(name) {
+        return None;
+    }
+    let msg = format!(
+        "'{name}' is in this run only for its groups (--only-group): its campaign {what} are outside the scope and the import leaves them as they are"
+    );
+    let issue = Issue::error("E47", format!("campaign.{what}"), msg);
+    Some(ToolOutput::fail_issues(
+        &[issue],
+        &[],
+        format!("{tool}: 1 error"),
+    ))
+}
+
 async fn set_campaign_negatives(
     t: &MissionTools,
     slug: &str,
@@ -530,6 +558,9 @@ async fn set_campaign_negatives(
     let Some(ci) = campaign_index(ws, slug) else {
         return not_found(slug);
     };
+    if let Some(refused) = group_only_refusal(ws, ci, "negatives", "set_campaign_negatives") {
+        return refused;
+    }
     let mut candidate = ws.account.campaigns[ci].clone();
     candidate.negatives = keywords(a.negatives);
     let rules = Rules::new(&ws.input, t.settings.max_ad_groups);
@@ -589,6 +620,9 @@ async fn set_assets(t: &MissionTools, slug: &str, a: SetAssetsArgs) -> ToolOutpu
     let Some(ci) = campaign_index(ws, slug) else {
         return not_found(slug);
     };
+    if let Some(refused) = group_only_refusal(ws, ci, "assets", "set_assets") {
+        return refused;
+    }
     let mut candidate = ws.account.campaigns[ci].clone();
     candidate.assets = Some(build_assets(a));
     let rules = Rules::new(&ws.input, t.settings.max_ad_groups);
@@ -624,7 +658,12 @@ async fn set_assets(t: &MissionTools, slug: &str, a: SetAssetsArgs) -> ToolOutpu
 fn campaign_issues(ws: &Workspace, c: &Campaign, max_ad_groups: usize) -> Vec<Issue> {
     let rules = Rules::new(&ws.input, max_ad_groups);
     let mut issues = rules.campaign(c, ws.account.brand_kit.as_ref(), true, "campaign");
-    if c.assets.is_none() {
+    // `set_assets` is E47 on a campaign kept only for some groups, so it cannot be asked for.
+    let group_only = ws
+        .live
+        .as_ref()
+        .is_some_and(|l| l.performance.scope.group_only(&c.name));
+    if c.assets.is_none() && !group_only {
         issues.push(Issue::error("E12", "campaign.assets", "assets are not set"));
     }
     issues

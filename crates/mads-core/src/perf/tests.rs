@@ -1535,3 +1535,108 @@ fn an_ads_row_of_an_outside_campaign_is_kept_apart_and_makes_no_outside_entry() 
     assert!(p.outside_ads_of("Marca Vinellu").is_none());
     assert!(p.campaigns.iter().all(|c| c.ad_groups.is_empty()));
 }
+
+// ---- scope (mads optimize --only-campaign, --only-group) ----
+
+fn scope_of(campaigns: &[&str], groups: &[(&str, &str)]) -> Scope {
+    Scope {
+        campaigns: campaigns.iter().map(|c| (*c).to_string()).collect(),
+        groups: groups
+            .iter()
+            .map(|(campaign, group)| ScopedGroup {
+                campaign: (*campaign).into(),
+                group: (*group).into(),
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn an_empty_scope_puts_everything_in() {
+    let s = Scope::default();
+    assert!(s.is_empty());
+    assert!(s.in_scope("Any campaign"));
+    assert!(s.group_in("Any campaign", "any group"));
+    assert!(!s.group_only("Any campaign"));
+    assert!(!s.has_campaign("Any campaign"));
+    assert!(!s.has_groups());
+}
+
+#[test]
+fn a_whole_campaign_scope_keeps_every_group_of_it_and_nothing_else() {
+    let s = scope_of(&["Shop - Search"], &[]);
+    assert!(!s.is_empty());
+    assert!(s.has_campaign("Shop - Search") && s.in_scope("Shop - Search"));
+    assert!(!s.group_only("Shop - Search"));
+    assert!(s.group_in("Shop - Search", "Red wines"));
+    assert!(!s.in_scope("Shop - App"));
+    assert!(!s.group_in("Shop - App", "Install"));
+}
+
+#[test]
+fn a_group_only_campaign_keeps_just_its_listed_groups() {
+    let s = scope_of(&[], &[("Shop - Discover", "Discover wines")]);
+    assert!(s.group_only("Shop - Discover") && s.in_scope("Shop - Discover"));
+    assert!(!s.has_campaign("Shop - Discover"));
+    assert!(s.has_groups());
+    assert!(s.group_in("Shop - Discover", "Discover wines"));
+    assert!(!s.group_in("Shop - Discover", "Other group"));
+    assert!(!s.group_in("Shop - Search", "Discover wines"));
+    assert_eq!(s.groups_of("Shop - Discover").count(), 1);
+}
+
+#[test]
+fn a_campaign_listed_whole_is_not_group_only_even_with_a_listed_group() {
+    let s = scope_of(&["Shop - Search"], &[("Shop - Search", "Red wines")]);
+    assert!(!s.group_only("Shop - Search"));
+    assert!(s.group_in("Shop - Search", "White wines"));
+}
+
+#[test]
+fn scope_names_compare_normalized() {
+    let s = scope_of(&["CAMPANHA São"], &[("Loja - Descoberta", "VINHOS Tintos")]);
+    assert!(s.has_campaign("campanha são"));
+    assert!(s.group_only("loja - DESCOBERTA"));
+    assert!(s.group_in("loja - descoberta", "vinhos tintos"));
+    assert!(!s.group_in("loja - descoberta", "vinhos brancos"));
+}
+
+#[test]
+fn an_empty_scope_writes_nothing_and_an_old_workspace_loads() {
+    let json = serde_json::to_string(&Performance::default()).unwrap();
+    assert!(!json.contains("\"scope\""), "{json}");
+    let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert!(value.get("scope").is_none());
+    let loaded: Performance = serde_json::from_value(value.clone()).unwrap();
+    assert!(loaded.scope.is_empty());
+    let p = Performance {
+        scope: scope_of(&["A"], &[("B", "g")]),
+        ..Default::default()
+    };
+    value = serde_json::to_value(&p).unwrap();
+    assert_eq!(value["scope"]["campaigns"][0], "A");
+    let back: Performance = serde_json::from_value(value).unwrap();
+    assert_eq!(back.scope, p.scope);
+}
+
+#[test]
+fn keep_scope_drops_the_report_groups_outside_a_group_only_campaign() {
+    let group = |name: &str| AdGroupPerf {
+        name: name.into(),
+        ..Default::default()
+    };
+    let camp = |name: &str| CampaignPerf {
+        name: name.into(),
+        ad_groups: vec![group("In"), group("Out")],
+        ..Default::default()
+    };
+    let mut p = Performance {
+        campaigns: vec![camp("Only groups"), camp("Whole")],
+        scope: scope_of(&["Whole"], &[("Only groups", "in")]),
+        ..Default::default()
+    };
+    p.keep_scope();
+    assert_eq!(p.campaign("Only groups").unwrap().ad_groups.len(), 1);
+    assert_eq!(p.campaign("Only groups").unwrap().ad_groups[0].name, "In");
+    assert_eq!(p.campaign("Whole").unwrap().ad_groups.len(), 2);
+}

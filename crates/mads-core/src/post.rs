@@ -16,11 +16,21 @@ const URL_CONCURRENCY: usize = 8;
 /// because it would block one of the campaign's own keywords. Safe to run twice.
 /// Image campaigns take no negatives and are left alone.
 pub fn cross_negatives(account: &mut Account, business: &Business) -> Vec<String> {
+    cross_negatives_except(account, business, |_| false)
+}
+
+/// `cross_negatives` that leaves alone the campaigns `skip` names: a campaign the run keeps only
+/// for some groups gets no campaign negatives.
+pub fn cross_negatives_except(
+    account: &mut Account,
+    business: &Business,
+    skip: impl Fn(&str) -> bool,
+) -> Vec<String> {
     let mut notes = Vec::new();
     for campaign in account
         .campaigns
         .iter_mut()
-        .filter(|c| !c.kind.has_images())
+        .filter(|c| !c.kind.has_images() && !skip(&c.name))
     {
         let mut terms: Vec<&String> = Vec::new();
         if campaign.intent != Intent::Brand {
@@ -387,5 +397,25 @@ mod tests {
         assert_eq!(issues.len(), 2);
         assert!(issues.iter().all(|i| i.code == "E15" && i.is_error()));
         assert!(issues[0].message.contains("404") && issues[1].message.contains("unreachable"));
+    }
+
+    #[test]
+    fn a_skipped_campaign_gets_no_cross_negative_and_the_others_still_do() {
+        let input = testutil::input();
+        let mut a = account(vec![
+            campaign("brand", Intent::Brand, &["vinellu app"]),
+            campaign("catalog", Intent::Catalog, &["alamos review"]),
+        ]);
+        let notes = cross_negatives_except(&mut a, &input.business, |name| name == "catalog");
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(a.campaigns[1].negatives.is_empty(), "left alone");
+        assert_eq!(texts(&a.campaigns[0]), ["vivino"]);
+        let mut all = account(vec![campaign(
+            "catalog",
+            Intent::Catalog,
+            &["alamos review"],
+        )]);
+        cross_negatives_except(&mut all, &input.business, |_| false);
+        assert!(!all.campaigns[0].negatives.is_empty(), "nothing skipped");
     }
 }

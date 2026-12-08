@@ -58,6 +58,7 @@ mads optimize out/<run-id> --reports perf/2026-11-03 --provider anthropic --mode
 | `--target-cps <n>` | The most you pay for one in-app action. |
 | `--app-events <CSV>` | Your analytics counts, see step 4. |
 | `--no-new-campaigns` | See step 5. |
+| `--only-campaign`, `--only-group` | See step 5a. |
 | `--pause-outside-run` | See step 5b. |
 | `--outside-budget <campaign>=<amount>` | A new daily budget for a campaign outside the run, see step 6. |
 | `--guardrails <TOML>` | The limits of step 6. |
@@ -102,6 +103,16 @@ mads optimize out/<run-id> --reports perf/2026-11-03 --no-new-campaigns --provid
 ```
 
 The mode is kept in the run, so `--resume` keeps it, and `report.md` says the run ran in it. A later `mads optimize` made from this run does not inherit it: pass the flag again.
+
+### 5a. Change only one ad group (optional)
+
+`--no-new-campaigns` limits the plan to existing campaigns, not to a part of them. To touch one group and leave the rest of the account out of every file, name it with `--only-group`, as `Group` or `Campaign / Group`. A name in two campaigns is refused and the error lists the forms to use. `--only-campaign` does the same for whole campaigns. Both repeat.
+
+```bash
+mads optimize out/<run-id> --reports perf/2026-11-03 --only-group "Discover wines" --provider anthropic --model <model-id>
+```
+
+The campaigns and groups outside the scope are outside the run: no keyword, negative, ad or `Paused` row, and no campaign row for a campaign kept only for its group. The plan keeps that campaign's budget, kind and bid strategy (`E47`), and the budget left under `budget.daily` stays unused. `--outside-budget` and `--pause-outside-run` still work, and are the only way a campaign outside the scope gets a row. `--only-group` needs the Editor file, so it is refused with `--layout drive-folders`. The refusal also covers a group scope inherited from the base run (with an explicit `--layout drive-folders` or the layout saved in the base run), and it happens before `prepare` and any mission, so no run directory is created. The scope is kept in the run and a later `mads optimize` made from it inherits it, unless you pass a new `--only-*` flag, which can only narrow it (to widen it, make a base run without the scope).
 
 ### 5b. Pause spend outside the run (optional)
 

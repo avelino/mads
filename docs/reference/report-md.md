@@ -63,6 +63,7 @@ It adds these lines only when they apply.
 |---|---|
 | `skipped <file>` | A CSV that no report type matched. |
 | `<file>: app events from the product analytics` | The file read through `--app-events`. |
+| `This run is limited to: ... Everything else is left as it is.` | First line of Performance data, only when the run used `--only-campaign` or `--only-group`. It lists the campaigns and the `Campaign / Group` pairs of the scope. The campaigns outside it show in `Not part of this run`, and nothing else in the report says they change. With `--pause-outside-run` or `--outside-budget`, the sentence ends with `Campaigns outside the scope are changed only by <flags>, and the report lists which ones.` instead, because those flags give campaigns outside the scope a row. The `Mode: --no-new-campaigns` line is left out, because the scope implies it. |
 | `Mode: --no-new-campaigns, ...` | Only when the run used `--no-new-campaigns`: the run changes only the campaigns that already run, and budget left under `budget.daily` stays unused. |
 | `The reports cover different dates...` | The reports have different windows, so cost hidden from search terms is left out. |
 | `Not part of this run, left as they are: ...` | Live campaigns outside the run. |

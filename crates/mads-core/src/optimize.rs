@@ -11,12 +11,16 @@ use crate::{
     images::EDITOR_DIR,
     input::{App, ExportStatus, Guardrails, Input},
     perf::{
-        AppEvents, Base, Live, LiveStatus, OutsideBudget, Performance, ReportInput,
+        AppEvents, Base, Live, LiveStatus, OutsideBudget, Performance, ReportInput, Scope,
         attach_app_events, digest, drift_since, read_table,
     },
     run::{PLATFORM_DIR, RunDir, saved_layout},
     workspace::{MissionStatus, Workspace},
 };
+
+mod scope;
+#[cfg(test)]
+mod scope_run_tests;
 
 #[derive(Debug, thiserror::Error)]
 pub enum OptimizeError {
@@ -50,6 +54,9 @@ pub enum OptimizeError {
     OutsideBudget(String),
     #[error("cannot read app events {0}: {1}")]
     AppEvents(String, String),
+    /// A name of `--only-campaign` or `--only-group` the base run cannot resolve. A usage error.
+    #[error("{0}")]
+    Scope(String),
     #[error(transparent)]
     Io(#[from] io::Error),
 }
@@ -88,6 +95,13 @@ pub struct Overrides {
     pub no_new_campaigns: bool,
     /// Replaces the `[guardrails]` of the base run. None keeps them.
     pub guardrails: Option<Guardrails>,
+    /// `--only-campaign`: campaigns the run may change as a whole. With `only_groups`, everything
+    /// else is left as it is. Without either, a scope of the base run is inherited. With one, it can only
+    /// narrow that scope.
+    pub only_campaigns: Vec<String>,
+    /// `--only-group`: groups the run may change, as `Group` or `Campaign / Group`. Their campaign
+    /// is left as it is.
+    pub only_groups: Vec<String>,
 }
 
 /// Creates the optimization run under `out` and returns its directory. Nothing is written when
@@ -118,7 +132,15 @@ pub fn prepare(
         restore_held_ads(l, &old.input.guardrails, &mut account, search_held);
     }
     name_app_stores(&mut account, &old.input);
+    // Everything outside the scope becomes outside the run: out of the plan, out of the baseline
+    // and out of drift, so no file gets a row for it.
+    let scope = effective_scope(&old, overrides)?;
+    let mut base_account = old.account.clone();
+    scope::filter(&mut account, &scope);
+    scope::filter(&mut base_account, &scope);
     let mut performance = digest(&files, &account);
+    performance.scope = scope;
+    performance.keep_scope();
 
     let mut input = old.input.clone();
     if let Some(daily) = overrides.daily_budget {
@@ -134,7 +156,7 @@ pub fn prepare(
             .map(|o| o.name.clone())
             .collect();
     }
-    performance.no_new_campaigns = overrides.no_new_campaigns;
+    performance.no_new_campaigns = overrides.no_new_campaigns || !performance.scope.is_empty();
     performance.outside_budget = plan_outside_budgets(
         &overrides.outside_budget,
         &performance,
@@ -157,7 +179,7 @@ pub fn prepare(
     let mut ws = Workspace::new(input);
     // Before the budgets follow the live ones: drift compares them with what the base run exported.
     let exported = Base {
-        account: &old.account,
+        account: &base_account,
         live: old.live.as_ref(),
         export_status: old.input.export.status,
     };
@@ -190,6 +212,47 @@ pub fn prepare(
         run_dir: run.root().to_path_buf(),
         performance,
     })
+}
+
+/// The scope of the new run: the one the flags name, else the one the base run had, so a run made
+/// from a scoped run does not see the groups outside it as strays to pause. A base run that was
+/// scoped has only its scope in its account, so a new scope can narrow it but not widen it: a group
+/// the base run left out would look like a live group the plan dropped. Names are read against the
+/// base run's account. The CLI calls this too, so it can refuse a scope before any run exists.
+pub fn effective_scope(old: &Workspace, overrides: &Overrides) -> Result<Scope, OptimizeError> {
+    let account = &old.account;
+    let before = old
+        .live
+        .as_ref()
+        .map(|l| l.performance.scope.clone())
+        .unwrap_or_default();
+    if overrides.only_campaigns.is_empty() && overrides.only_groups.is_empty() {
+        return Ok(before);
+    }
+    let wider = |what: String, left_out: &str| {
+        OptimizeError::Scope(format!(
+            "{what}: the base run's scope ({}) leaves out '{left_out}', and a new --only-campaign or --only-group can only narrow that scope. Make a base run without the scope to widen it",
+            before.describe()
+        ))
+    };
+    let scope = scope::resolve(account, &overrides.only_campaigns, &overrides.only_groups)?;
+    if before.is_empty() {
+        return Ok(scope);
+    }
+    for c in &scope.campaigns {
+        if !before.has_campaign(c) {
+            return Err(wider(format!("--only-campaign '{c}'"), c));
+        }
+    }
+    for g in &scope.groups {
+        if !before.group_in(&g.campaign, &g.group) {
+            return Err(wider(
+                format!("--only-group '{} / {}'", g.campaign, g.group),
+                &g.group,
+            ));
+        }
+    }
+    Ok(scope)
 }
 
 /// The campaigns `--outside-budget` names, each with the name the reports spell. A name must be a

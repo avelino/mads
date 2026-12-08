@@ -553,8 +553,8 @@ fn dropped_in<'a>(
 
 /// What the import does to the ad of a kept App or Demand Gen group. The ads to pause are the
 /// enabled ones the Ads report lists, not the baseline's, which can be on another page. They are
-/// paused when the plan rewrote the ad (`replaced_asset_ad`) or, for Demand Gen, when a live ad
-/// runs on a page other than the one the plan wants. A live ad that is the new ad stays.
+/// paused only when the plan rewrote the ad (`replaced_asset_ad`). A live ad that is the new ad
+/// stays, and a plan that leaves the ad alone pauses nothing.
 fn asset_ad_drop<'a>(
     live: &'a Live,
     (old, c): (&'a Campaign, &'a Campaign),
@@ -584,15 +584,7 @@ fn asset_ad_drop<'a>(
         // Reports that list ads, all of them the new one: nothing is left to pause.
         return (reported.is_empty() || !others.is_empty()).then(|| item(others));
     }
-    if c.kind != CampaignKind::DemandGen {
-        return None;
-    }
-    let want = page_key(&kept.final_url);
-    let moved: Vec<&AdPerf> = others
-        .into_iter()
-        .filter(|ad| page_key(&ad.final_url).is_some_and(|p| Some(p) != want))
-        .collect();
-    (!moved.is_empty()).then(|| item(moved))
+    None
 }
 
 /// The Editor `Ad type` of an App or Demand Gen ad. The labels for video and carousel ads are
@@ -624,10 +616,14 @@ fn live_asset_ads<'a>(live: &'a Live, campaign: &str, group: &str) -> Vec<&'a Ad
         .collect()
 }
 
-/// The live ad already is the ad the plan wants: same page and same texts.
+/// The live ad already is the ad the plan wants: same page and same texts, in any order.
 fn is_new_asset_ad(ad: &AdPerf, new: &AssetGroup) -> bool {
-    let texts = |v: &[AdText]| -> Vec<String> { v.iter().map(|t| normalize(&t.text)).collect() };
-    let own = |v: &[String]| -> Vec<String> { v.iter().map(|t| normalize(t)).collect() };
+    let sorted = |mut v: Vec<String>| {
+        v.sort();
+        v
+    };
+    let texts = |v: &[AdText]| sorted(v.iter().map(|t| normalize(&t.text)).collect());
+    let own = |v: &[String]| sorted(v.iter().map(|t| normalize(t)).collect());
     page_key(&ad.final_url) == page_key(&new.final_url)
         && texts(&ad.headlines) == own(&new.headlines)
         && texts(&ad.descriptions) == own(&new.descriptions)
@@ -2708,10 +2704,52 @@ mod tests {
     }
 
     #[test]
-    fn a_demand_gen_ad_on_another_page_is_paused_even_if_the_plan_did_not_rewrite_it() {
+    fn a_demand_gen_ad_on_another_page_is_not_paused_when_the_plan_did_not_rewrite_it() {
         let base = comunidade_base();
-        let rows = ad_rows(&feed_account("https://vinellu.com"), &base);
-        assert_pauses_the_live_ads(&rows);
+        let account = feed_account("https://vinellu.com");
+        let rows = ad_rows(&account, &base);
+        assert!(paused_of(&rows).is_empty(), "{rows:?}");
+        let planned = &account.campaigns[0].asset_groups[0];
+        let enabled: Vec<_> = rows
+            .iter()
+            .filter(|r| cell(r, "Status") == "Enabled")
+            .filter(|r| cell(r, "Campaign") == "Feed" && cell(r, "Ad Group") == "tintos")
+            .collect();
+        assert_eq!(enabled.len(), 1, "{rows:?}");
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(cell(enabled[0], "Final URL"), planned.final_url);
+        assert_eq!(cell(enabled[0], "Ad type"), "Demand Gen image ad");
+        for (i, h) in planned.headlines.iter().enumerate() {
+            assert_eq!(cell(enabled[0], &format!("Headline {}", i + 1)), *h);
+        }
+        for (i, d) in planned.descriptions.iter().enumerate() {
+            assert_eq!(cell(enabled[0], &format!("Description {}", i + 1)), *d);
+        }
+    }
+
+    #[test]
+    fn a_live_asset_ad_with_the_same_texts_in_another_order_is_the_new_ad() {
+        let url = "https://vinellu.com/app";
+        let mut g = demand_gen().asset_groups.remove(0);
+        g.final_url = url.into();
+        g.headlines = vec!["A".into(), "B".into()];
+        g.descriptions = vec!["C".into(), "D".into()];
+        let ad = |url: &str, h: [&str; 2], d: [&str; 2]| {
+            let text = |t: &&str| AdText {
+                text: (*t).into(),
+                pin: None,
+            };
+            crate::perf::AdPerf {
+                final_url: url.into(),
+                headlines: h.iter().map(text).collect(),
+                descriptions: d.iter().map(text).collect(),
+                ..Default::default()
+            }
+        };
+        assert!(is_new_asset_ad(&ad(url, ["B", "A"], ["D", "C"]), &g));
+        assert!(!is_new_asset_ad(&ad(url, ["A", "A"], ["C", "D"]), &g));
+        let other = "https://vinellu.com/ofertas";
+        assert!(!is_new_asset_ad(&ad(other, ["B", "A"], ["D", "C"]), &g));
     }
 
     #[test]

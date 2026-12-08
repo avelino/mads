@@ -198,7 +198,7 @@ fn demand_gen_video_ads(live: &Live, account: &Account, replaced: &Replaced) -> 
                         .asset_live
                         .iter()
                         .any(|(rc, rg, a)| (rc, rg) == (&key.0, &key.1) && a == ad);
-                    if !paused && crate::input::fold(&ad.ad_type).contains("video") {
+                    if !paused && is_video_ad(ad) {
                         out.push(video_line(g, ad));
                     }
                 }
@@ -206,6 +206,11 @@ fn demand_gen_video_ads(live: &Live, account: &Account, replaced: &Replaced) -> 
         }
     }
     out
+}
+
+/// Whether the Ads report types this ad as a video ad (the word video, accents folded).
+fn is_video_ad(ad: &AdPerf) -> bool {
+    crate::input::fold(&ad.ad_type).contains("video")
 }
 
 fn video_line(g: &AssetGroup, ad: &crate::perf::AdPerf) -> String {
@@ -303,7 +308,7 @@ fn replaced_ads(live: &Live, guard: &Guardrails, account: &Account) -> Replaced 
                     out.asset_live
                         .push((key.0.clone(), key.1.clone(), (*ad).clone()));
                 }
-                for line in asset_ad_lines(group, &live) {
+                for line in asset_ad_lines(campaign.kind, group, &live) {
                     out.asset.push((key.0.clone(), key.1.clone(), line));
                 }
                 (campaign, group.name.as_str(), OldAd::Paused)
@@ -349,16 +354,17 @@ fn replaced_ads(live: &Live, guard: &Guardrails, account: &Account) -> Replaced 
 
 /// One line per live ad the import pauses, by type, page and ad id, so the operator can check the
 /// target. With no live ad in the reports the Paused row repeats the last run's ad.
-fn asset_ad_lines(group: &AssetGroup, live: &[&AdPerf]) -> Vec<String> {
+fn asset_ad_lines(kind: CampaignKind, group: &AssetGroup, live: &[&AdPerf]) -> Vec<String> {
     if live.is_empty() {
         return vec![format!(
             "{}: the old ad is paused by the import. The Ads report lists no ad for this group, so the Paused row names the ad of the last run ({}) and may miss the live one",
             group.name, group.final_url
         )];
     }
-    live.iter()
-        .map(|ad| {
-            let kind = if ad.ad_type.is_empty() {
+    let mut out = Vec::new();
+    for ad in live {
+        {
+            let ad_type = if ad.ad_type.is_empty() {
                 "unknown type"
             } else {
                 ad.ad_type.as_str()
@@ -373,12 +379,30 @@ fn asset_ad_lines(group: &AssetGroup, live: &[&AdPerf]) -> Vec<String> {
             } else {
                 format!(" (ad id {})", ad.id)
             };
-            format!(
-                "{}: the live {kind}{page}{id} is paused by the import",
+            out.push(format!(
+                "{}: the live {ad_type}{page}{id} is paused by the import",
                 group.name
-            )
-        })
-        .collect()
+            ));
+        }
+        if kind == CampaignKind::DemandGen && is_video_ad(ad) {
+            out.push(content_match_line(group, ad));
+        }
+    }
+    out
+}
+
+/// A video ad is identified by its video, which a `Paused` row cannot carry, so Editor may not
+/// match the row to the live ad.
+fn content_match_line(group: &AssetGroup, ad: &AdPerf) -> String {
+    let id = if ad.id.is_empty() {
+        String::new()
+    } else {
+        format!(" (ad id {})", ad.id)
+    };
+    format!(
+        "{}: the Editor file has no ad id column, so Editor finds this video ad{id} by its content, and a video ad is identified by its video, which the file does not carry. After the import, check in Google Ads that the ad is Paused and pause it by hand if it is not",
+        group.name
+    )
 }
 
 /// The lines of `asset` for a group.
@@ -1345,6 +1369,67 @@ mod tests {
         }];
         acc.campaigns = vec![feed(kind, "https://example.com/app")];
         changes_md(&live, &acc)
+    }
+
+    const CONTENT_MATCH: &str = "by its content, and a video ad is identified by its video";
+
+    #[test]
+    fn a_paused_demand_gen_video_ad_warns_that_the_match_is_by_content() {
+        use crate::perf::LiveStatus::Enabled;
+        let md = feed_with_ads(vec![
+            dg_ad("101", "Demand Gen image ad", Enabled),
+            dg_ad("102", "Demand Gen video ad", Enabled),
+        ]);
+        let pause = "loja: the live Demand Gen video ad on https://example.com/app (ad id 102) is paused by the import";
+        let warn = "loja: the Editor file has no ad id column, so Editor finds this video ad (ad id 102) by its content, and a video ad is identified by its video, which the file does not carry. After the import, check in Google Ads that the ad is Paused and pause it by hand if it is not";
+        assert!(md.contains(&format!("{pause}\n- {warn}")), "{md}");
+        assert_eq!(md.matches(CONTENT_MATCH).count(), 1, "{md}");
+        assert!(!md.contains("this video ad (ad id 101)"), "{md}");
+    }
+
+    #[test]
+    fn a_kept_demand_gen_video_ad_gets_no_content_match_warning() {
+        use crate::{google::CampaignKind::DemandGen, perf::LiveStatus::Enabled};
+        let md = dg_with_ads(
+            DemandGen,
+            vec![
+                dg_ad("101", "Demand Gen image ad", Enabled),
+                dg_ad("102", "Demand Gen video ad", Enabled),
+            ],
+        );
+        assert!(!md.contains("is paused by the import"), "{md}");
+        assert!(!md.contains(CONTENT_MATCH), "{md}");
+    }
+
+    #[test]
+    fn a_replaced_app_group_gets_no_content_match_warning_for_a_video_ad() {
+        use crate::{google::CampaignKind::AppInstalls, perf::LiveStatus::Enabled};
+        let (mut live, mut acc) = fixture();
+        live.baseline.campaigns = vec![feed(AppInstalls, "https://example.com/app")];
+        live.performance.campaigns.clear();
+        live_enabled(&mut live, "Feed");
+        live.performance.campaigns[0].ad_groups = vec![AdGroupPerf {
+            name: "loja".into(),
+            ads: vec![dg_ad("102", "App video ad", Enabled)],
+            ..Default::default()
+        }];
+        let mut new = feed(AppInstalls, "https://example.com/app");
+        new.asset_groups[0] = asset_group("loja", &["A", "C"]);
+        new.asset_groups[0].final_url = "https://example.com/app".into();
+        acc.campaigns = vec![new];
+        let md = changes_md(&live, &acc);
+        assert!(md.contains("(ad id 102) is paused by the import"), "{md}");
+        assert!(!md.contains(CONTENT_MATCH), "{md}");
+    }
+
+    #[test]
+    fn a_replaced_group_with_no_reported_ad_gets_no_content_match_warning() {
+        let md = feed_with_ads(vec![]);
+        assert!(
+            md.contains("The Ads report lists no ad for this group"),
+            "{md}"
+        );
+        assert!(!md.contains(CONTENT_MATCH), "{md}");
     }
 
     #[test]

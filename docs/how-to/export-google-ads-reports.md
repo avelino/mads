@@ -31,7 +31,7 @@ Without the keywords and search terms reports, mads cannot cut a wasted keyword 
 | Networks | The Campaigns table segmented by network | Campaign, Network, Impr., Clicks, Cost, Conversions | The same as Campaigns |
 | Ad groups | One row per ad group, with no keyword, day or ad columns | Campaign, Ad group, Impr., Clicks, Cost, Conversions | Ad group status, Conv. value |
 | Assets | One row per headline, description or image | Asset, Campaign | Ad group, Asset type (or Field type for App ads), Performance label, Asset status, Pinned position, Impr., Clicks, Cost, Conversions |
-| Ads | One row per ad | Ad status or Ad type, Campaign, Ad group | Ad ID, Final URL, Headline 1 to 15 and their position columns, Description 1 to 4 and their position columns, Ad strength, Impr., Clicks, Cost, Conversions |
+| Ads | One row per ad, of every type: responsive search, Demand Gen image and video, App | Ad status or Ad type, Campaign, Ad group | Ad ID, Final URL, Headline 1 to 15 and their position columns, Description 1 to 4 and their position columns, Ad strength, Impr., Clicks, Cost, Conversions |
 
 One column matters more than it looks. Search keywords must have **Match type**. A keywords export without it is skipped. For every column name, language and what mads does with it, see [Google Ads reports](../reference/google-ads-reports.md).
 
@@ -39,7 +39,7 @@ At least one report must be in the folder. The conversions by action and network
 
 A file with the right header but no metric columns is read, and its numbers come out as zero. Add the metrics.
 
-Export the Assets and Ads reports to let `mads optimize` work on the ads. The Assets report is the one that rates each text, for Search ads, image campaigns and App campaigns. The Ads report shows what each ad runs, with its pins. Without them the ad texts are rebuilt with no rating to go on. The column names for pins, asset status and ad strength are our best knowledge of Google's export and were not checked against a real file. If a column is missing from your file, the numbers come out empty and the file is still read.
+Export the Assets and Ads reports to let `mads optimize` work on the ads. The Assets report is the one that rates each text, for Search ads, image campaigns and App campaigns. The Ads report shows what each ad runs, with its pins. It must list every ad type: responsive search, Demand Gen image and video, and App. For a Demand Gen or App group that gets a new ad, the `Paused` row names the live ads this report lists, with their page and texts, because Editor matches an ad by its content. If the report has no ad for the campaign, the row repeats the ad of the last run, which can be on another page and miss the live ad. The report then warns that the live ads of that campaign are unknown. Without them the ad texts are rebuilt with no rating to go on. The column names for pins, asset status and ad strength are our best knowledge of Google's export and were not checked against a real file. If a column is missing from your file, the numbers come out empty and the file is still read.
 
 ## Check it worked
 

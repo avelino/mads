@@ -327,8 +327,15 @@ impl<A: CliAgent> Driver for CliDriver<A> {
         }
         if over_budget {
             let _ = child.kill().await;
+            // The CLI reports its usage after `finish`: a mission that already
+            // finished is not failed by the budget, it only stops the others.
+            let outcome = if tools.finished() {
+                MissionOutcome::Finished
+            } else {
+                MissionOutcome::BudgetExceeded
+            };
             return MissionReport {
-                outcome: MissionOutcome::BudgetExceeded,
+                outcome,
                 usage,
                 turns: 0,
             };
@@ -708,6 +715,26 @@ esac
             .run_mission(&mission(), h.tools.clone(), &h.ctx)
             .await;
         assert_eq!(report.outcome, MissionOutcome::BudgetExceeded);
+        let pid = pid_of(&h.pidfile).await;
+        for _ in 0..200 {
+            if !alive(&pid) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("agent process {pid} survived the budget abort");
+    }
+
+    #[tokio::test]
+    async fn a_finished_mission_survives_the_budget_tripping() {
+        let h = harness("bigusage", 100);
+        h.tools.finished.store(true, Ordering::SeqCst);
+        let report = h
+            .driver
+            .run_mission(&mission(), h.tools.clone(), &h.ctx)
+            .await;
+        assert_eq!(report.outcome, MissionOutcome::Finished);
+        assert!(report.usage.input_tokens > 0, "the usage is still counted");
         let pid = pid_of(&h.pidfile).await;
         for _ in 0..200 {
             if !alive(&pid) {

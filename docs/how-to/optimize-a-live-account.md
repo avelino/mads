@@ -57,7 +57,8 @@ mads optimize out/<run-id> --reports perf/2026-11-03 --provider anthropic --mode
 | `--target-cpi <n>` | The most you pay for one app install. |
 | `--target-cps <n>` | The most you pay for one in-app action. |
 | `--app-events <CSV>` | Your analytics counts, see step 4. |
-| `--pause-outside-run` | See step 5. |
+| `--no-new-campaigns` | See step 5. |
+| `--pause-outside-run` | See step 5b. |
 | `--outside-budget <campaign>=<amount>` | A new daily budget for a campaign outside the run, see step 6. |
 | `--guardrails <TOML>` | The limits of step 6. |
 
@@ -92,7 +93,17 @@ A comma, a semicolon or a tab separates the columns. Numbers can be `1020`, `1,0
 
 mads sums the rows inside the date range of the reports, per store. Two App campaigns of one store carry the same numbers, because the file does not say which campaign an install came from. To make an app optimize for an in-app action in the import, set `optimize_for` and `conversion_action` on the app. See [business.toml](../reference/business-toml.md). How the numbers are used is in [How optimize decides](../explanation/how-optimize-decides.md#judging-app-campaigns-by-in-app-actions).
 
-### 5. Pause spend outside the run (optional)
+### 5. Change only the campaigns that run (optional)
+
+By default the plan may add a campaign and spend what is left of `budget.daily` on it. With `--no-new-campaigns` the plan changes only campaigns the account already has: a new one is refused (`E45`), and the budget left under `budget.daily` stays unused. Use it when the budgets are locked and you do not want a campaign to appear.
+
+```bash
+mads optimize out/<run-id> --reports perf/2026-11-03 --no-new-campaigns --provider anthropic --model <model-id>
+```
+
+The mode is kept in the run, so `--resume` keeps it, and `report.md` says the run ran in it. A later `mads optimize` made from this run does not inherit it: pass the flag again.
+
+### 5b. Pause spend outside the run (optional)
 
 An older campaign that nobody planned can spend a large part of the account and convert nothing. By default mads leaves campaigns outside the run alone. With `--pause-outside-run` it writes a `Paused` row for each enabled one it flagged.
 
@@ -115,6 +126,9 @@ lock_final_urls = true
 final_url_allow = ["https://example.com/app"]
 lock_networks = true
 rewrite_only_on_findings = true
+
+[guardrails.final_url_set]
+"Brand / Downloads" = "https://example.com/app"
 ```
 
 ```bash
@@ -127,6 +141,7 @@ mads optimize out/<run-id> --reports perf/2026-11-03 --guardrails guardrails.tom
 - `lock_budget` names the campaigns that keep exactly the daily budget they run with, up or down (`E44`). The lock wins over `no_budget_increase` and over the `E27` limit for the same campaign, when its budget is known. To move a campaign to a value and hold it there, write a table: `lock_budget = { "Brand" = 18.50 }`. The plan then gives that campaign 18.50 (a cut or a raise), even when no report knows its live budget.
 - `lock_final_urls` means the optimizer never rewrites a final URL. New and replacement ads keep the URL its live ads use, and a plan that names another page is refused (`E43`). This holds too for a campaign outside the run that the plan takes over, when the Ads report shows its ads.
 - `final_url_allow` lists the pages a locked group may move to. A group that runs may leave its page for one of them, and no other. Without `lock_final_urls` the list does nothing. The page still has to be one the site allows (`E07`). A Demand Gen asset group that moves gets a new ad on the new page and its old ad is paused. A Search group that moves is a rewrite like any other, so it follows the rules of step 8.
+- `final_url_set` forces a group onto a page. Name it as `Campaign / Group`, or name a campaign to cover all its groups. A plan that leaves it on another page is refused (`E46`), even when `lock_final_urls` would keep it there and the page is not in `final_url_allow`.
 - `lock_networks` keeps Search campaigns on Google search, without Search Partners or Display.
 - `rewrite_only_on_findings` adds a new Search ad only for a finding. Without it, a rewrite with no finding runs as a test (see [Optimize the ads](#8-optimize-the-ads)). With it, that rewrite is left out of the files in every group and the next run starts from the ad that serves.
 

@@ -8,6 +8,7 @@ const PLAN_STRATEGY: &str = include_str!("../prompts/plan/strategy.md");
 const PLAN_RESTRICTED: &str = include_str!("../prompts/plan/restricted.md");
 const PLAN_APPS: &str = include_str!("../prompts/plan/apps.md");
 const PLAN_LIVE: &str = include_str!("../prompts/plan/live.md");
+const PLAN_EXISTING_ONLY: &str = include_str!("../prompts/plan/existing-only.md");
 const PLAN_TARGETS: &str = include_str!("../prompts/plan/targets.md");
 const PLAN_FINISH: &str = include_str!("../prompts/plan/finish.md");
 const CAMPAIGN_PROMPT: &str = include_str!("../prompts/campaign.md");
@@ -21,6 +22,11 @@ pub fn campaign_id(slug: &str) -> String {
 /// (a focus, restricted categories, an app, a live account, targets) is left out: every token of
 /// it would be read at each step of the mission and bring nothing.
 pub fn plan_prompt(input: &Input, live: bool) -> String {
+    plan_prompt_for(input, live, false)
+}
+
+/// `existing_only` is `mads optimize --no-new-campaigns`.
+pub fn plan_prompt_for(input: &Input, live: bool, existing_only: bool) -> String {
     let b = &input.budget;
     let targets =
         live && (b.target_cpa.is_some() || b.target_cpi.is_some() || b.target_cpa_in_app.is_some());
@@ -31,6 +37,7 @@ pub fn plan_prompt(input: &Input, live: bool) -> String {
         (!input.business.restricted.is_empty(), PLAN_RESTRICTED),
         (!input.apps.is_empty(), PLAN_APPS),
         (live, PLAN_LIVE),
+        (live && existing_only, PLAN_EXISTING_ONLY),
         (targets, PLAN_TARGETS),
         (true, PLAN_FINISH),
     ];
@@ -45,9 +52,13 @@ pub fn plan_prompt(input: &Input, live: bool) -> String {
 
 /// `live` is true when the run starts from an account that already runs (`mads optimize`).
 pub fn plan_mission(input: &Input, live: bool) -> MissionSpec {
+    plan_mission_for(input, live, false)
+}
+
+pub fn plan_mission_for(input: &Input, live: bool, existing_only: bool) -> MissionSpec {
     MissionSpec {
         id: PLAN_ID.into(),
-        system: plan_prompt(input, live),
+        system: plan_prompt_for(input, live, existing_only),
         user: format!(
             "Plan the Google Ads account for {}. Write every ad text in {}. Call get_business first.",
             input.business.name, input.business.language
@@ -275,6 +286,8 @@ mod tests {
             "final_url_allow",
             "E43",
             "E44",
+            "final_url_set",
+            "E46",
             "rewrite_only_on_findings",
         ] {
             assert!(p.system.contains(rule), "plan prompt misses rule: {rule}");
@@ -442,5 +455,16 @@ mod tests {
     fn mission_ids_are_stable() {
         assert_eq!(PLAN_ID, "plan");
         assert_eq!(campaign_id("x"), "campaign:x");
+    }
+
+    #[test]
+    fn the_existing_only_section_comes_with_the_mode_only() {
+        let on = plan_prompt_for(&full_input(), true, true);
+        for needle in ["E45", "no_new_campaigns", "stays unused"] {
+            assert!(on.contains(needle), "missing {needle}");
+        }
+        let off = plan_prompt_for(&full_input(), true, false);
+        assert!(!off.contains("E45") && !off.contains("no_new_campaigns"));
+        assert!(!plan_prompt_for(&full_input(), false, true).contains("E45"));
     }
 }

@@ -9,7 +9,7 @@ use super::{
     networks::NetworkPerf,
     table::{ReportKind, Window},
 };
-use crate::google::{Account, Cents, MatchType, normalize};
+use crate::google::{Account, Campaign, Cents, Issue, MatchType, normalize};
 
 /// Below this many days or clicks a campaign's numbers are noise: agents fix structure only.
 pub const THIN_DAYS: u32 = 14;
@@ -44,6 +44,44 @@ pub struct Live {
     pub performance: Performance,
 }
 
+impl Live {
+    /// Normalized names of every campaign the live account is known to have: the base run's, the
+    /// reports' and the ones outside the run (a takeover is not a new campaign).
+    pub fn known_campaigns(&self) -> std::collections::BTreeSet<String> {
+        let p = &self.performance;
+        self.baseline
+            .campaigns
+            .iter()
+            .map(|c| &c.name)
+            .chain(p.campaigns.iter().map(|c| &c.name))
+            .chain(&p.ignored_campaigns)
+            .chain(p.outside.iter().map(|o| &o.name))
+            .map(|n| normalize(n))
+            .collect()
+    }
+
+    /// E45: with `--no-new-campaigns`, a campaign the live account does not have is refused. One
+    /// issue per new campaign. Empty without the mode.
+    pub fn new_campaign_issues(&self, campaigns: &[Campaign]) -> Vec<Issue> {
+        if !self.performance.no_new_campaigns {
+            return Vec::new();
+        }
+        let known = self.known_campaigns();
+        let new = campaigns
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| !known.contains(&normalize(&c.name)));
+        new.map(|(i, c)| {
+            let msg = format!(
+                "'{}' is not a campaign of the live account and this run has --no-new-campaigns: change only the campaigns that already run; leftover budget stays unused",
+                c.name
+            );
+            Issue::error("E45", format!("campaigns[{i}].name"), msg)
+        })
+        .collect()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Performance {
     pub window: Option<Window>,
@@ -67,6 +105,9 @@ pub struct Performance {
     /// gives them. Guardrails count this amount in place of the live one. Empty without the flag.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outside_budget: Vec<OutsideBudget>,
+    /// `mads optimize --no-new-campaigns`: the plan may change only campaigns the account has.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_new_campaigns: bool,
     /// What changed in Google Ads since the base run exported its account.
     #[serde(default, skip_serializing_if = "Drift::is_empty")]
     pub drift: Drift,

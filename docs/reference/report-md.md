@@ -63,6 +63,7 @@ It adds these lines only when they apply.
 |---|---|
 | `skipped <file>` | A CSV that no report type matched. |
 | `<file>: app events from the product analytics` | The file read through `--app-events`. |
+| `Mode: --no-new-campaigns, ...` | Only when the run used `--no-new-campaigns`: the run changes only the campaigns that already run, and budget left under `budget.daily` stays unused. |
 | `The reports cover different dates...` | The reports have different windows, so cost hidden from search terms is left out. |
 | `Not part of this run, left as they are: ...` | Live campaigns outside the run. |
 | `Too little data to judge results (under 14 days or 100 clicks, and under 30 conversions)...` | A campaign with thin data. Only its structure changed. |
@@ -108,6 +109,10 @@ Compares the new account with the account that ran. One block per campaign.
 | `<group>: the live ad <headline> is paused by the import, ...` | The Ads report shows a live ad that is not the one this run exported, and the file carries a `Paused` row for it. |
 | `<group>: the ad converts, so the import keeps it: no new ad and the old one is not paused. Swap the texts rated Low by hand in Google Ads: ...` | An App ad group converts (10 conversions or more) and its only finding is texts rated Low. The files carry no new ad and no `Paused` row. The texts listed are the ones to swap in Google Ads. |
 | `<group>: the ad changed in Google Ads since the last run, so the import leaves it alone: ...` | The Assets report shows a text of the base run's App ad is gone from the live ad and another one took its place, so the ad was edited by hand. The files carry no new ad and no `Paused` row. The next run needs a fresh base run, or edit the ad by hand. |
+| `<group>: the live <ad type> on <page> (ad id <id>) is paused by the import` | A Demand Gen or App group got a new ad. The file carries one `Paused` row per live ad the Ads report lists, with the ad's type, page and texts. The ad id is for you to check the target: the file has no ad id column, Editor matches by content. |
+| `<group>: the Ads report lists an enabled Demand Gen video ad <id> on <page>. The Editor file writes no new enabled ...` | The import writes no new video ad and no `Paused` row for this live one, so it keeps serving as it is. Move it to the planned page or pause it by hand in Google Ads. A video ad the import pauses gets the "is paused by the import" line instead. |
+| `<group>: the old ad is paused by the import. The Ads report lists no ad for this group, ...` | The same, and the Ads report has no ad for the group. The `Paused` row names the ad of the last run and may miss the live one. |
+| `**<name>**: the reports show this campaign, but the Ads report lists no ad for it. ...` | A Demand Gen or App campaign is in the reports and the Ads report has no row for it. Its live ads are unknown, so pause rows fall back to the last run. Export the Ads report with every ad type. |
 | `<group>: the old ad is paused by the import` | The group got a new ad and the file carries a `Paused` row for the old one: a Search ad that ran texts rated Low or trails the best ad of its group, or an App or Demand Gen ad. |
 | `**<name>** is paused in Google Ads and comes enabled` | The live campaign was paused and the import enables it. |
 | `**<name>**: dropped, paused by the Editor import.` | The plan no longer has it. |
@@ -133,6 +138,8 @@ Shows the image model, how many images were generated and how many reused. A tab
 ## Usage
 
 One row per mission with attempts, input tokens, output tokens, cost and result. The result is `finished`, `failed: <reason>`, `pending` or `running`. Cost is `n/a` when the provider reports none. A `Total` line closes the section.
+
+When the run used more than 80% of `--max-tokens`, a "Token budget" block follows the `Total` line. It lists the tokens of each mission, largest first, and the `--max-tokens` to try next. It does not appear without a limit, and `mads export` does not write it.
 
 ## How to import
 

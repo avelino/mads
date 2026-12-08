@@ -59,7 +59,6 @@ Then four rules hold the agents back, whatever they want.
 - `E25` refuses to drop an ad group that had impressions, unless the plan says why. Editor matches by name, so a rename restarts its Quality Score.
 - `E27` refuses more budget for a stalled, untracked or over-target campaign.
 - With `--no-new-campaigns`, `E45` refuses any campaign the account does not already have, and the budget left under `budget.daily` stays unused.
-- With `[guardrails]`, `E41` refuses a plan that takes the account over its daily cap, campaigns outside the run included, `E42` refuses a raise for a campaign you listed, `E44` refuses any change to a locked budget, and `E43` refuses a changed final URL when URLs are locked, unless the page is in `final_url_allow`.
 - With `[guardrails]`, `E41` refuses a plan that takes the account over its daily cap, campaigns outside the run included, `E42` refuses a raise for a campaign you listed, `E44` refuses any change to a locked budget, and `E43` refuses a changed final URL when URLs are locked, unless the page is in `final_url_allow`. `E46` refuses a group that is not on the page `final_url_set` names for it.
 - `E28` refuses a higher bid in an untracked campaign, because more clicks that never register as conversions only cost more.
 

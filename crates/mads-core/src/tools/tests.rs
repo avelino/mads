@@ -796,9 +796,6 @@ async fn keep_headlines_and_descriptions_carry_texts_of_the_old_ad_verbatim() {
     a["rsa"]["descriptions"] = json!(["Outra descricao nova"]);
     a["rsa"]["keep_headlines"] = json!(["vale a pena provar", "Compare antes de abrir"]);
     a["rsa"]["keep_descriptions"] = json!(["Descricao do grupo para teste"]);
-    a["rsa"]["headline_pins"] = json!([{"text": "Vale a pena provar", "position": 2}]);
-    a["rsa"]["description_pins"] =
-        json!([{"text": "Descricao do grupo para teste", "position": 1}]);
     let out = t.call("upsert_ad_group", a).await;
     assert!(!out.is_error, "{}", out.content);
     let guard = ws.lock().await;
@@ -818,9 +815,154 @@ async fn keep_headlines_and_descriptions_carry_texts_of_the_old_ad_verbatim() {
         rsa.descriptions,
         ["Outra descricao nova", "Descricao do grupo para teste"]
     );
-    assert_eq!(rsa.headline_pins.len(), 1);
-    assert_eq!(rsa.headline_pins[0].position, 2);
-    assert_eq!(rsa.description_pins[0].position, 1);
+}
+
+#[tokio::test]
+async fn a_pin_with_no_numbers_behind_it_is_refused_e48() {
+    let ws = planned().await;
+    let t = campaign_tools(&ws, "vinellu-catalogo").await;
+    let mut a = ad_group_args("alamos");
+    a["rsa"]["headline_pins"] = json!([{"text": "Vale a pena provar", "position": 2}]);
+    let out = t.call("upsert_ad_group", a).await;
+    assert_eq!(error_codes(&out), ["E48"], "{}", out.content);
+    assert!(ws.lock().await.account.campaigns[0].ad_groups.is_empty());
+}
+
+/// The live fixture whose winner "Compare antes de abrir" has these numbers and no pin.
+async fn live_winner(clicks: u64, conversions: f64) -> SharedWorkspace {
+    let ws = live_with_assets(false).await;
+    {
+        let mut guard = ws.lock().await;
+        let p = &mut guard.live.as_mut().unwrap().performance.campaigns[0];
+        let best = &mut p.ad_groups[0].assets[0];
+        best.pinned = None;
+        best.clicks = clicks;
+        best.conversions = conversions;
+    }
+    ws
+}
+
+fn winner_args(position: u8) -> Value {
+    let mut a = ad_group_args("alamos");
+    a["rsa"]["headlines"] = json!([
+        "alamos malbec",
+        "alamos malbec review",
+        "alamos malbec safra",
+        "Compare antes de abrir",
+        "Texto novo diferente"
+    ]);
+    a["rsa"]["headline_pins"] = json!([{"text": "Compare antes de abrir", "position": position}]);
+    a
+}
+
+#[tokio::test]
+async fn pinning_needs_the_clicks_and_conversions_that_judge_an_ad() {
+    let cases: &[(&str, u64, f64, &[&str])] = &[
+        ("enough numbers", 120, 12.0, &[]),
+        ("too few clicks", 99, 12.0, &["E48"]),
+        ("too few conversions", 300, 9.0, &["E48"]),
+    ];
+    for (label, clicks, conversions, want) in cases {
+        let ws = live_winner(*clicks, *conversions).await;
+        let t = live_detail(&ws).await;
+        let out = t.call("upsert_ad_group", winner_args(2)).await;
+        assert_eq!(error_codes(&out), *want, "{label}: {}", out.content);
+    }
+}
+
+#[tokio::test]
+async fn a_pin_the_live_ad_already_has_needs_no_numbers() {
+    // live_with_assets: the winner is pinned to 2 in the Assets report, with no clicks.
+    let ws = live_with_assets(false).await;
+    let t = live_detail(&ws).await;
+    let out = t.call("upsert_ad_group", winner_args(2)).await;
+    assert!(!out.is_error, "{}", out.content);
+    let out = t.call("upsert_ad_group", winner_args(3)).await;
+    assert_eq!(error_codes(&out), ["E48"], "a new position is a new pin");
+}
+
+#[tokio::test]
+async fn a_restored_pin_never_fills_the_last_free_position() {
+    let ws = live_with_assets(false).await;
+    {
+        let mut guard = ws.lock().await;
+        let live = guard.live.as_mut().unwrap();
+        let rsa = &mut live.baseline.campaigns[0].ad_groups[0].rsa;
+        let pin = |text: &str, position| crate::google::Pin {
+            text: text.into(),
+            position,
+        };
+        rsa.headline_pins = vec![
+            pin("alamos malbec", 1),
+            pin("alamos malbec review", 2),
+            pin("alamos malbec safra", 3),
+        ];
+    }
+    let t = live_detail(&ws).await;
+    let mut a = ad_group_args("alamos");
+    a["rsa"]["headlines"] = json!([
+        "alamos malbec",
+        "alamos malbec review",
+        "alamos malbec safra",
+        "Compare antes de abrir",
+        "Texto novo diferente"
+    ]);
+    let out = t.call("upsert_ad_group", a).await;
+    assert!(!out.is_error, "{}", out.content);
+    let guard = ws.lock().await;
+    let positions: Vec<u8> = guard.account.campaigns[0].ad_groups[0]
+        .rsa
+        .headline_pins
+        .iter()
+        .map(|p| p.position)
+        .collect();
+    assert_eq!(positions, [1, 2], "the pin at 3 is dropped, its text stays");
+}
+
+#[tokio::test]
+async fn restored_pins_leave_position_1_to_the_main_keyword() {
+    let ws = live_with_assets(false).await;
+    {
+        let mut guard = ws.lock().await;
+        let live = guard.live.as_mut().unwrap();
+        let rsa = &mut live.baseline.campaigns[0].ad_groups[0].rsa;
+        let pin = |text: &str, position| crate::google::Pin {
+            text: text.into(),
+            position,
+        };
+        rsa.headline_pins = vec![
+            pin("Compare antes de abrir", 1),
+            pin("alamos malbec review", 2),
+            pin("alamos malbec safra", 3),
+        ];
+    }
+    let t = live_detail(&ws).await;
+    let mut a = ad_group_args("alamos");
+    a["rsa"]["headlines"] = json!([
+        "alamos malbec",
+        "alamos malbec review",
+        "alamos malbec safra",
+        "Compare antes de abrir",
+        "Texto novo diferente"
+    ]);
+    let out = t.call("upsert_ad_group", a).await;
+    assert!(!out.is_error, "{}", out.content);
+    let guard = ws.lock().await;
+    let pins: Vec<(String, u8)> = guard.account.campaigns[0].ad_groups[0]
+        .rsa
+        .headline_pins
+        .iter()
+        .map(|p| (p.text.clone(), p.position))
+        .collect();
+    assert_eq!(
+        pins,
+        [
+            ("Compare antes de abrir".to_string(), 2),
+            ("alamos malbec review".to_string(), 2),
+            ("alamos malbec safra".to_string(), 3),
+        ],
+        "the winner without the keyword moves to 2 and position 1 stays free"
+    );
 }
 
 #[tokio::test]

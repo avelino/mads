@@ -207,7 +207,7 @@ What it does with them.
 - It replaces the texts Google rates Low after they ran, in Search ads, image campaigns and App campaigns. The worst text goes and the rest stays.
 - It rewrites a Search ad that trails the best ad of its group on a measured rate (see step 7). Ad strength is never a reason.
 - It keeps the texts Google rates Best or Good, or that converted. A new ad that drops one gets it back, with warning `W16`.
-- It holds a proven winner in the position it showed. A headline pinned to position 1 takes the first slot, so `E36` is skipped for it.
+- It holds a proven winner in the position it showed, within three limits. A new pin needs 100 clicks and 10 conversions on that text (`E48`). At most 2 headline positions and 1 description position are pinned, so Google still tests combinations (`E38`). Position 1 takes a headline with the main keyword only: a winner without it goes to position 2 (`E36`). A pin the live ad already has keeps going, moved or dropped the same way when it breaks a limit.
 - It leaves texts rated Learning or Pending alone. They have no verdict yet.
 - A campaign with little data gets no ad findings.
 - A Search rewrite runs as a test. The new ad comes in enabled next to the old one and both serve for 28 days, so a weak guess does not cost you a working ad. The file pauses an ad only for a finding: the old Search ad when it ran texts Google rates Low or trails the best ad of its group, and any other live ad that trails it. When the group already serves three ads and no ad has a finding, the new ad is left out of the files and nothing is paused, because Google allows three enabled ads in a group. The report says so in one line. With `rewrite_only_on_findings` the new ad is left out in every group that has no finding, not only in a full one, and there is no test.
@@ -216,7 +216,7 @@ What it does with them.
 
 See the [Editor file](../reference/editor-file.md#rows-added-by-an-optimize-run).
 
-The terminal prints one line per finding, for example `Vinellu - Catalogo / alamos: replace the assets rated Low: alamos`. The rules and codes (`E38`, `E39`, `E40`, `W16`) are in [Validation rules](../reference/validation-rules.md).
+The terminal prints one line per finding, for example `Vinellu - Catalogo / alamos: replace the assets rated Low: alamos`. The rules and codes (`E36`, `E38`, `E39`, `E40`, `E48`, `W16`) are in [Validation rules](../reference/validation-rules.md).
 
 ### 9. Read the Changes section
 

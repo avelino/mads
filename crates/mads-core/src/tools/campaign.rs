@@ -462,6 +462,12 @@ async fn upsert_ad_group(t: &MissionTools, slug: &str, a: UpsertAdGroupArgs) -> 
         .and_then(|live| super::live::ran_rsa(live, &campaign.name, &name));
     let current: Vec<&Rsa> = built.into_iter().chain(ran).collect();
     let mut ad_group = build_ad_group(a, &name, &url, campaign.intent, &current, &mut issues);
+    issues.extend(super::live::pin_floor(
+        ws.live.as_ref(),
+        &campaign.name,
+        &name,
+        &ad_group.rsa,
+    ));
     if let Some(live) = &ws.live {
         issues.extend(super::guardrails::forced_url_issue(
             &ws.input.guardrails,

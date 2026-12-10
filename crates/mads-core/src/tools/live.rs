@@ -1,5 +1,7 @@
 //! What `mads optimize` shows the agents: the account as it ran and what the reports say.
 
+use std::collections::BTreeSet;
+
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -11,10 +13,11 @@ use super::{
 };
 use crate::{
     google::{
-        AdGroup, AssetGroup, Campaign, CampaignKind, Cents, Issue, Keyword, MAX_DESCRIPTIONS,
-        MAX_HEADLINES, MatchType, Pin, Rsa, app_ad_hold, max_asset_texts, normalize,
+        AdGroup, AssetGroup, Campaign, CampaignKind, Cents, Issue, Keyword, MAX_DESCRIPTION_PIN,
+        MAX_DESCRIPTIONS, MAX_HEADLINE_PIN, MAX_HEADLINES, MatchType, Pin, Rsa, app_ad_hold,
+        contains_word_sequence, max_asset_texts, normalize,
     },
-    input::{Budget, Guardrails},
+    input::{Budget, Guardrails, fold},
     perf::{
         AD_GAP_PCT, AD_JUDGE_CLICKS, AD_JUDGE_CONVERSIONS, AD_TEST_DAYS, ASSET_JUDGE_IMPRESSIONS,
         AdFinding, AdGroupPerf, AdPerf, AssetLabel, AssetPerf, CampaignPerf, DISPLAY_CTR_PCT,
@@ -452,17 +455,107 @@ pub(super) fn guard_ran_group(
         &mut g.rsa.descriptions,
         &TextSlot::new("rsa.descriptions", MAX_DESCRIPTIONS, &protected),
     ));
+    let first = (!g.main_keyword.is_empty()).then_some(g.main_keyword.as_str());
     keep_pins(
         &ran.rsa.headline_pins,
         &g.rsa.headlines,
         &mut g.rsa.headline_pins,
+        (MAX_HEADLINE_PIN, first),
     );
     keep_pins(
         &ran.rsa.description_pins,
         &g.rsa.descriptions,
         &mut g.rsa.description_pins,
+        (MAX_DESCRIPTION_PIN, None),
     );
     issues
+}
+
+/// `E48` for a pin the agent adds without the numbers behind it: the text needs, in the Assets
+/// report of this group, the clicks and conversions that judge an ad (`AD_JUDGE_CLICKS`,
+/// `AD_JUDGE_CONVERSIONS`). A pin the live ad already has at that position (base run, Ads report
+/// or Assets report) needs none, and with no live account no text has numbers. Checked before
+/// `guard_ran_group` restores old pins.
+pub(super) fn pin_floor(live: Option<&Live>, campaign: &str, group: &str, rsa: &Rsa) -> Vec<Issue> {
+    let kinds = [
+        ("headline", &rsa.headline_pins),
+        ("description", &rsa.description_pins),
+    ];
+    let mut issues = Vec::new();
+    for (kind, pins) in kinds {
+        for (i, p) in pins.iter().enumerate() {
+            let at = PinAt {
+                campaign,
+                group,
+                kind,
+                pin: p,
+            };
+            let Some((clicks, conversions)) = unproven_pin(live, &at) else {
+                continue;
+            };
+            let msg = format!(
+                "'{}' has {clicks} clicks and {conversions} conversions in the Assets report: a \
+                 pin needs {AD_JUDGE_CLICKS} clicks and {AD_JUDGE_CONVERSIONS} conversions, \
+                 leave it unpinned",
+                p.text
+            );
+            issues.push(Issue::error("E48", format!("rsa.{kind}_pins[{i}]"), msg));
+        }
+    }
+    issues
+}
+
+struct PinAt<'a> {
+    campaign: &'a str,
+    group: &'a str,
+    kind: &'a str,
+    pin: &'a Pin,
+}
+
+/// The clicks and conversions of a pinned text that has neither enough numbers nor the same pin
+/// on the live ad. None: the pin may stay.
+fn unproven_pin(live: Option<&Live>, at: &PinAt) -> Option<(u64, f64)> {
+    let key = normalize(&at.pin.text);
+    let position = Some(at.pin.position);
+    let Some(live) = live else {
+        return Some((0, 0.0));
+    };
+    let headline = at.kind == "headline";
+    let ran = ran_rsa(live, at.campaign, at.group).is_some_and(|r| {
+        let pins = if headline {
+            &r.headline_pins
+        } else {
+            &r.description_pins
+        };
+        pins.iter()
+            .any(|q| normalize(&q.text) == key && Some(q.position) == position)
+    });
+    let perf = perf_group(live, at.campaign, at.group).map(|(g, _)| g);
+    let in_ads = perf.is_some_and(|g| {
+        g.ads.iter().any(|a| {
+            let texts = if headline {
+                &a.headlines
+            } else {
+                &a.descriptions
+            };
+            texts
+                .iter()
+                .any(|t| normalize(&t.text) == key && t.pin == position)
+        })
+    });
+    let rows: Vec<&AssetPerf> = perf
+        .map(|g| {
+            g.assets
+                .iter()
+                .filter(|a| normalize(&a.text) == key)
+                .collect()
+        })
+        .unwrap_or_default();
+    let in_assets = rows.iter().any(|a| a.pinned == position);
+    let clicks: u64 = rows.iter().map(|a| a.clicks).sum();
+    let conversions: f64 = rows.iter().map(|a| a.conversions).sum();
+    let proven = clicks >= AD_JUDGE_CLICKS && conversions >= AD_JUDGE_CONVERSIONS;
+    (!(ran || in_ads || in_assets || proven)).then_some((clicks, conversions))
 }
 
 /// The same guard for an asset group of an image or App campaign, per kind of text, capped at
@@ -635,13 +728,25 @@ fn evict(new: &mut Vec<String>, proven: &[String], protected: &[String]) -> bool
     }
 }
 
-/// A text restored to the ad keeps the position it was pinned to, unless the new ad pins it.
-fn keep_pins(ran: &[Pin], texts: &[String], pins: &mut Vec<Pin>) {
+/// A text restored to the ad keeps the position it was pinned to, unless the new ad pins it,
+/// within the rules for new pins: a headline at 1 without the main keyword (`first`) moves to 2,
+/// and a pin that would fill the last free position (`max`) is dropped, the text stays unpinned.
+fn keep_pins(ran: &[Pin], texts: &[String], pins: &mut Vec<Pin>, (max, first): (u8, Option<&str>)) {
     for p in ran {
         let key = normalize(&p.text);
         let present = texts.iter().any(|t| normalize(t) == key);
-        if present && !pins.iter().any(|q| normalize(&q.text) == key) {
-            pins.push(p.clone());
+        if !present || pins.iter().any(|q| normalize(&q.text) == key) {
+            continue;
+        }
+        let mut q = p.clone();
+        if q.position == 1
+            && first.is_some_and(|k| !contains_word_sequence(&fold(&q.text), &fold(k)))
+        {
+            q.position = 2;
+        }
+        let used: BTreeSet<u8> = pins.iter().map(|x| x.position).collect();
+        if used.contains(&q.position) || used.len() < usize::from(max - 1) {
+            pins.push(q);
         }
     }
 }

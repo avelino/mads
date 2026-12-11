@@ -1740,9 +1740,9 @@ fn optimize_alamos_ad(p: &Project, ads_report: &str, extra: &[&str]) -> (PathBuf
         .success();
     let base = p.run_dir();
     let mut alamos = ad_group("alamos", &["alamos malbec"]);
+    // The Ads report shows this headline pinned to 1: a pin the live ad has needs no numbers
+    // (E48), and it holds the main keyword, so position 1 is allowed (E36).
     alamos["rsa"]["headline_pins"] = json!([{"text": "alamos malbec", "position": 1}]);
-    alamos["rsa"]["description_pins"] =
-        json!([{"text": "Descricao do grupo para teste", "position": 1}]);
     let script = p.script(
         "ads.json",
         json!({
@@ -1804,7 +1804,11 @@ fn optimize_replaces_a_search_ad_pins_a_winner_and_tests_it_next_to_the_old_ad()
     assert_eq!(cell(new_ad, "Status"), "Enabled");
     assert_eq!(cell(new_ad, "Headline 1"), "alamos malbec");
     assert_eq!(cell(new_ad, "Headline 1 position"), "1");
-    assert_eq!(cell(new_ad, "Description 1 position"), "1");
+    assert_eq!(
+        cell(new_ad, "Description 1 position"),
+        "",
+        "the description floats: no pin without the numbers (E48)"
+    );
 
     let bulk = fs::read_to_string(new.join("google-ads/bulk/5-responsive-search-ads.csv")).unwrap();
     assert!(

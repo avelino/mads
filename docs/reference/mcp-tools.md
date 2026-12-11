@@ -312,8 +312,8 @@ Creates or replaces one planned ad group.
 | `path2` | string | no | At most 15 characters. Needs `path1`. |
 | `keep_headlines` | string array | no | Headlines of the ad this ad group has now, kept word for word. Added after `headlines`, once each. A text the current ad does not have fails `E39`, and so does any keep with no current ad. |
 | `keep_descriptions` | string array | no | Same for descriptions. |
-| `headline_pins` | array | no | `{"text", "position"}`, position 1 to 3. The text must be one of the ad group's own headlines (`E38`, `E39`). A headline pinned to position 1 takes the place of the main keyword, so `E36` is skipped. |
-| `description_pins` | array | no | `{"text", "position"}`, position 1 or 2. |
+| `headline_pins` | array | no | `{"text", "position"}`, position 1 to 3, at most 2 positions (texts may share one). The text must be one of the ad group's own headlines (`E38`, `E39`). A headline pinned to position 1 takes the first slot and must have the main keyword in it (`E36`). A new pin needs 100 clicks and 10 conversions on the text in the Assets report (`E48`). |
+| `description_pins` | array | no | `{"text", "position"}`, position 1 or 2, at most 1 position. Same `E48` floor. |
 
 Replacing an ad group replaces its whole RSA. In `mads optimize` use `keep_*` to hold the winners and write only the replacements. A call that fails changes nothing.
 

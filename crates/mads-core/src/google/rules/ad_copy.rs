@@ -85,9 +85,11 @@ pub(super) fn same_ideas_within(out: &mut Vec<Issue>, items: &[String], path: &s
     same_ideas(out, items, &[], &BTreeSet::new(), path);
 }
 
-/// `E38` for a pin outside the positions Google has (headlines 1 to 3, descriptions 1 or 2) or a
-/// text pinned to two positions. `E39` for a pin of a text the ad group does not write itself:
-/// a kit text is shared by every ad group and never pinned in one.
+/// `E38` for a pin outside the positions Google has (headlines 1 to 3, descriptions 1 or 2), a
+/// text pinned to two positions, or every position pinned: one position stays free, so Google
+/// still has combinations to test. Several texts may share a position. `E39` for a pin of a text
+/// the ad group does not write itself: a kit text is shared by every ad group and never pinned
+/// in one.
 fn pins(out: &mut Vec<Issue>, rsa: &Rsa, at: &str) {
     let kinds: [(&str, &[Pin], &[String], u8); 2] = [
         (
@@ -131,6 +133,26 @@ fn pins(out: &mut Vec<Issue>, rsa: &Rsa, at: &str) {
                 out.push(Issue::error("E38", here, msg));
             }
         }
+        too_many_positions(out, list, max, &format!("{at}.{kind}_pins"), kind);
+    }
+}
+
+/// `E38` when the pins of one kind fill every position Google has for it. Pinning every position
+/// turns the ad into a fixed one: Google can no longer test combinations.
+fn too_many_positions(out: &mut Vec<Issue>, list: &[Pin], max: u8, at: &str, kind: &str) {
+    let used: BTreeSet<u8> = list
+        .iter()
+        .map(|p| p.position)
+        .filter(|p| (1..=max).contains(p))
+        .collect();
+    let cap = usize::from(max - 1);
+    if used.len() > cap {
+        let msg = format!(
+            "{} {kind} positions are pinned, at most {cap}: leave one position free so Google \
+             still tests combinations (texts may share a position)",
+            used.len()
+        );
+        out.push(Issue::error("E38", at.to_string(), msg));
     }
 }
 
@@ -177,13 +199,15 @@ fn short_headlines(out: &mut Vec<Issue>, ad: &MergedRsa, at: &str) {
     }
 }
 
-/// A headline pinned to position 1 is what shows first, and it is a proven winner the optimizer
-/// kept on purpose: it takes the place of the main keyword, and `E37` still asks for the keyword
-/// in other headlines. A pin at 2 or 3 leaves the first slot free, so the rule holds.
+/// A headline pinned to position 1 is what shows first, so it takes the place of `headlines[0]`
+/// only when it has the main keyword in it. A proven winner without the keyword goes to position
+/// 2. A pin at 2 or 3 leaves the first slot free, so the rule holds for `headlines[0]`.
 fn first_is_main_keyword(out: &mut Vec<Issue>, ag: &AdGroup, at: &str) {
-    if char_len(ag.main_keyword.trim()) > HEADLINE
-        || ag.rsa.headline_pins.iter().any(|p| p.position == 1)
-    {
+    if char_len(ag.main_keyword.trim()) > HEADLINE {
+        return;
+    }
+    if ag.rsa.headline_pins.iter().any(|p| p.position == 1) {
+        first_pins_have_main_keyword(out, ag, at);
         return;
     }
     let first = ag
@@ -199,6 +223,20 @@ fn first_is_main_keyword(out: &mut Vec<Issue>, ag: &AdGroup, at: &str) {
             ag.main_keyword
         );
         out.push(Issue::error("E36", format!("{at}.headlines[0]"), msg));
+    }
+}
+
+fn first_pins_have_main_keyword(out: &mut Vec<Issue>, ag: &AdGroup, at: &str) {
+    let key = fold(&ag.main_keyword);
+    for (i, p) in ag.rsa.headline_pins.iter().enumerate() {
+        if p.position == 1 && !contains_word_sequence(&fold(&p.text), &key) {
+            let msg = format!(
+                "'{}' is pinned to position 1 without the main keyword '{}': pin it to \
+                 position 2, position 1 is for a headline with the main keyword",
+                p.text, ag.main_keyword
+            );
+            out.push(Issue::error("E36", format!("{at}.headline_pins[{i}]"), msg));
+        }
     }
 }
 
@@ -578,7 +616,7 @@ mod tests {
             ),
             (
                 "E39 pin of a text the ad does not have",
-                |g| g.rsa.headline_pins = vec![pin("Texto que não existe", 1)],
+                |g| g.rsa.headline_pins = vec![pin("Texto que não existe", 2)],
                 &["E39"],
             ),
             (
@@ -592,12 +630,61 @@ mod tests {
                 &[],
             ),
             (
-                "E36 is skipped when a proven winner is pinned to position 1",
+                "a winner pinned to 1 that has the main keyword takes the first slot",
+                |g| {
+                    g.rsa.headlines.swap(0, 1);
+                    g.rsa.headline_pins = vec![pin("Passagem ônibus SP RJ", 1)];
+                },
+                &[],
+            ),
+            (
+                "E36 for a winner pinned to 1 without the main keyword",
                 |g| {
                     g.rsa.headlines.swap(0, 3);
                     g.rsa.headline_pins = vec![pin("Viaje de SP ao Rio", 1)];
                 },
+                &["E36"],
+            ),
+            (
+                "E36 for every text pinned to 1, the keyword one does not cover the other",
+                |g| {
+                    g.rsa.headline_pins =
+                        vec![pin("Ônibus SP RJ", 1), pin("Viaje de SP ao Rio", 1)];
+                },
+                &["E36"],
+            ),
+            (
+                "two headline positions pass, two texts may share one",
+                |g| {
+                    g.rsa.headline_pins = vec![
+                        pin("Ônibus SP RJ", 1),
+                        pin("Viaje de SP ao Rio", 2),
+                        pin("Embarque perto de casa", 2),
+                    ];
+                },
                 &[],
+            ),
+            (
+                "E38 all three headline positions pinned",
+                |g| {
+                    g.rsa.headline_pins = vec![
+                        pin("Ônibus SP RJ", 1),
+                        pin("Viaje de SP ao Rio", 2),
+                        pin("Embarque perto de casa", 3),
+                    ];
+                },
+                &["E38"],
+            ),
+            (
+                "E38 both description positions pinned",
+                |g| {
+                    g.rsa
+                        .descriptions
+                        .push("Compre online e embarque no centro.".into());
+                    let d = g.rsa.descriptions.clone();
+                    g.rsa.description_pins = vec![pin(&d[0], 1), pin(&d[1], 2)];
+                },
+                &["E38"],
             ),
             (
                 "E36 still fires when the pin holds another position",
@@ -625,6 +712,31 @@ mod tests {
         let e38 = issues.iter().find(|i| i.code == "E38").unwrap();
         assert_eq!(e38.path, "ad_groups[0].rsa.headline_pins[0]");
         assert!(e38.message.contains("1 to 3"), "{}", e38.message);
+    }
+
+    #[test]
+    fn e36_for_a_pinned_winner_says_to_pin_it_to_2() {
+        let (mut ag, k) = (group(), kit());
+        ag.rsa.headlines.swap(0, 3);
+        ag.rsa.headline_pins = vec![pin("Viaje de SP ao Rio", 1)];
+        let issues = merged_ad(&ag, &k, Intent::Catalog, "ad_groups[0]");
+        let e36 = issues.iter().find(|i| i.code == "E36").unwrap();
+        assert_eq!(e36.path, "ad_groups[0].rsa.headline_pins[0]");
+        assert!(e36.message.contains("position 2"), "{}", e36.message);
+    }
+
+    #[test]
+    fn e38_for_too_many_positions_names_the_cap() {
+        let (mut ag, k) = (group(), kit());
+        ag.rsa.headline_pins = vec![
+            pin("Ônibus SP RJ", 1),
+            pin("Viaje de SP ao Rio", 2),
+            pin("Embarque perto de casa", 3),
+        ];
+        let issues = merged_ad(&ag, &k, Intent::Catalog, "ad_groups[0]");
+        let e38 = issues.iter().find(|i| i.code == "E38").unwrap();
+        assert_eq!(e38.path, "ad_groups[0].rsa.headline_pins");
+        assert!(e38.message.contains("at most 2"), "{}", e38.message);
     }
 
     #[test]

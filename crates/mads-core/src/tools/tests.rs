@@ -416,6 +416,125 @@ async fn set_account_plan_resolves_urls_and_slugs() {
 }
 
 #[tokio::test]
+async fn a_search_plan_takes_maximize_clicks_with_or_without_a_cap() {
+    for (cap, want) in [
+        (Some(1.2), Some(crate::money::Cents(120))),
+        (Some(3.0), Some(crate::money::Cents(300))),
+        (None, None),
+    ] {
+        let ws = shared();
+        let t = plan_tools(&ws).await;
+        assert!(!t.call("set_brand_kit", brand_kit_args()).await.is_error);
+        let mut p = plan_args();
+        p["campaigns"][0]["bid_strategy"] = json!({"type": "maximize_clicks"});
+        if let Some(cap) = cap {
+            p["campaigns"][0]["bid_strategy"]["max_cpc"] = json!(cap);
+        }
+        let out = t.call("set_account_plan", p).await;
+        assert!(!out.is_error, "{cap:?}: {}", out.content);
+        let w = ws.lock().await;
+        assert_eq!(
+            w.account.campaigns[0].bid_strategy,
+            crate::google::BidStrategy::MaximizeClicks { max_cpc: want }
+        );
+        assert_eq!(
+            w.account.campaigns[1].bid_strategy,
+            crate::google::BidStrategy::ManualCpc
+        );
+    }
+}
+
+#[test]
+fn the_cap_is_an_optional_plain_number_in_the_schema() {
+    let spec = plan::specs()
+        .into_iter()
+        .find(|s| s.name == "set_account_plan")
+        .unwrap();
+    let text = spec.input_schema.to_string();
+    let bid = &spec.input_schema["properties"]["campaigns"]["items"]["properties"]["bid_strategy"];
+    assert_eq!(bid["properties"]["max_cpc"]["type"], "number", "{text}");
+    assert!(
+        bid["properties"]["max_cpc"].get("default").is_none(),
+        "{text}"
+    );
+    let required = bid["required"].as_array().unwrap();
+    assert!(!required.iter().any(|r| r == "max_cpc"), "{text}");
+}
+
+#[tokio::test]
+async fn a_bad_cpc_cap_is_refused_and_keeps_state() {
+    let ws = planned().await;
+    let t = plan_tools(&ws).await;
+    let before = ws.lock().await.account.clone();
+    let cases: Vec<(&str, Value, &str, &str)> = vec![
+        ("zero", json!(0), "E11", "campaigns[0].bid_strategy.max_cpc"),
+        (
+            "negative",
+            json!(-1),
+            "E11",
+            "campaigns[0].bid_strategy.max_cpc",
+        ),
+        (
+            "three decimals",
+            json!(1.234),
+            "E11",
+            "campaigns[0].bid_strategy.max_cpc",
+        ),
+        (
+            "above budget.max_cpc",
+            json!(3.01),
+            "E11",
+            "campaigns[0].bid_strategy",
+        ),
+    ];
+    for (label, cap, code, path) in cases {
+        let mut p = plan_args();
+        p["campaigns"][0]["bid_strategy"] = json!({"type": "maximize_clicks", "max_cpc": cap});
+        let out = t.call("set_account_plan", p).await;
+        assert!(out.is_error, "{label}");
+        assert!(
+            error_codes(&out).contains(&code.to_string()),
+            "{label}: {}",
+            out.content
+        );
+        assert!(
+            out.content.to_string().contains(path),
+            "{label}: {}",
+            out.content
+        );
+        assert_eq!(
+            ws.lock().await.account,
+            before,
+            "{label} mutated the workspace"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_cpc_cap_outside_search_maximize_clicks_is_unsupported() {
+    let ws = planned().await;
+    let t = plan_tools(&ws).await;
+    let before = ws.lock().await.account.clone();
+    let mut p = plan_args();
+    p["campaigns"][0]["bid_strategy"] = json!({"type": "manual_cpc", "max_cpc": 1.2});
+    let out = t.call("set_account_plan", p).await;
+    assert!(out.is_error);
+    assert!(
+        error_codes(&out).contains(&"UNSUPPORTED".to_string()),
+        "{}",
+        out.content
+    );
+    assert!(
+        out.content
+            .to_string()
+            .contains("campaigns[0].bid_strategy.max_cpc"),
+        "{}",
+        out.content
+    );
+    assert_eq!(ws.lock().await.account, before);
+}
+
+#[tokio::test]
 async fn set_account_plan_rejects_bad_plans_and_keeps_state() {
     let ws = planned().await;
     let t = plan_tools(&ws).await;
@@ -440,7 +559,7 @@ async fn set_account_plan_rejects_bad_plans_and_keeps_state() {
         ),
         (
             "unsupported bid",
-            Box::new(|p| p["campaigns"][0]["bid_strategy"]["type"] = json!("maximize_clicks")),
+            Box::new(|p| p["campaigns"][0]["bid_strategy"]["type"] = json!("maximize_conversions")),
             "UNSUPPORTED",
         ),
         (

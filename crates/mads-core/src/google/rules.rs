@@ -397,7 +397,10 @@ impl<'a> Rules<'a> {
             _ => {}
         }
         let fits = match c.kind {
-            CampaignKind::Search => c.bid_strategy == BidStrategy::ManualCpc,
+            CampaignKind::Search => matches!(
+                c.bid_strategy,
+                BidStrategy::ManualCpc | BidStrategy::MaximizeClicks { .. }
+            ),
             CampaignKind::PerformanceMax => c.bid_strategy == BidStrategy::MaximizeConversions,
             CampaignKind::DemandGen => c.bid_strategy != BidStrategy::ManualCpc,
             CampaignKind::AppInstalls => c.bid_strategy == BidStrategy::MaximizeConversions,
@@ -1351,6 +1354,19 @@ mod tests {
                 .iter()
                 .all(|i| i.code != "E10")
         );
+    }
+
+    #[test]
+    fn e17_search_takes_manual_cpc_or_maximize_clicks() {
+        let mut a = account();
+        a.campaigns[0].bid_strategy = BidStrategy::MaximizeClicks { max_cpc: None };
+        assert!(run(&a).iter().all(|i| i.code != "E17"));
+        a.campaigns[0].bid_strategy = BidStrategy::MaximizeClicks {
+            max_cpc: Some(Cents(150)),
+        };
+        assert!(run(&a).iter().all(|i| i.code != "E17"));
+        a.campaigns[0].bid_strategy = BidStrategy::MaximizeConversions;
+        assert_has(&a, "E17");
     }
 
     #[test]

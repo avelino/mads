@@ -87,9 +87,14 @@ struct PlanCampaign {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct PlanBid {
-    /// search: manual_cpc. performance_max: maximize_conversions. demand_gen: maximize_clicks or maximize_conversions.
+    /// search: manual_cpc, or maximize_clicks when the business has no conversion tracking or no
+    /// conversion yet. performance_max: maximize_conversions. demand_gen: maximize_clicks or maximize_conversions.
     #[serde(rename = "type")]
     kind: PlanBidType,
+    /// search maximize_clicks only: the highest CPC Google may bid, in currency units. Leave out for no cap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "f64")]
+    max_cpc: Option<f64>,
 }
 
 #[derive(Deserialize, JsonSchema, Default, Clone, Copy)]
@@ -425,12 +430,30 @@ async fn set_account_plan(t: &MissionTools, a: SetAccountPlanArgs) -> ToolOutput
     ToolOutput::ok(json!({"campaigns": overview}), &warnings, summary)
 }
 
-fn bid_of(kind: PlanBidType) -> BidStrategy {
+fn bid_of(kind: PlanBidType, max_cpc: Option<Cents>) -> BidStrategy {
     match kind {
         PlanBidType::ManualCpc => BidStrategy::ManualCpc,
-        PlanBidType::MaximizeClicks => BidStrategy::MaximizeClicks { max_cpc: None },
+        PlanBidType::MaximizeClicks => BidStrategy::MaximizeClicks { max_cpc },
         PlanBidType::MaximizeConversions => BidStrategy::MaximizeConversions,
     }
+}
+
+/// The cap of a Search maximize_clicks campaign. A cap anywhere else is refused: Demand Gen and
+/// the other formats take no CPC limit.
+fn bid_cap(c: &PlanCampaign, path: &str, issues: &mut Vec<Issue>) -> Option<Cents> {
+    let raw = c.bid_strategy.max_cpc?;
+    let at = format!("{path}.bid_strategy.max_cpc");
+    if c.kind != CampaignKind::Search || c.bid_strategy.kind != PlanBidType::MaximizeClicks {
+        let msg = "max_cpc only applies to a search campaign with maximize_clicks";
+        issues.push(Issue::error("UNSUPPORTED", at, msg));
+        return None;
+    }
+    let cap = Cents::from_f64(raw);
+    if cap.is_none() {
+        let msg = format!("{raw} must be greater than 0 with at most 2 decimals");
+        issues.push(Issue::error("E11", at, msg));
+    }
+    cap
 }
 
 fn check_kind(
@@ -439,8 +462,8 @@ fn check_kind(
     images_unavailable: Option<&str>,
     issues: &mut Vec<Issue>,
 ) {
-    if c.kind == CampaignKind::Search && c.bid_strategy.kind != PlanBidType::ManualCpc {
-        let msg = "search campaigns take only manual_cpc until the Google Ads bulk templates are verified";
+    if c.kind == CampaignKind::Search && c.bid_strategy.kind == PlanBidType::MaximizeConversions {
+        let msg = "search campaigns take manual_cpc or maximize_clicks, not maximize_conversions";
         issues.push(Issue::error(
             "UNSUPPORTED",
             format!("{path}.bid_strategy.type"),
@@ -471,6 +494,7 @@ fn build_campaign(
         Cents(0)
     });
     check_kind(&c, &path, images_unavailable, issues);
+    let max_cpc = bid_cap(&c, &path, issues);
     let slug = slugify(&c.name);
     if slug.is_empty() {
         issues.push(Issue::error(
@@ -496,7 +520,7 @@ fn build_campaign(
         slug,
         intent: c.intent,
         daily_budget,
-        bid_strategy: bid_of(c.bid_strategy.kind),
+        bid_strategy: bid_of(c.bid_strategy.kind, max_cpc),
         rationale: c.rationale,
         planned_ad_groups: planned,
         ad_groups: Vec::new(),

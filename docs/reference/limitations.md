@@ -21,7 +21,7 @@ Other pages link here for these facts. Nothing else keeps a copy.
 
 | Campaign kind | Accepted bid strategy | Otherwise |
 |---|---|---|
-| Search | `manual_cpc` | The plan tool returns `UNSUPPORTED`. Validation returns `E17`. |
+| Search | `manual_cpc`, or `maximize_clicks` with an optional `max_cpc` cap | `maximize_conversions` returns `UNSUPPORTED` from the plan tool and `E17` from validation. |
 | Performance Max | `maximize_conversions` | `E17` |
 | Demand Gen | `maximize_clicks` or `maximize_conversions` | `E17` |
 | App installs | `maximize_conversions` | `E17` |
@@ -33,6 +33,7 @@ Other pages link here for these facts. Nothing else keeps a copy.
 | Limit | Detail |
 |---|---|
 | Bulk CSVs hold Search only | Performance Max, Demand Gen and App campaigns exist only in `editor/account.csv`. See [Bulk upload format](bulk-upload-format.md). |
+| Search Maximize clicks is Editor only | A Search campaign on `maximize_clicks` is written to `editor/account.csv` with its `max_cpc` in `Max CPC Bid Limit`. The web bulk upload has no verified column for the cap, so `bulk/` leaves the campaign out with `W17`. The automation package (`--layout drive-folders`) cannot carry it and refuses it with `E17`. |
 | Campaign negatives are expanded | The campaign negative list is written as ad group negatives in every ad group row of `4-negative-keywords.csv`, not as campaign rows. |
 | Places | `business.locations` takes 1 to 10 entries for the whole account. Every campaign targets the same places. The bulk file puts them in one cell of `1-campaign.csv`, separated by `;`. See [business.toml](business-toml.md). |
 | In-app action goal | An app with `optimize_for = "in_app_actions"` writes `Campaign optimization` as `In-app actions`, plus `Conversion action` and `Target CPA`, in the Editor file. Only `Installs` was checked against a real Editor export, so these names are unverified. The drive-folders package ignores the goal. See [Editor file](editor-file.md). |

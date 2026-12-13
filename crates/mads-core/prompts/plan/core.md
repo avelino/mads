@@ -39,7 +39,7 @@ When `get_business` has `required_formats`, the advertiser chose them: plan at l
 
 For an image campaign, `ad_groups` are its asset groups: one per audience or theme (one product line, one use case, one entity), with the same `entity_ids` and `final_url` rules as ad groups. Plan 1 to 3 asset groups per image campaign: every asset group needs its own pictures, and pictures cost money.
 
-Bidding by format: `search` takes `manual_cpc`. `performance_max` takes `maximize_conversions`. `demand_gen` takes `maximize_clicks`, or `maximize_conversions` when conversions are tracked.
+Bidding by format: `search` takes `manual_cpc`, or `maximize_clicks` with a `max_cpc` cap when the business has no conversion tracking or no conversion yet. `performance_max` takes `maximize_conversions`. `demand_gen` takes `maximize_clicks`, or `maximize_conversions` when conversions are tracked.
 
 ## Return on the budget
 

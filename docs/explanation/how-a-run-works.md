@@ -130,7 +130,7 @@ Image campaigns have asset groups instead of ad groups, and their pictures are d
 
 ## Bids
 
-Search campaigns take only `manual_cpc`. The plan tool refuses the other strategies with `UNSUPPORTED`. Maximize clicks and maximize conversions are not accepted on Search yet.
+Search campaigns take `manual_cpc`, or `maximize_clicks` with an optional `max_cpc` cap for a business with no conversion tracking or no conversion yet. The plan tool refuses `maximize_conversions` on Search with `UNSUPPORTED`. A Search Maximize clicks campaign is written to `editor/account.csv` only: `bulk/` leaves it out with `W17`, and `--layout drive-folders` refuses it with `E17`.
 
 Each Search ad group gets a `default_cpc` and a `cpc_rationale`. These are estimates. mads has no auction data, no Keyword Planner volumes and no history. A keyword under the [first page bid estimate](https://support.google.com/google-ads/answer/105665?hl=en) stays active but [does not reach the first page](https://support.google.com/google-ads/answer/2453978?hl=en). So the prompt asks for what searches of that kind cost, below `budget.max_cpc` when it is set.
 

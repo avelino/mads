@@ -45,7 +45,7 @@ The `E` and `W` codes are in [Validation rules](validation-rules.md). These code
 | `LIMIT` | The mission made more than `--max-turns` times 4 calls, or `fetch_page` hit the page limit. |
 | `NOT_FOUND` | The campaign is gone from the plan, `get_ad_group_performance` ran on a campaign with no live data, or it got a group neither the run nor the reports know. |
 | `LIVE_DETAIL` | In `mads optimize`, `upsert_ad_group` or `upsert_asset_group` got a group that ran before the mission read it with `get_ad_group_performance`. |
-| `UNSUPPORTED` | `set_account_plan` got a Search campaign with a bid strategy other than `manual_cpc`, or an image or App campaign the run cannot build. |
+| `UNSUPPORTED` | `set_account_plan` got a Search campaign with `maximize_conversions`, a `max_cpc` on anything but a Search `maximize_clicks`, or an image or App campaign the run cannot build. |
 | `NO_IMAGE_REASON` | Image campaigns are available and the plan has none and no rationale contains `No image campaign:`. |
 | `NO_APP_REASON` | The app is available and the plan has no `app_installs` campaign and no rationale contains `No app campaign:`. |
 | `PERSIST` | The workspace could not be saved to disk. |
@@ -116,7 +116,7 @@ The `reason` of `image_campaigns` and `app_campaigns` is one of these.
 
 | Kind | Bid strategies | Needs |
 |---|---|---|
-| `search` | `manual_cpc` | none |
+| `search` | `manual_cpc`, `maximize_clicks` | none |
 | `performance_max` | `maximize_conversions` | `conversion_tracking` |
 | `demand_gen` | `maximize_clicks`, `maximize_conversions` | none |
 | `app_installs` | `maximize_conversions` | `[app]` in `business.toml` |
@@ -199,7 +199,7 @@ Each campaign.
 | `kind` | string | no | `search` (default), `performance_max`, `demand_gen` or `app_installs`. |
 | `intent` | string | yes | `brand`, `catalog`, `generic` or `competitor`. |
 | `daily_budget` | number | yes | Currency units, at most 2 decimals. All campaigns sum to `budget.daily`. |
-| `bid_strategy` | object | yes | `{"type": "manual_cpc"}`, `{"type": "maximize_clicks"}` or `{"type": "maximize_conversions"}`. |
+| `bid_strategy` | object | yes | `{"type": "manual_cpc"}`, `{"type": "maximize_clicks"}` or `{"type": "maximize_conversions"}`. A Search `maximize_clicks` also takes `max_cpc`, a number in currency units above 0 with at most 2 decimals and at most `budget.max_cpc`, as in `{"type": "maximize_clicks", "max_cpc": 1.2}`. Leave it out for no cap. |
 | `rationale` | string | yes | Why this budget share and bidding. |
 | `app_store` | string | no | `app_installs` only. `google_play`, `app_store` or `auto` (default). |
 | `ad_groups` | array | yes | Planned ad groups of a Search campaign, planned asset groups of an image or App campaign. |
@@ -221,7 +221,7 @@ Result.
 {"campaigns": [{"name": "Vinellu - Marca", "slug": "vinellu-marca", "ad_groups": 1}]}
 ```
 
-Codes: `E01`, `E06`, `E07`, `E10`, `E12`, `E13`, `E17`, `E18`, `E21`, `E22`, `E24`, `E25`, `E27`, `E30`, `E31`, `E33`, `E41`, `E42`, `E43`, `E44`, `E45`, `E46`, `E47`, `UNSUPPORTED`, `NO_IMAGE_REASON`, `NO_APP_REASON`. Warning `W14`. `E25`, `E27`, `E31`, `E41`, `E42`, `E43`, `E44`, `E45` and `E46` apply only in `mads optimize`, `E45` only with `--no-new-campaigns`, `E46` only when `guardrails.final_url_set` is set, and `E41` to `E44` only when `[guardrails]` sets them. With a strategy, `E33` becomes `W14` in `mads optimize`, and the plan is stored.
+Codes: `E01`, `E06`, `E07`, `E10`, `E11`, `E12`, `E13`, `E17`, `E18`, `E21`, `E22`, `E24`, `E25`, `E27`, `E30`, `E31`, `E33`, `E41`, `E42`, `E43`, `E44`, `E45`, `E46`, `E47`, `UNSUPPORTED`, `NO_IMAGE_REASON`, `NO_APP_REASON`. Warning `W14`. `E25`, `E27`, `E31`, `E41`, `E42`, `E43`, `E44`, `E45` and `E46` apply only in `mads optimize`, `E45` only with `--no-new-campaigns`, `E46` only when `guardrails.final_url_set` is set, and `E41` to `E44` only when `[guardrails]` sets them. With a strategy, `E33` becomes `W14` in `mads optimize`, and the plan is stored.
 
 ### finish
 

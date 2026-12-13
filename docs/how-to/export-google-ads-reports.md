@@ -41,6 +41,14 @@ A file with the right header but no metric columns is read, and its numbers come
 
 Export the Assets and Ads reports to let `mads optimize` work on the ads. The Assets report is the one that rates each text, for Search ads, image campaigns and App campaigns. The Ads report shows what each ad runs, with its pins. It must list every ad type: responsive search, Demand Gen image and video, and App. For a Demand Gen or App group that gets a new ad, the `Paused` row names the live ads this report lists, with their page and texts, because Editor matches an ad by its content. If the report has no ad for the campaign, the row repeats the ad of the last run, which can be on another page and miss the live ad. The report then warns that the live ads of that campaign are unknown. Without them the ad texts are rebuilt with no rating to go on. The column names for pins, asset status and ad strength are our best knowledge of Google's export and were not checked against a real file. If a column is missing from your file, the numbers come out empty and the file is still read.
 
+### App ads in the Ads report
+
+An App ad has no final URL, because it sends people to the store. Its row has an empty `Final URL` or `--`. mads reads the row anyway and writes no URL on the `Paused` row it builds from it. It reads the same columns as for other ads: Campaign, Ad group, Ad status, Ad ID, Ad type, the headline and description columns and the numbers. A row with no texts is kept too. Then the `Paused` row has no texts and Editor may not match the live ad.
+
+To get App campaigns in the file, export the Ads table from the view of all campaigns, with no filter on campaign type. Check that the file has a row for each App campaign. If it has none, the run report warns that the Ads report lists no ad for the campaign.
+
+Not verified against a real export: the `Ad type` label of an App ad and whether Google fills the headline and description columns for it. mads does not depend on the label.
+
 ## Check it worked
 
 Run `mads optimize` with `--reports <folder>`. It prints what it found before the missions start. Read these lines first. Press Ctrl+C if any of them is wrong.

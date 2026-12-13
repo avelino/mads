@@ -421,15 +421,7 @@ fn only_group_writes_rows_for_that_group_and_nothing_else() {
         .filter(|r| cell(r, "Status") == "Paused")
         .map(|r| cell(r, "Ad type"))
         .collect();
-    assert_eq!(paused.len(), 2, "{rows:?}");
-    assert!(
-        paused.contains(&"Demand Gen image ad".to_string()),
-        "{paused:?}"
-    );
-    assert!(
-        paused.contains(&"Demand Gen video ad".to_string()),
-        "{paused:?}"
-    );
+    assert_eq!(paused, vec!["Demand Gen image ad".to_string()], "{rows:?}");
     assert!(
         rows.iter()
             .any(|r| cell(r, "Status") == "Enabled" && cell(r, "Headline 1") == "New headline")

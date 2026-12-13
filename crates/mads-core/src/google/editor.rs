@@ -233,11 +233,13 @@ pub(crate) enum Dropped<'a> {
     /// The same for the ads of an App or Demand Gen ad group. `group` is the baseline's. `live`
     /// holds the enabled ads the Ads report lists for the group that the import pauses, with the
     /// page and texts they run on. Empty when the reports have no ad for the group: the paused
-    /// row then names the ad of the baseline.
+    /// row then names the ad of the baseline. `kept` holds the live Demand Gen ads the Editor
+    /// file cannot write (video, carousel): they keep serving with no row. Empty for App.
     AssetAd {
         campaign: &'a Campaign,
         group: &'a AssetGroup,
         live: Vec<&'a AdPerf>,
+        kept: Vec<&'a AdPerf>,
     },
     /// The ad of a kept App ad group that converts and whose only finding is texts rated Low: the
     /// rewrite is left out of the files and nothing is paused. `group` is the baseline's. The
@@ -582,7 +584,9 @@ fn dropped_in<'a>(
 /// What the import does to the ad of a kept App or Demand Gen group. The ads to pause are the
 /// enabled ones the Ads report lists, not the baseline's, which can be on another page. They are
 /// paused only when the plan rewrote the ad (`replaced_asset_ad`). A live ad that is the new ad
-/// stays, and a plan that leaves the ad alone pauses nothing.
+/// stays, and a plan that leaves the ad alone pauses nothing. On Demand Gen the Editor file
+/// writes only an image ad, so a live video or carousel ad is not paused: it keeps serving and
+/// goes to `kept`.
 fn asset_ad_drop<'a>(
     live: &'a Live,
     (old, c): (&'a Campaign, &'a Campaign),
@@ -590,15 +594,19 @@ fn asset_ad_drop<'a>(
     kept: &AssetGroup,
 ) -> Option<Dropped<'a>> {
     let reported = live_asset_ads(live, &old.name, &g.name);
-    let others: Vec<&AdPerf> = reported
+    let (writable, kept_ads): (Vec<&AdPerf>, Vec<&AdPerf>) = reported
         .iter()
         .copied()
+        .partition(|ad| editor_writes(c.kind, ad));
+    let others: Vec<&AdPerf> = writable
+        .into_iter()
         .filter(|ad| !is_new_asset_ad(ad, kept))
         .collect();
     let item = |live: Vec<&'a AdPerf>| Dropped::AssetAd {
         campaign: c,
         group: g,
         live,
+        kept: kept_ads,
     };
     if replaced_asset_ad(c.kind, g, kept) {
         let edited = c.kind == CampaignKind::AppInstalls && app_ad_edited(live, &old.name, g);
@@ -613,6 +621,13 @@ fn asset_ad_drop<'a>(
         return (reported.is_empty() || !others.is_empty()).then(|| item(others));
     }
     None
+}
+
+/// Whether the Editor file can write an ad of this type, so that the import can replace it. On
+/// Demand Gen it writes only the image ad. An empty or unknown type counts as an image ad.
+fn editor_writes(kind: CampaignKind, ad: &AdPerf) -> bool {
+    kind != CampaignKind::DemandGen
+        || editor_asset_ad_type(kind, &ad.ad_type) == "Demand Gen image ad"
 }
 
 /// The Editor `Ad type` of an App or Demand Gen ad. The labels for video and carousel ads are
@@ -1075,6 +1090,7 @@ impl Ctx<'_> {
                         campaign,
                         group,
                         live,
+                        ..
                     } => return self.asset_ad_pauses(campaign, group, &live),
                 }]
             })
@@ -2719,13 +2735,71 @@ mod tests {
 
     fn assert_pauses_the_live_ads(rows: &[BTreeMap<String, String>]) {
         let paused = paused_of(rows);
-        assert_eq!(paused.len(), 2, "one Paused row per live ad: {rows:?}");
-        for (row, (kind, id)) in paused.iter().zip([("image", "1001"), ("video", "1002")]) {
-            assert_eq!(cell(row, "Ad type"), format!("Demand Gen {kind} ad"));
-            assert_eq!(cell(row, "Final URL"), "https://vinellu.com/comunidade");
-            assert_eq!(cell(row, "Headline 1"), format!("Comunidade H{id}"));
-            assert_eq!(cell(row, "Description 1"), format!("Comunidade D{id}"));
-            assert!(!row.contains_key("Ad ID"), "{row:?}");
+        assert_eq!(
+            paused.len(),
+            1,
+            "only the live image ad is paused: {rows:?}"
+        );
+        let row = paused[0];
+        assert_eq!(cell(row, "Ad type"), "Demand Gen image ad");
+        assert_eq!(cell(row, "Final URL"), "https://vinellu.com/comunidade");
+        assert_eq!(cell(row, "Headline 1"), "Comunidade H1001");
+        assert_eq!(cell(row, "Description 1"), "Comunidade D1001");
+        assert!(!row.contains_key("Ad ID"), "{row:?}");
+        assert!(
+            rows.iter()
+                .all(|r| cell(r, "Ad type") != "Demand Gen video ad"),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_demand_gen_rewrite_pauses_only_the_live_image_ad() {
+        let base = comunidade_base();
+        let new = feed_account("https://vinellu.com/ofertas");
+        let rows = ad_rows(&new, &base);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_pauses_the_live_ads(&rows);
+        let enabled = rows
+            .iter()
+            .filter(|r| cell(r, "Status") == "Enabled")
+            .count();
+        assert_eq!(enabled, 1, "{rows:?}");
+        let ids = |ads: &[&AdPerf]| ads.iter().map(|a| a.id.clone()).collect::<Vec<_>>();
+        let items = dropped_items(&base, &Guardrails::default(), &new);
+        let asset: Vec<_> = items
+            .iter()
+            .filter_map(|d| match d {
+                Dropped::AssetAd { live, kept, .. } => Some((ids(live), ids(kept))),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            asset,
+            vec![(vec!["1001".to_string()], vec!["1002".to_string()])]
+        );
+    }
+
+    #[test]
+    fn a_demand_gen_rewrite_with_only_a_video_or_carousel_ad_live_pauses_nothing() {
+        for ad_type in ["Demand Gen video ad", "Demand Gen carousel ad"] {
+            let mut base = feed_live(feed_on("https://vinellu.com"));
+            let on = "https://vinellu.com/comunidade";
+            set_live_ads(
+                &mut base,
+                vec![live_ad("1002", ad_type, on, LiveStatus::Enabled)],
+            );
+            let new = feed_account("https://vinellu.com/ofertas");
+            let rows = ad_rows(&new, &base);
+            assert!(paused_of(&rows).is_empty(), "{ad_type}: {rows:?}");
+            assert_eq!(rows.len(), 1, "{ad_type}: {rows:?}");
+            assert_eq!(cell(&rows[0], "Status"), "Enabled");
+            assert_eq!(cell(&rows[0], "Ad type"), "Demand Gen image ad");
+            let items = dropped_items(&base, &Guardrails::default(), &new);
+            assert!(
+                !items.iter().any(|d| matches!(d, Dropped::AssetAd { .. })),
+                "{ad_type}: {items:?}"
+            );
         }
     }
 
@@ -2737,7 +2811,7 @@ mod tests {
             "https://vinellu.com/ofertas",
         ] {
             let rows = ad_rows(&feed_account(url), &base);
-            assert_eq!(rows.len(), 3, "{rows:?}");
+            assert_eq!(rows.len(), 2, "{rows:?}");
             assert_pauses_the_live_ads(&rows);
             let new = rows
                 .iter()

@@ -27,13 +27,14 @@ Every report has one status line under the title. The status comes from the exit
 | 7 | Budget and bids | Always. |
 | 8 | Strategy | The run follows a strategy. |
 | 9 | Changes | `mads optimize` runs only. |
-| 10 | Validation | Always. |
-| 11 | URL check | Always. |
-| 12 | Restricted categories | `business.toml` lists a restricted category. |
-| 13 | Images | The account has a campaign that is not Search. |
-| 14 | Usage | Always. |
-| 15 | How to import | Always. |
-| 16 | After launch | Always. |
+| 10 | Ad pins | The account has a Search ad group whose ad the files write. |
+| 11 | Validation | Always. |
+| 12 | URL check | Always. |
+| 13 | Restricted categories | `business.toml` lists a restricted category. |
+| 14 | Images | The account has a campaign that is not Search. |
+| 15 | Usage | Always. |
+| 16 | How to import | Always. |
+| 17 | After launch | Always. |
 
 ## Import notice
 
@@ -120,6 +121,10 @@ Compares the new account with the account that ran. One block per campaign.
 | `**<name>**: dropped, paused by the Editor import.` | The plan no longer has it. |
 | `**<name>**: outside this run, paused by the import (--pause-outside-run).` | Written only with that flag. |
 | `**<name>**: outside this run, daily budget <old> to <new> by the import (--outside-budget).` | Written only with that flag. When the reports give no budget for the campaign, the line reads `daily budget set to <new>`. The campaign is left out of the list of campaigns left as they are. |
+
+## Ad pins
+
+One line per Search ad group whose ad the files write, with each pinned text and its position: `<group>: headline "<text>" at <n>, description "<text>" at <n>`. A group with no pins reads `<group>: no pins`. With more than 3 such groups, one line lists them: `No pins: <group>, <group>`. A group whose new ad is held back (see Changes) is left out. The section is placed after Changes, or after Strategy when the run is not an optimize run.
 
 ## Validation
 

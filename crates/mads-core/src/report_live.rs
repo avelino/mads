@@ -1038,6 +1038,27 @@ mod tests {
     }
 
     #[test]
+    fn ad_pins_list_every_written_ad_and_changes_keeps_the_diff() {
+        let (live, mut acc) = replaced_ad_fixture();
+        let mut kept = group("brancos", 90, vec![]);
+        kept.rsa.description_pins = vec![crate::google::Pin {
+            text: "Same description".into(),
+            position: 2,
+        }];
+        acc.campaigns[0].ad_groups.push(kept);
+        let mut md = String::new();
+        crate::report::ad_pins_section(&mut md, &acc, &[]);
+        assert!(md.contains("- tintos: headline \"Keep\" at 1"), "{md}");
+        assert!(
+            md.contains("- brancos: description \"Same description\" at 2"),
+            "{md}"
+        );
+        let mut md = String::new();
+        changes(&mut md, &live, &acc, false, &Guardrails::default());
+        assert!(md.contains("tintos: headline pins `Keep` at 1"), "{md}");
+    }
+
+    #[test]
     fn a_replaced_ad_lists_each_text_and_says_the_new_ad_runs_next_to_the_old_one() {
         let (live, acc) = replaced_ad_fixture();
         let mut md = String::new();

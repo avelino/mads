@@ -1455,6 +1455,16 @@ mod tests {
     }
 
     #[test]
+    fn a_replaced_demand_gen_group_with_only_a_carousel_ad_says_it_stays_on() {
+        use crate::perf::LiveStatus::Enabled;
+        let md = feed_with_ads(vec![dg_ad("103", "Demand Gen carousel ad", Enabled)]);
+        let stays = "loja: the live Demand Gen carousel ad on https://example.com/app (ad id 103) stays on, because the Editor file cannot write that ad type";
+        assert!(md.contains(stays), "{md}");
+        assert!(!md.contains("is paused by the import"), "{md}");
+        assert!(!md.contains("names the ad of the last run"), "{md}");
+    }
+
+    #[test]
     fn a_replaced_app_group_still_pauses_its_video_ad() {
         use crate::{google::CampaignKind::AppInstalls, perf::LiveStatus::Enabled};
         let (mut live, mut acc) = fixture();

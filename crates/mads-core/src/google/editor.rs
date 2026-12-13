@@ -233,8 +233,9 @@ pub(crate) enum Dropped<'a> {
     /// The same for the ads of an App or Demand Gen ad group. `group` is the baseline's. `live`
     /// holds the enabled ads the Ads report lists for the group that the import pauses, with the
     /// page and texts they run on. Empty when the reports have no ad for the group: the paused
-    /// row then names the ad of the baseline. `kept` holds the live Demand Gen ads the Editor
-    /// file cannot write (video, carousel): they keep serving with no row. Empty for App.
+    /// row then names the ad of the baseline, unless `kept` has ads. `kept` holds the live Demand
+    /// Gen ads the Editor file cannot write (video, carousel): they keep serving with no row.
+    /// Empty for App. An empty `live` with a non-empty `kept` pauses nothing.
     AssetAd {
         campaign: &'a Campaign,
         group: &'a AssetGroup,
@@ -586,7 +587,8 @@ fn dropped_in<'a>(
 /// paused only when the plan rewrote the ad (`replaced_asset_ad`). A live ad that is the new ad
 /// stays, and a plan that leaves the ad alone pauses nothing. On Demand Gen the Editor file
 /// writes only an image ad, so a live video or carousel ad is not paused: it keeps serving and
-/// goes to `kept`.
+/// goes to `kept`, and a group whose only live ads are of those types still gets an item with an
+/// empty `live`, so the report can say they stay on.
 fn asset_ad_drop<'a>(
     live: &'a Live,
     (old, c): (&'a Campaign, &'a Campaign),
@@ -602,6 +604,7 @@ fn asset_ad_drop<'a>(
         .into_iter()
         .filter(|ad| !is_new_asset_ad(ad, kept))
         .collect();
+    let needed = reported.is_empty() || !others.is_empty() || !kept_ads.is_empty();
     let item = |live: Vec<&'a AdPerf>| Dropped::AssetAd {
         campaign: c,
         group: g,
@@ -618,7 +621,7 @@ fn asset_ad_drop<'a>(
             });
         }
         // Reports that list ads, all of them the new one: nothing is left to pause.
-        return (reported.is_empty() || !others.is_empty()).then(|| item(others));
+        return needed.then(|| item(others));
     }
     None
 }
@@ -1090,8 +1093,8 @@ impl Ctx<'_> {
                         campaign,
                         group,
                         live,
-                        ..
-                    } => return self.asset_ad_pauses(campaign, group, &live),
+                        kept,
+                    } => return self.asset_ad_pauses(campaign, group, (&live, &kept)),
                 }]
             })
             .collect();
@@ -1282,10 +1285,20 @@ impl Ctx<'_> {
     }
 
     /// The rows that pause the ad of an App or Demand Gen group: one per live ad the Ads report
-    /// lists, or the baseline's ad when the report lists none.
-    fn asset_ad_pauses(&self, c: &Campaign, g: &AssetGroup, live: &[&AdPerf]) -> Vec<Row> {
+    /// lists, or the baseline's ad when the report lists none. No row when the only live ads are
+    /// the `kept` ones, which the import leaves alone.
+    fn asset_ad_pauses(
+        &self,
+        c: &Campaign,
+        g: &AssetGroup,
+        (live, kept): (&[&AdPerf], &[&AdPerf]),
+    ) -> Vec<Row> {
         if live.is_empty() {
-            return vec![self.asset_ad_row(c, g, PAUSED)];
+            return if kept.is_empty() {
+                vec![self.asset_ad_row(c, g, PAUSED)]
+            } else {
+                Vec::new()
+            };
         }
         live.iter()
             .map(|ad| self.live_asset_ad_row(c, g, ad))
@@ -2796,9 +2809,27 @@ mod tests {
             assert_eq!(cell(&rows[0], "Status"), "Enabled");
             assert_eq!(cell(&rows[0], "Ad type"), "Demand Gen image ad");
             let items = dropped_items(&base, &Guardrails::default(), &new);
+            let asset: Vec<_> = items
+                .iter()
+                .filter_map(|d| match d {
+                    Dropped::AssetAd { live, kept, .. } => Some((
+                        live.len(),
+                        kept.iter().map(|a| a.id.clone()).collect::<Vec<_>>(),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(asset, vec![(0, vec!["1002".to_string()])], "{ad_type}");
+            let mut md = String::new();
+            crate::report_live::changes(&mut md, &base, &new, false, &Guardrails::default());
+            let stays = format!(
+                "the live {ad_type} on {on} (ad id 1002) stays on, because the Editor file cannot write that ad type"
+            );
+            assert!(md.contains(&stays), "{ad_type}: {md}");
+            assert!(!md.contains("is paused by the import"), "{ad_type}: {md}");
             assert!(
-                !items.iter().any(|d| matches!(d, Dropped::AssetAd { .. })),
-                "{ad_type}: {items:?}"
+                !md.contains("names the ad of the last run"),
+                "{ad_type}: {md}"
             );
         }
     }

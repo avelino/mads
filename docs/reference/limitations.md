@@ -33,7 +33,7 @@ Other pages link here for these facts. Nothing else keeps a copy.
 | Limit | Detail |
 |---|---|
 | Bulk CSVs hold Search only | Performance Max, Demand Gen and App campaigns exist only in `editor/account.csv`. See [Bulk upload format](bulk-upload-format.md). |
-| Campaign negatives are expanded | The campaign negative list is written as ad group negatives in every ad group row of `4-negative-keywords.csv`, not as campaign rows. |
+| Campaign negatives are expanded | The campaign negative list is written as ad group negatives in every ad group row of `4-negative-keywords.csv`, not as campaign rows. `report.md` gives the counts. |
 | Places | `business.locations` takes 1 to 10 entries for the whole account. Every campaign targets the same places. The bulk file puts them in one cell of `1-campaign.csv`, separated by `;`. See [business.toml](business-toml.md). |
 | In-app action goal | An app with `optimize_for = "in_app_actions"` writes `Campaign optimization` as `In-app actions`, plus `Conversion action` and `Target CPA`, in the Editor file. Only `Installs` was checked against a real Editor export, so these names are unverified. The drive-folders package ignores the goal. See [Editor file](editor-file.md). |
 | Image campaigns need inputs | Performance Max and Demand Gen need an image model and `[brand] logo`. App installs need an image model and an `[app]` entry. Without them the plan tool returns `UNSUPPORTED`. |

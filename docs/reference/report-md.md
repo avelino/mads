@@ -149,7 +149,7 @@ The text depends on the layout and the run.
 
 | Case | Content |
 |---|---|
-| Default layout | Editor steps for `google-ads/editor/account.csv`, then the web bulk steps for files 1 to 5 of `google-ads/bulk/`. The first line says whether campaigns arrive paused or enabled, from `export.status`. |
+| Default layout | Editor steps for `google-ads/editor/account.csv`, then the web bulk steps for files 1 to 5 of `google-ads/bulk/`. The first line says whether campaigns arrive paused or enabled, from `export.status`. When a Search campaign has campaign negatives, a line says how many there are and how many rows file 4 writes. |
 | Default layout, optimize run | Editor steps only. The bulk files would add every Search campaign again. |
 | Image campaigns | Extra steps to import `google-ads/editor/images` and attach pictures by hand. |
 | Performance Max | A note that its rows have not gone through a real import. |

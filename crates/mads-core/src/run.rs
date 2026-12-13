@@ -732,8 +732,8 @@ mod tests {
 
     #[async_trait]
     impl Web for FakeWeb {
-        async fn check_url(&self, url: &str) -> Result<u16, String> {
-            Ok(self.0.get(url).copied().unwrap_or(200))
+        async fn check_url(&self, url: &str) -> Result<crate::web::UrlStatus, String> {
+            Ok(self.0.get(url).copied().unwrap_or(200).into())
         }
     }
 
@@ -1406,8 +1406,8 @@ mod image_tests {
 
     #[async_trait]
     impl Web for OkWeb {
-        async fn check_url(&self, _url: &str) -> Result<u16, String> {
-            Ok(200)
+        async fn check_url(&self, _url: &str) -> Result<crate::web::UrlStatus, String> {
+            Ok(200.into())
         }
 
         async fn fetch_bytes(&self, _url: &str, _limit: usize) -> Result<Vec<u8>, String> {

@@ -453,8 +453,8 @@ mod tests {
 
     #[async_trait]
     impl Web for PhotoWeb {
-        async fn check_url(&self, _url: &str) -> Result<u16, String> {
-            Ok(200)
+        async fn check_url(&self, _url: &str) -> Result<crate::web::UrlStatus, String> {
+            Ok(200.into())
         }
         async fn fetch_bytes(&self, url: &str, _limit: usize) -> Result<Vec<u8>, String> {
             if self.0 {
@@ -616,8 +616,8 @@ mod design_tests {
 
     #[async_trait]
     impl Web for NoWeb {
-        async fn check_url(&self, _url: &str) -> Result<u16, String> {
-            Ok(200)
+        async fn check_url(&self, _url: &str) -> Result<crate::web::UrlStatus, String> {
+            Ok(200.into())
         }
     }
 
@@ -735,8 +735,8 @@ mod cap_tests {
 
     #[async_trait]
     impl Web for NoWeb {
-        async fn check_url(&self, _url: &str) -> Result<u16, String> {
-            Ok(200)
+        async fn check_url(&self, _url: &str) -> Result<crate::web::UrlStatus, String> {
+            Ok(200.into())
         }
     }
 

@@ -815,11 +815,13 @@ mod tests {
                 url: "https://vinellu.com/w/alamos".into(),
                 status: Some(200),
                 ok: true,
+                allow: false,
             },
             UrlResult {
                 url: "https://vinellu.com/gone".into(),
                 status: Some(404),
                 ok: false,
+                allow: false,
             },
         ]);
         let md = render_report(&d);

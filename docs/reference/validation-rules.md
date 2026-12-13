@@ -10,7 +10,7 @@ Errors block the export. Warnings go to `report.md`, to progress output and, on 
 |---|---|
 | During a mission | Every tool validates its input before it changes state. A failing call returns the errors to the agent and changes nothing. |
 | End of the run | mads validates the whole account again. Any error means exit code `3` and no CSV. See [exit codes and errors](exit-codes-and-errors.md). |
-| URL check | `E15` runs after validation passes, and only without `--skip-url-check`. |
+| URL check | `E15` runs after validation passes, and only without `--skip-url-check`. A 405 with an `Allow` header is `W17`. |
 | `--layout drive-folders` | `E16`, `E18`, `E20` and `E24` on a campaign the package cannot build become `W12` and do not block. `E24` is also dropped when `google_ads.app_id` is set. The other layout keeps them as errors. |
 
 ## How text is measured
@@ -39,7 +39,7 @@ Errors block the export. Warnings go to `report.md`, to progress output and, on 
 | `E12` | Structure. | Duplicate campaign or ad group name. Two names with the same slug. A name with no letters or digits. An ad group or asset group not in the plan. A planned group missing at the end of the run. An ad group without keywords. A campaign with no planned ad groups. Unknown catalog id in `entity_ids`. Brand kit, account plan or campaign assets not set. In init, `finish` before `write_business` or `write_research`, and strategy products given when the strategy already sets them. |
 | `E13` | Count out of range. | See [count limits](#count-limits). Message `<what>: <n> found, expected <min> to <max>`. Three messages have other shapes: `<planned> planned ad groups, limit is <max-ad-groups>`, `<n> found, expected <min> to <max>` for the keyword spec counts (variants, modifiers, extra; the path names the count), and `one description must have 60 characters or fewer` for Performance Max. In init it also covers `write 1 to <top> products, got <n>` and `<n> items would exceed the limit of <limit>`. |
 | `E14` | `path2` without `path1`, or a sitelink with exactly one description. | Messages `path2 requires path1` and `a sitelink needs both descriptions or none`. |
-| `E15` | URL check failed. | A final or sitelink URL did not answer 2xx after redirects. Message `URL check failed: HTTP <status>` or `URL check failed: unreachable`. The path is the URL. |
+| `E15` | URL check failed. | A final or sitelink URL did not answer 2xx after redirects. Message `URL check failed: HTTP <status>` or `URL check failed: unreachable`. The path is the URL. A 405 that carries an `Allow` header is `W17` instead. |
 | `E16` | Image briefs of an asset group. | Performance Max needs 1 landscape and 1 square. Demand Gen needs 1 landscape or square. App needs 1 image. Performance Max and App take no vertical (9:16). An `id` must be a slug and unique in the group. A prompt has 20 to 1500 characters. At the end of the run every asset group needs briefs. |
 | `E17` | The campaign does not fit its `kind`. | Search takes `manual_cpc`. Performance Max and App take `maximize_conversions`. Demand Gen takes `maximize_clicks` or `maximize_conversions`. An image or App campaign with ad groups, negatives or assets, or a Search campaign with asset groups. Messages `<strategy> does not fit a <kind> campaign` and `a <kind> campaign has no <part>`. |
 | `E18` | Performance Max or Demand Gen campaign without a logo. | Message `image campaigns need a logo: set [brand] logo in business.toml`. |
@@ -143,6 +143,7 @@ Errors block the export. Warnings go to `report.md`, to progress output and, on 
 | `W14` | The `E33` share rule fails in `mads optimize`. | Does not block. Same message as `E33`. Path `campaigns`. |
 | `W15` | Two texts repeat the same words. | Compares the words of 3 letters or more after `fold`. Two texts with at least 2 such words each and 60% or more of them in common count as one idea. In the brand kit it compares two headlines or two descriptions. In an ad group it compares a specific text with another specific text or with a brand kit text that is in the merged ad. Kit lines that the cap at 15 headlines and 4 descriptions leaves out are not compared. Headlines that are a keyword of the group are skipped. Path is the first text. Message `'<a>' repeats the words of '<b>': give it another idea`. |
 | `W16` | The new ad drops a text Google rates Best or Good, or that converted. | Only in `mads optimize`, thin campaigns included. The tool puts the text back, and evicts the last text that is not proven, pinned or kept with `keep_headlines` or `keep_descriptions` when the list is full. A text rated Low is never put back, even if it converted. Path is the list, such as `rsa.headlines`. Message `kept <n> texts Google rates Best or Good, or that converted: <texts>`. |
+| `W17` | A page answered 405 to a GET and sent an `Allow` header. | A final or sitelink URL, in the URL check. Does not block the export. `AdsBot-Google` may get the same answer, so check the page. A 405 without `Allow` stays `E15`. Path is the URL. Message `page answered 405 to a GET and allows other methods: AdsBot-Google may get the same answer, check the page`. |
 
 `W08` is not emitted.
 

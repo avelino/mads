@@ -571,6 +571,7 @@ async fn images_step(
 ) -> ImageStepResult {
     let step_cfg = ImageStepConfig {
         dir: run.platform_dir().join(EDITOR_DIR),
+        input_dir: run.root().join("input"),
         workspace_path: Some(run.workspace_path()),
         model: image,
         max_new: cfg.max_images,

@@ -46,7 +46,7 @@ mads optimize out/<run-id> --reports perf/2026-11-03 --provider anthropic --mode
 
 `<run-id>` is the run from step 1. Use the provider flags you use for `generate`. The new run lands in `out/`, or in the folder you pass with `--out`.
 
-`optimize` starts from the input saved in the base run, not from `business.toml`. A key you changed in the file after that run does not reach it. These flags change the new run:
+`optimize` starts from the input saved in the base run, not from `business.toml`. A key you changed in the file after that run does not reach it, unless you pass the file with `--business`, see below. These flags change the new run:
 
 | Flag | What it does |
 |---|---|
@@ -62,8 +62,17 @@ mads optimize out/<run-id> --reports perf/2026-11-03 --provider anthropic --mode
 | `--pause-outside-run` | See step 5b. |
 | `--outside-budget <campaign>=<amount>` | A new daily budget for a campaign outside the run, see step 6. |
 | `--guardrails <TOML>` | The limits of step 6. |
+| `--business <TOML>` | A newer `business.toml`, see below. |
 
 The full list and the rules for each value are in the [CLI reference](../reference/cli.md#mads-optimize).
+
+To use a `business.toml` you edited after the base run, pass it:
+
+```bash
+mads optimize out/<run-id> --reports perf/2026-11-03 --business business.toml --provider anthropic --model <model-id>
+```
+
+The file is loaded like `mads generate` loads it, with its catalog, strategy and logo read next to it. It is the input of the new run. The account of the base run is still the baseline, so the plan still compares with what you exported. A flag such as `--daily-budget` wins over the same key in the file. A file with no `[guardrails]` keeps the guardrails of the base run, and `--guardrails` replaces the ones in the file. A file that is not valid exits `2` before a run directory exists.
 
 A campaign that is already in the account and that the plan keeps comes out enabled, even when it is paused there. A new campaign follows `--status`, or the `export.status` of the base run.
 
@@ -195,6 +204,8 @@ After those lines come the ad findings, one per line. A line like `<campaign> / 
 - An ad gets one finding, and the conversion rate one wins.
 
 Ad strength is not read. It is Google's grade of how the ad is built, not a result. Average and Good ads convert at the same order of rate, so a Poor or Average ad with good numbers stays. A campaign with little data gets no ad findings.
+
+With `--business`, the summary also has a `business file:` line and the keys that changed. `report.md` repeats them in a `Business file` section, so you can check that the file you passed is the one you meant.
 
 If you see `error: no Google Ads report in <dir>`, the folder has no CSV mads knows. See [Exit codes and errors](../reference/exit-codes-and-errors.md).
 

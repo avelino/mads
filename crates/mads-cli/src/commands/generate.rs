@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// Copies the inputs into the run directory so the run can be audited later.
-fn snapshot(run: &RunDir, business: &Path) -> anyhow::Result<()> {
+pub(crate) fn snapshot(run: &RunDir, business: &Path) -> anyhow::Result<()> {
     let dest = run.root().join("input");
     std::fs::copy(business, dest.join("business.toml"))
         .context("could not copy business.toml into the run")?;
@@ -35,20 +35,25 @@ fn snapshot(run: &RunDir, business: &Path) -> anyhow::Result<()> {
 }
 
 /// Copies the logo into `<run>/input/` and points the input at the copy, so the run stays whole
-/// when the original moves. A resumed run already points into its own directory.
+/// when the original moves. A resumed run already points into its own directory. The stored path is
+/// absolute even when `--out` is relative, because the run is read later from another folder.
 fn snapshot_logo(run_dir: &Path, input: &mut Input) -> anyhow::Result<()> {
     let Some(src) = input.logo.clone() else {
         return Ok(());
     };
-    let dest = run_dir.join("input").join(
-        Path::new(&src)
-            .file_name()
-            .unwrap_or_else(|| std::ffi::OsStr::new("logo.png")),
-    );
-    if Path::new(&src) != dest {
-        std::fs::copy(&src, &dest).context("could not copy the logo into the run")?;
-        input.logo = Some(dest.display().to_string());
+    let dest = std::path::absolute(
+        run_dir.join("input").join(
+            Path::new(&src)
+                .file_name()
+                .unwrap_or_else(|| std::ffi::OsStr::new("logo.png")),
+        ),
+    )
+    .context("could not resolve the logo path")?;
+    let from = std::path::absolute(&src).context("could not resolve the logo path")?;
+    if from != dest {
+        std::fs::copy(&from, &dest).context("could not copy the logo into the run")?;
     }
+    input.logo = Some(dest.display().to_string());
     Ok(())
 }
 

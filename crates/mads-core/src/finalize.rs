@@ -151,7 +151,7 @@ fn search_max_clicks(account: &Account) -> impl Iterator<Item = &crate::google::
 
 /// What the layout cannot carry of a Search Maximize clicks campaign. The drive-folders package
 /// has no cap column, so it is an `E17` error. The web bulk upload has none verified either, so
-/// `bulk/` leaves the campaign out with a `W17` and `editor/account.csv` keeps it.
+/// `bulk/` leaves the campaign out with a `W18` and `editor/account.csv` keeps it.
 fn layout_issues(account: &Account, layout: ExportLayout, warnings: &mut Vec<Issue>) -> Vec<Issue> {
     let mut errors = Vec::new();
     for c in search_max_clicks(account) {
@@ -165,7 +165,7 @@ fn layout_issues(account: &Account, layout: ExportLayout, warnings: &mut Vec<Iss
                 ),
             )),
             ExportLayout::Bulk => warnings.push(Issue::warning(
-                "W17",
+                "W18",
                 "layout",
                 format!(
                     "Search campaign '{}' is left out of bulk/: the web bulk upload has no verified Maximize clicks cap column. Import editor/account.csv.",
@@ -644,10 +644,10 @@ mod tests {
         )
         .await;
         assert_eq!(out.exit_code, 0, "{:?}", out.errors);
-        let w17: Vec<_> = out.warnings.iter().filter(|w| w.code == "W17").collect();
-        assert_eq!(w17.len(), 1, "{:?}", out.warnings);
+        let w18: Vec<_> = out.warnings.iter().filter(|w| w.code == "W18").collect();
+        assert_eq!(w18.len(), 1, "{:?}", out.warnings);
         let name = &account.campaigns[0].name;
-        assert!(w17[0].message.contains(name.as_str()), "{}", w17[0].message);
+        assert!(w18[0].message.contains(name.as_str()), "{}", w18[0].message);
         let names: Vec<&str> = out.csv.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(
             names,

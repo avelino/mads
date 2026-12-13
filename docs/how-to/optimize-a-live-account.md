@@ -184,7 +184,7 @@ drift since the last run (changed outside mads (by hand or by auto-applied recom
   the daily budgets of the enabled campaigns add up to 136% of the daily budget of this run
 ```
 
-The line `reports: 8 read (...)` is the date range. The drift lines are what changed in the account since the base run exported it. The reports cannot tell whether a person or an auto-applied recommendation did it.
+The line `reports: 8 read (...)` is the date range. The drift lines are what changed in the account since the base run exported it. The reports cannot tell whether a person or an auto-applied recommendation did it. A line like `<campaign> / <group>: <ad type> runs on <live page>, the last run exported <exported page>` means an enabled ad of that group is on another page than the exported one. That live ad is what runs, so the pauses of the import target it.
 
 After those lines come the ad findings, one per line. A line like `<campaign> / <group>: ad <id> trails the best ad on conversion rate, 5% against 10%` names an ad to rewrite. mads names an ad only when the numbers say it trails:
 

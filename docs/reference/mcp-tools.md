@@ -135,7 +135,7 @@ In a `mads optimize` run, `live_account.campaigns` lists each campaign as it ran
 | `ignored_campaigns` | Campaigns the run skipped. |
 | `campaigns` | One entry per campaign, below. |
 | `outside_campaigns` | Only when enabled campaigns outside the run spend without converting. `name`, `cost_share_pct`, `clicks`, `conversions`, `paused_by_the_import`. |
-| `drift` | Only when the live account differs from what the last run exported. |
+| `drift` | Only when the live account differs from what the last run exported. `campaigns` lists the changes. `ads` lists groups whose enabled ads run on another page, each with `campaign`, `group`, `exported_url`, `live_url` and `ad_type`. |
 
 Each entry of `performance.campaigns` has the campaign totals without ad group detail.
 

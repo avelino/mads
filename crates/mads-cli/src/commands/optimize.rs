@@ -355,6 +355,7 @@ mod tests {
                         now: 150.0,
                     },
                 }],
+                ads: Vec::new(),
                 account_budget_pct: Some(140.0),
             },
             outside: vec![OutsideCampaign {

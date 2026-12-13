@@ -190,6 +190,9 @@ fn drift_rules(d: &Drift) -> Vec<String> {
     if d.budgets_moved() {
         rules.push("Budgets were changed outside mads: the daily_budget of live_account and the budget in performance are what the campaigns run with now, so plan from that live baseline and not from the budgets the last run exported. When the live budgets add up to more than the account budget (account_budget_pct), the account spends more than it is asked to: cut what does not spend before you move money to others.".into());
     }
+    if !d.ads.is_empty() {
+        rules.push("drift.ads lists groups whose enabled ads run on another page (live_url) than the last run exported (exported_url). The live ad is what runs, so judge the group by it, and any pause must target it, never the exported ad. In a Demand Gen group, a rewrite of the ad pauses those live ads, and leaving the ad unchanged keeps them running. A Search ad on another page is paused only when a TrailingAd names it.".into());
+    }
     rules
 }
 
@@ -1558,6 +1561,7 @@ mod tests {
                     now: 150.0,
                 },
             }],
+            ads: Vec::new(),
             account_budget_pct: Some(150.0),
         };
         let (_, perf) = business_view(&live, &targets(None, None), &Default::default());
@@ -1580,6 +1584,33 @@ mod tests {
         let rules = perf["live_rules"].as_str().unwrap();
         assert!(rules.contains("The import pauses them"), "{rules}");
         assert_eq!(perf["outside_campaigns"][0]["paused_by_the_import"], true);
+    }
+
+    #[test]
+    fn the_plan_is_told_about_ads_on_another_page() {
+        use crate::perf::{AdDrift, Drift};
+        let mut live = app_live(false);
+        let (_, perf) = business_view(&live, &targets(None, None), &Default::default());
+        assert!(!perf["live_rules"].as_str().unwrap().contains("drift.ads"));
+        live.performance.drift = Drift {
+            ads: vec![AdDrift {
+                campaign: "Feed".into(),
+                group: "Discover".into(),
+                exported_url: "https://example.com/app".into(),
+                live_url: "https://example.com/news".into(),
+                ad_type: "Demand Gen image ad".into(),
+            }],
+            ..Default::default()
+        };
+        let (_, perf) = business_view(&live, &targets(None, None), &Default::default());
+        let rules = perf["live_rules"].as_str().unwrap();
+        assert!(rules.contains("The live ad is what runs"), "{rules}");
+        assert!(rules.contains("must target it"), "{rules}");
+        assert_eq!(
+            perf["drift"]["ads"][0]["live_url"],
+            "https://example.com/news"
+        );
+        assert_eq!(perf["drift"]["ads"][0]["group"], "Discover");
     }
 
     fn v(items: &[&str]) -> Vec<String> {

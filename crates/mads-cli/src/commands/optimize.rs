@@ -2,16 +2,17 @@ use std::path::Path;
 
 use mads_core::{
     google::{Cents, ExportLayout},
-    input::{Guardrails, apps_from_specs, parse_guardrails_toml},
-    optimize::{OptimizeError, Overrides, effective_scope, prepare},
+    input::{Guardrails, Input, apps_from_specs, load_input, parse_guardrails_toml},
+    optimize::{BusinessFile, OptimizeError, Overrides, effective_scope, prepare},
     perf::{DRIFT_SOURCE, OutsideBudget, Performance, Scope},
+    run::RunDir,
     run::saved_layout,
     workspace::Workspace,
 };
 
 use crate::{
     cli::{CliError, Layout, OptimizeArgs, StatusArg},
-    commands::generate::{drivers_for, execute},
+    commands::generate::{drivers_for, execute, snapshot},
     render::Format,
 };
 
@@ -41,10 +42,14 @@ pub async fn run(args: OptimizeArgs, format: Format) -> anyhow::Result<i32> {
             code: 2,
             message: e.to_string(),
         })?;
+    // A bad file stops here, before a run directory exists. Its input replaces the base run's
+    // wherever the base input was read below: the guardrails default budget and the image formats.
+    let business = args.business.as_deref().map(read_business).transpose()?;
+    let input = business.as_ref().map_or(&base.input, |b| &b.input);
     let guardrails = args
         .guardrails
         .as_deref()
-        .map(|file| read_guardrails(file, daily.unwrap_or(base.input.budget.daily)))
+        .map(|file| read_guardrails(file, daily.unwrap_or(input.budget.daily)))
         .transpose()?;
     // An explicit --layout wins; without it the new run keeps the base run's layout.
     let layout = args
@@ -53,6 +58,7 @@ pub async fn run(args: OptimizeArgs, format: Format) -> anyhow::Result<i32> {
         .map(Layout::core)
         .or_else(|| saved_layout(&args.run_dir));
     let overrides = Overrides {
+        business,
         daily_budget: daily,
         apps,
         export_status: args.status.map(StatusArg::core),
@@ -72,9 +78,18 @@ pub async fn run(args: OptimizeArgs, format: Format) -> anyhow::Result<i32> {
     refuse_only_group_in_drive_folders(&overrides.only_groups, layout)?;
     let scope = effective_scope(&base, &overrides).map_err(optimize_error)?;
     refuse_inherited_group_scope_in_drive_folders(&scope, layout)?;
-    let drivers = drivers_for(&args.run, &base.input).await?;
+    let input = overrides
+        .business
+        .as_ref()
+        .map_or(&base.input, |b| &b.input);
+    let drivers = drivers_for(&args.run, input).await?;
     let prepared =
         prepare(&args.run_dir, &args.reports, &args.run.out, &overrides).map_err(optimize_error)?;
+    if let Some(file) = &args.business {
+        // The run keeps the file it was made from, and the catalog next to it, like `generate` does.
+        let run = RunDir::open(&prepared.run_dir)?;
+        snapshot(&run, file)?;
+    }
     eprintln!("{}", summary(&prepared.performance));
     let ws = Workspace::load(&prepared.run_dir.join("workspace.json"))?;
     execute(
@@ -164,6 +179,18 @@ fn outside_budgets(specs: &[String]) -> Result<Vec<OutsideBudget>, CliError> {
         .collect()
 }
 
+/// The `--business` file, loaded like `mads generate` loads it. An error is a usage error.
+fn read_business(file: &Path) -> Result<BusinessFile, CliError> {
+    let input: Input = load_input(file).map_err(|e| CliError {
+        code: 2,
+        message: format!("--business {}: {e}", file.display()),
+    })?;
+    Ok(BusinessFile {
+        path: file.display().to_string(),
+        input,
+    })
+}
+
 /// The `[guardrails]` table of a TOML file. A file that cannot be read or is not valid stops the
 /// command before anything is written: a limit that was not read must not be skipped. A file with
 /// no `[guardrails]` table stops it too; an empty table means no limits.
@@ -184,6 +211,12 @@ fn summary(p: &Performance) -> String {
     );
     lines.push(format!("reports: {} read ({window})", p.reports.len()));
     lines.extend(p.unknown_files.iter().map(|u| format!("skipped: {u}")));
+    if let Some(file) = &p.business_file {
+        lines.push(format!(
+            "business file: {file} replaces the base run's input"
+        ));
+        lines.extend(p.business_changes.iter().map(|c| format!("  {c}")));
+    }
     if let Some(file) = &p.app_events_file {
         lines.push(format!("app events: {file} read"));
     }
@@ -333,6 +366,36 @@ mod tests {
     }
 
     #[test]
+    fn the_summary_names_the_business_file_and_what_changed() {
+        let p = Performance {
+            business_file: Some("new/business.toml".into()),
+            business_changes: vec!["goal: \"a\" became \"b\"".into()],
+            ..Default::default()
+        };
+        let text = summary(&p);
+        assert!(text.contains("business file: new/business.toml"), "{text}");
+        assert!(text.contains("  goal: \"a\" became \"b\""), "{text}");
+        assert!(!summary(&Performance::default()).contains("business file"));
+    }
+
+    #[test]
+    fn a_bad_business_file_exits_2_with_the_loader_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let bad = dir.path().join("business.toml");
+        std::fs::write(&bad, "[business\n").unwrap();
+        for file in [bad, dir.path().join("missing.toml")] {
+            let err = read_business(&file).unwrap_err();
+            assert_eq!(err.code, 2);
+            assert!(err.message.contains("--business"), "{}", err.message);
+            assert!(
+                err.message.contains(&file.display().to_string()),
+                "{}",
+                err.message
+            );
+        }
+    }
+
+    #[test]
     fn without_app_events_the_summary_says_nothing_about_them() {
         let p = Performance {
             campaigns: vec![CampaignPerf {
@@ -355,6 +418,7 @@ mod tests {
                         now: 150.0,
                     },
                 }],
+                ads: Vec::new(),
                 account_budget_pct: Some(140.0),
             },
             outside: vec![OutsideCampaign {

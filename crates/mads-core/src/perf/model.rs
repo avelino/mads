@@ -300,6 +300,12 @@ pub struct Performance {
     /// App campaigns whose store has no row in the app events file for the report window.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub app_events_missing: Vec<String>,
+    /// The `--business` file the input of the run came from. None keeps the base run's input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub business_file: Option<String>,
+    /// Top level keys of that file that differ from the base run's input, one line each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub business_changes: Vec<String>,
 }
 
 /// A campaign of the reports that the run does not manage. The plan does not touch it.

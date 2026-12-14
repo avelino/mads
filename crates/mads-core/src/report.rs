@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, fmt::Write};
 use crate::{
     events::Totals,
     google::{
-        Account, BULK_DIR, CampaignKind, EDITOR_FILE, ExportLayout, Issue, ProductScope,
+        Account, AdGroup, BULK_DIR, CampaignKind, EDITOR_FILE, ExportLayout, Issue, ProductScope,
         folder_name, product_share,
     },
     images::ImageStepResult,
@@ -76,14 +76,79 @@ pub fn render_report(d: &ReportData) -> String {
         let comma = d.input.export.decimal_comma;
         crate::report_live::changes(&mut md, live, &d.account, comma, &d.input.guardrails);
     }
+    ad_pins(&mut md, d);
     validation(&mut md, d);
     url_check(&mut md, d);
     restricted(&mut md, d);
     images(&mut md, d);
+    no_logo_note(&mut md, d);
     usage(&mut md, d);
     import_steps(&mut md, d);
     after_launch(&mut md, d);
     md
+}
+
+/// Groups with no pins are listed one per line up to this many, then in a single line.
+const NO_PINS_INLINE: usize = 3;
+
+/// The Ad pins section: the pins of every Search ad the files write, held rewrites left out.
+fn ad_pins(md: &mut String, d: &ReportData) {
+    let held = match &d.live {
+        Some(live) if d.layout == ExportLayout::Bulk => {
+            crate::google::held_ads(live, &d.input.guardrails, &d.account)
+        }
+        _ => Vec::new(),
+    };
+    ad_pins_section(md, &d.account, &held);
+}
+
+/// `held` holds normalized (campaign, group) names whose new ad no file carries.
+pub(crate) fn ad_pins_section(md: &mut String, account: &Account, held: &[(String, String)]) {
+    let mut pinned = Vec::new();
+    let mut plain = Vec::new();
+    let searches = account
+        .campaigns
+        .iter()
+        .filter(|c| c.kind == CampaignKind::Search);
+    for c in searches {
+        let campaign = crate::google::normalize(&c.name);
+        for g in &c.ad_groups {
+            if held.contains(&(campaign.clone(), crate::google::normalize(&g.name))) {
+                continue;
+            }
+            match pin_line(g) {
+                Some(line) => pinned.push(format!("- {}: {line}", g.name)),
+                None => plain.push(g.name.as_str()),
+            }
+        }
+    }
+    if pinned.is_empty() && plain.is_empty() {
+        return;
+    }
+    md.push_str(
+        "## Ad pins\n\nGoogle shows a pinned text only at its position. Other texts rotate.\n\n",
+    );
+    for line in &pinned {
+        let _ = writeln!(md, "{line}");
+    }
+    if plain.len() > NO_PINS_INLINE {
+        let _ = writeln!(md, "- No pins: {}", plain.join(", "));
+    } else {
+        for name in plain {
+            let _ = writeln!(md, "- {name}: no pins");
+        }
+    }
+    md.push('\n');
+}
+
+fn pin_line(g: &AdGroup) -> Option<String> {
+    let headlines = g.rsa.headline_pins.iter().map(|p| ("headline", p));
+    let descriptions = g.rsa.description_pins.iter().map(|p| ("description", p));
+    let parts: Vec<String> = headlines
+        .chain(descriptions)
+        .map(|(kind, p)| format!("{kind} \"{}\" at {}", p.text, p.position))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(", "))
 }
 
 /// What to expect from Google's restricted content review, and the exception request to paste.
@@ -117,6 +182,19 @@ fn restricted(md: &mut String, d: &ReportData) {
 
 fn has_images(d: &ReportData) -> bool {
     d.account.campaigns.iter().any(|c| c.kind.has_images())
+}
+
+/// Without a logo Demand Gen and Performance Max cannot be planned: say so once.
+fn no_logo_note(md: &mut String, d: &ReportData) {
+    let planned = d.account.campaigns.iter().any(|c| {
+        matches!(
+            c.kind,
+            CampaignKind::DemandGen | CampaignKind::PerformanceMax
+        )
+    });
+    if d.input.logo.is_none() && !planned {
+        md.push_str("## Image campaigns\n\nImage campaigns were not planned: `business.toml` has no `[brand] logo`.\n\n");
+    }
 }
 
 fn images(md: &mut String, d: &ReportData) {
@@ -480,6 +558,13 @@ fn import_steps(md: &mut String, d: &ReportData) {
          2. Upload files 1 to 5 of `google-ads/bulk/` in numeric order.\n\
          3. Preview the changes, fix anything Google flags, then apply.\n",
     );
+    let (campaign, rows) = crate::google::bulk_negative_counts(&d.account);
+    if campaign > 0 {
+        let _ = writeln!(
+            md,
+            "\nFile 4 repeats each campaign negative in every ad group of its campaign, because a campaign level row of the web bulk upload is not verified: {campaign} campaign negatives, {rows} rows written."
+        );
+    }
     if has_images(d) {
         md.push_str("\nImage and app campaigns are not in files 1 to 5: the web bulk upload takes no image files.\n");
     }
@@ -632,6 +717,63 @@ mod tests {
     fn render_default() -> String {
         let input = testutil::input();
         render_report(&data(&input, &account()))
+    }
+
+    fn pinned_group(name: &str, headline: bool) -> AdGroup {
+        let mut g = account().campaigns[0].ad_groups[0].clone();
+        g.name = name.into();
+        let pin = |text: &str, position| crate::google::Pin {
+            text: text.into(),
+            position,
+        };
+        if headline {
+            g.rsa.headline_pins = vec![pin("Keep", 1)];
+            g.rsa.description_pins = vec![pin("Same description", 2)];
+        }
+        g
+    }
+
+    fn pins_md(names: &[(&str, bool)]) -> String {
+        let mut acc = account();
+        acc.campaigns[0].ad_groups = names.iter().map(|(n, p)| pinned_group(n, *p)).collect();
+        render_report(&data(&testutil::input(), &acc))
+    }
+
+    #[test]
+    fn ad_pins_lists_pinned_headline_and_description() {
+        let md = pins_md(&[("tintos", true)]);
+        assert!(md.contains("## Ad pins"), "{md}");
+        assert!(
+            md.contains("- tintos: headline \"Keep\" at 1, description \"Same description\" at 2"),
+            "{md}"
+        );
+    }
+
+    #[test]
+    fn ad_pins_says_no_pins_for_a_group_without_pins() {
+        let md = pins_md(&[("tintos", true), ("brancos", false)]);
+        assert!(md.contains("- brancos: no pins"), "{md}");
+    }
+
+    #[test]
+    fn ad_pins_collapses_many_groups_without_pins() {
+        let md = pins_md(&[
+            ("tintos", true),
+            ("a", false),
+            ("b", false),
+            ("c", false),
+            ("d", false),
+        ]);
+        assert!(md.contains("- No pins: a, b, c, d"), "{md}");
+        assert!(!md.contains("a: no pins"), "{md}");
+    }
+
+    #[test]
+    fn ad_pins_is_left_out_without_search_groups() {
+        let mut acc = account();
+        acc.campaigns[0].kind = CampaignKind::DemandGen;
+        let md = render_report(&data(&testutil::input(), &acc));
+        assert!(!md.contains("## Ad pins"), "{md}");
     }
 
     #[test]
@@ -815,11 +957,13 @@ mod tests {
                 url: "https://vinellu.com/w/alamos".into(),
                 status: Some(200),
                 ok: true,
+                allow: false,
             },
             UrlResult {
                 url: "https://vinellu.com/gone".into(),
                 status: Some(404),
                 ok: false,
+                allow: false,
             },
         ]);
         let md = render_report(&d);
@@ -951,6 +1095,21 @@ mod tests {
     }
 
     #[test]
+    fn the_report_says_why_there_are_no_image_campaigns_without_a_logo() {
+        let mut input = testutil::input();
+        input.logo = None;
+        let md = render_report(&data(&input, &account()));
+        let line = "Image campaigns were not planned: `business.toml` has no `[brand] logo`.";
+        assert!(md.contains(line), "{md}");
+        input.logo = Some("logo.png".into());
+        let md = render_report(&data(&input, &account()));
+        assert!(!md.contains(line), "{md}");
+        input.logo = None;
+        let md = render_report(&data(&input, &with_demand_gen(account())));
+        assert!(!md.contains(line), "{md}");
+    }
+
+    #[test]
     fn image_ads_must_get_their_pictures_before_posting() {
         let mut input = testutil::input();
         input.logo = Some("logo.png".into());
@@ -973,6 +1132,27 @@ mod tests {
         let enabled = render_report(&data(&input, &account()));
         assert!(!enabled.contains("arrive paused"), "{enabled}");
         assert!(enabled.contains("arrive enabled"), "{enabled}");
+    }
+
+    #[test]
+    fn bulk_import_steps_count_campaign_negatives_written_per_group() {
+        let mut a = account();
+        let neg = |t: &str| Keyword {
+            text: t.into(),
+            match_type: MatchType::Phrase,
+        };
+        a.campaigns[0].negatives = vec![neg("jobs"), neg("free")];
+        let mut second = a.campaigns[0].ad_groups[0].clone();
+        second.name = "other".into();
+        a.campaigns[0].ad_groups.push(second);
+        let md = render_report(&data(&testutil::input(), &a));
+        assert!(md.contains("2 campaign negatives, 4 rows written"), "{md}");
+    }
+
+    #[test]
+    fn no_campaign_negative_line_without_campaign_negatives() {
+        let md = render_default();
+        assert!(!md.contains("campaign negatives,"), "{md}");
     }
 
     #[test]

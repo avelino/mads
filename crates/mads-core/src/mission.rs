@@ -220,6 +220,8 @@ mod tests {
             "in any order",
             "rsa_needed",
             "In a `competitor` campaign",
+            "`required_negatives`",
+            "business.third_party_terms",
             "its words in order",
             "Rewriting ads on a live account",
             "rsa.keep_headlines",

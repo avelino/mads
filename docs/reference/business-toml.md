@@ -43,7 +43,8 @@ Unknown keys are rejected in every table. A bad file exits with code `2` and the
 | `conversion_tracking` | bool | no | `false` | None. |
 | `brand_terms` | string array | no | `[lowercase(name)]` | Each entry 1 to 80 characters. An empty list is accepted and replaces the default. |
 | `competitors` | string array | no | `[]` | Each entry 1 to 80 characters. |
-| `avoid` | string array | no | `[]` | Each entry 1 to 80 characters. |
+| `avoid` | string array | no | `[]` | Each entry 1 to 80 characters. Ad texts and keywords may not contain an entry (`E05` for texts, `E50` for keywords). |
+| `third_party_terms` | string array | no | `[]` | Third party product names ads may cite, for example `Acme Phone`. Each entry 1 to 80 characters, at most 50 entries, none repeated after `normalize`. Ad text that uses one gets `W01`, like a competitor name. |
 | `restricted` | string array | no | `[]` | Any of `alcohol`, `gambling`, `healthcare`, `financial_services`, `political`, `sexual_content`. Any other value is a parse error. `mads init` always writes the key, `[]` included. |
 
 For what `restricted` changes in a run, see [Restricted categories](../explanation/restricted-categories.md).
@@ -191,9 +192,10 @@ A longer file fails with the key `design.file`. The image campaign agent gets th
 
 | Key | Type | Required | Description |
 |---|---|---|---|
-| `formats` | string array | yes, when the table exists | Formats the account must have, at least one campaign each. Values: `search`, `performance_max`, `demand_gen`, `app_installs`. |
+| `formats` | string array | no | Formats the account must have, at least one campaign each. Values: `search`, `performance_max`, `demand_gen`, `app_installs`. |
+| `negatives` | array of tables | no | Campaign negatives every Search campaign of the run carries. Each entry has `text` and an optional `match`, `phrase` (default) or `exact`. |
 
-Without `[campaigns]` the plan agent picks the formats. A plan that leaves one out fails with `E21`.
+Without `formats` the plan agent picks the formats. A plan that leaves one out fails with `E21`.
 
 Checked when the file loads, with the key `campaigns.formats`:
 
@@ -209,6 +211,30 @@ An unknown format name is a parse error. `mads generate` also exits `2` when an 
 ```toml
 [campaigns]
 formats = ["search", "demand_gen"]
+```
+
+### Required negatives
+
+`negatives` lists the negatives the advertiser requires, for example `free` or `jobs`. Every Search campaign gets them: `set_account_plan` seeds them, `set_campaign_negatives` adds back any the agent leaves out, and a campaign that still lacks one fails with `E49`. `get_business` and `get_brief` show them as `required_negatives`. A keyword one of them blocks fails with `E09`, and the message names the required negative. In `mads optimize` this also refuses a kept group whose live keyword is blocked, so check the list against the keywords that run. Image and App campaigns take no negatives and are skipped.
+
+Checked when the file loads, with the key `campaigns.negatives[<i>]`, or `campaigns.negatives` for the count:
+
+| Check | Message |
+|---|---|
+| More than 50 entries | `must have at most 50 entries` |
+| `text` not 1 to 80 characters after trimming | `must be 1 to 80 chars, got <n>` |
+| More than 10 words | `at most 10 words` |
+| A character keywords cannot have (the list under `E08`) | `character '<c>' is not allowed` |
+| The same text twice after `normalize`, whatever the match type | `repeats another negative` |
+
+An unknown `match` value, or an unknown key in an entry, is a parse error. The 50 entry cap leaves room under the 100 campaign negatives limit (`E13`).
+
+```toml
+[campaigns]
+negatives = [
+  { text = "free" },
+  { text = "jobs", match = "exact" },
+]
 ```
 
 ## [app] and [[app]]
@@ -386,7 +412,7 @@ error: TOML parse error at line 8, column 1
   |
 8 | languge = "en"
   | ^^^^^^^
-unknown field `languge`, expected one of `name`, `url`, `language`, `locations`, `goal`, `description`, `conversion_tracking`, `brand_terms`, `competitors`, `avoid`, `pages`, `restricted`
+unknown field `languge`, expected one of `name`, `url`, `language`, `locations`, `goal`, `description`, `conversion_tracking`, `brand_terms`, `competitors`, `avoid`, `third_party_terms`, `pages`, `restricted`
 ```
 
 Value errors have the form `<key>: <message>`. Exit code `2`.

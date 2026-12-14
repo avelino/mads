@@ -24,7 +24,9 @@ const LONG: &str = "Bodega Catena Zapata Malbec Argentino 2019";
 
 pub(super) fn input() -> Input {
     Input {
+        campaign_negatives: Vec::new(),
         business: Business {
+            third_party_terms: Vec::new(),
             name: "Vinellu: \"Wines\"".into(),
             url: "https://vinellu.com".into(),
             language: "pt-BR".into(),

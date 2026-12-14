@@ -22,18 +22,20 @@ Every report has one status line under the title. The status comes from the exit
 | 2 | Title and run line | Always. The title is `mads report: <business name>`. The line holds run id, date, provider and model (`default` when none is set). |
 | 3 | Status line | Always. |
 | 4 | Summary | Always. |
-| 5 | Performance data | `mads optimize` runs only. |
-| 6 | Drift since the last run | `mads optimize` runs with drift to report. It is written right after Performance data. |
-| 7 | Budget and bids | Always. |
-| 8 | Strategy | The run follows a strategy. |
-| 9 | Changes | `mads optimize` runs only. |
-| 10 | Validation | Always. |
-| 11 | URL check | Always. |
-| 12 | Restricted categories | `business.toml` lists a restricted category. |
-| 13 | Images | The account has a campaign that is not Search. |
-| 14 | Usage | Always. |
-| 15 | How to import | Always. |
-| 16 | After launch | Always. |
+| 5 | Business file | `mads optimize --business` runs only. It is written right before Performance data. |
+| 6 | Performance data | `mads optimize` runs only. |
+| 7 | Drift since the last run | `mads optimize` runs with drift to report. It is written right after Performance data. |
+| 8 | Budget and bids | Always. |
+| 9 | Strategy | The run follows a strategy. |
+| 10 | Changes | `mads optimize` runs only. |
+| 11 | Ad pins | The account has a Search ad group whose ad the files write. |
+| 12 | Validation | Always. |
+| 13 | URL check | Always. |
+| 14 | Restricted categories | `business.toml` lists a restricted category. |
+| 15 | Images | The account has a campaign that is not Search. |
+| 16 | Usage | Always. |
+| 17 | How to import | Always. |
+| 18 | After launch | Always. |
 
 ## Import notice
 
@@ -52,6 +54,10 @@ One row per campaign.
 | Bidding | `Manual CPC`, `Maximize clicks` or `Maximize conversions`. |
 | Groups | Ad groups plus asset groups. |
 | Keywords | Keywords across all ad groups. |
+
+## Business file
+
+A short section for `mads optimize --business <TOML>`. It says the input of the run came from that path and lists the top level keys that differ from the input of the base run: `goal`, `budget` (daily, max CPC and the targets), `strategy` (added, removed or changed), the number of catalog rows and the apps. When none differs, it says so. A run without `--business` has no such section.
 
 ## Performance data
 
@@ -82,6 +88,7 @@ Lists what changed in the live account since the base run exported it. The cause
 | `<name>: paused, the last run exported it enabled` | Paused by hand. |
 | `<name>: removed in Google Ads` | Deleted live. |
 | `<name>: enabled, the last run dropped it and exported it paused` | Enabled by hand. |
+| `<campaign> / <group>: <ad type> runs on <live url>, the last run exported <exported url>` | An enabled ad of the group runs on another page than the exported one. |
 | `the daily budgets of the enabled campaigns add up to <n>% of the daily budget of this run` | Total budget gap. |
 
 ## Budget and bids
@@ -110,9 +117,9 @@ Compares the new account with the account that ran. One block per campaign.
 | `<group>: the live ad <headline> is paused by the import, ...` | The Ads report shows a live ad that is not the one this run exported, and the file carries a `Paused` row for it. |
 | `<group>: the ad converts, so the import keeps it: no new ad and the old one is not paused. Swap the texts rated Low by hand in Google Ads: ...` | An App ad group converts (10 conversions or more) and its only finding is texts rated Low. The files carry no new ad and no `Paused` row. The texts listed are the ones to swap in Google Ads. |
 | `<group>: the ad changed in Google Ads since the last run, so the import leaves it alone: ...` | The Assets report shows a text of the base run's App ad is gone from the live ad and another one took its place, so the ad was edited by hand. The files carry no new ad and no `Paused` row. The next run needs a fresh base run, or edit the ad by hand. |
-| `<group>: the live <ad type> on <page> (ad id <id>) is paused by the import` | A Demand Gen or App group got a new ad. The file carries one `Paused` row per live ad the Ads report lists, with the ad's type, page and texts. The ad id is for you to check the target: the file has no ad id column, Editor matches by content. |
-| `<group>: the Editor file has no ad id column, so Editor finds this video ad (ad id <id>) by its content, ...` | Follows the line above for a Demand Gen video ad. A video ad is identified by its video, which the file does not carry, so the `Paused` row may miss it. After the import, check in Google Ads that the ad is Paused and pause it by hand if it is not. |
-| `<group>: the Ads report lists an enabled Demand Gen video ad <id> on <page>. The Editor file writes no new enabled ...` | The import writes no new video ad and no `Paused` row for this live one, so it keeps serving as it is. Move it to the planned page or pause it by hand in Google Ads. A video ad the import pauses gets the "is paused by the import" line instead. |
+| `<group>: the live <ad type> on <page> (ad id <id>) is paused by the import` | A Demand Gen or App group got a new ad. The file carries one `Paused` row per live ad the Ads report lists (image ads only on Demand Gen), with the ad's type, page and texts. The ad id is for you to check the target: the file has no ad id column, Editor matches by content. |
+| `<group>: the live <ad type> on <page> (ad id <id>) stays on, because the Editor file cannot write that ad type ...` | A Demand Gen group got a new ad and this live video or carousel ad is not replaced or paused. It keeps serving next to the new image ad. The line also appears when these are the only live ads of the group, and then no `Paused` row is written. |
+| `<group>: the Ads report lists an enabled Demand Gen video ad <id> on <page>. The Editor file writes no new enabled ...` | The import writes no new video ad and no `Paused` row for this live one, so it keeps serving as it is. Move it to the planned page or pause it by hand in Google Ads. |
 | `<group>: the old ad is paused by the import. The Ads report lists no ad for this group, ...` | The same, and the Ads report has no ad for the group. The `Paused` row names the ad of the last run and may miss the live one. |
 | `**<name>**: the reports show this campaign, but the Ads report lists no ad for it. ...` | A Demand Gen or App campaign is in the reports and the Ads report has no row for it. Its live ads are unknown, so pause rows fall back to the last run. Export the Ads report with every ad type. |
 | `<group>: the old ad is paused by the import` | The group got a new ad and the file carries a `Paused` row for the old one: a Search ad that ran texts rated Low or trails the best ad of its group, or an App or Demand Gen ad. |
@@ -120,6 +127,10 @@ Compares the new account with the account that ran. One block per campaign.
 | `**<name>**: dropped, paused by the Editor import.` | The plan no longer has it. |
 | `**<name>**: outside this run, paused by the import (--pause-outside-run).` | Written only with that flag. |
 | `**<name>**: outside this run, daily budget <old> to <new> by the import (--outside-budget).` | Written only with that flag. When the reports give no budget for the campaign, the line reads `daily budget set to <new>`. The campaign is left out of the list of campaigns left as they are. |
+
+## Ad pins
+
+One line per Search ad group whose ad the files write, with each pinned text and its position: `<group>: headline "<text>" at <n>, description "<text>" at <n>`. A group with no pins reads `<group>: no pins`. With more than 3 such groups, one line lists them: `No pins: <group>, <group>`. A group whose new ad is held back (see Changes) is left out. The section is placed after Changes, or after Strategy when the run is not an optimize run.
 
 ## Validation
 
@@ -149,7 +160,7 @@ The text depends on the layout and the run.
 
 | Case | Content |
 |---|---|
-| Default layout | Editor steps for `google-ads/editor/account.csv`, then the web bulk steps for files 1 to 5 of `google-ads/bulk/`. The first line says whether campaigns arrive paused or enabled, from `export.status`. |
+| Default layout | Editor steps for `google-ads/editor/account.csv`, then the web bulk steps for files 1 to 5 of `google-ads/bulk/`. The first line says whether campaigns arrive paused or enabled, from `export.status`. When a Search campaign has campaign negatives, a line says how many there are and how many rows file 4 writes. |
 | Default layout, optimize run | Editor steps only. The bulk files would add every Search campaign again. |
 | Image campaigns | Extra steps to import `google-ads/editor/images` and attach pictures by hand. |
 | Performance Max | A note that its rows have not gone through a real import. |

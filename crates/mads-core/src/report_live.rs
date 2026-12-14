@@ -17,8 +17,29 @@ use crate::{
 
 const LISTED: usize = 10;
 
+/// Where the input of the run came from when `--business` replaced the base run's, and what changed.
+fn business_file(md: &mut String, p: &Performance) {
+    let Some(file) = &p.business_file else {
+        return;
+    };
+    let _ = writeln!(
+        md,
+        "## Business file\n\nThe input of this run came from `{file}`.\n"
+    );
+    if p.business_changes.is_empty() {
+        md.push_str("No top level key changed against the base run.\n\n");
+        return;
+    }
+    md.push_str("Changed against the base run:\n\n");
+    for change in &p.business_changes {
+        let _ = writeln!(md, "- {change}");
+    }
+    md.push('\n');
+}
+
 pub(crate) fn performance(md: &mut String, live: &Live) {
     let p = &live.performance;
+    business_file(md, p);
     md.push_str("## Performance data\n\n");
     if let Some(line) = scope_line(p) {
         let _ = writeln!(md, "{line}\n");
@@ -135,6 +156,11 @@ fn drift(md: &mut String, d: &Drift) {
     for line in d.lines() {
         let _ = writeln!(md, "- {line}");
     }
+    if !d.ads.is_empty() {
+        md.push_str(
+            "\nAn ad listed on another page is the ad that runs. The pauses of this import target it, not the exported one. It may also be an older ad the last import left next to the new one.\n",
+        );
+    }
     md.push('\n');
 }
 
@@ -212,8 +238,8 @@ pub(crate) fn changes(
 }
 
 /// The enabled Demand Gen video ads of the Ads report that the import does not pause, one line
-/// each. The Editor file writes no new video ad row, and it pauses a live video ad only when the
-/// plan replaced the group's ad (`Dropped::AssetAd`), so these keep serving as they are.
+/// each. The Editor file writes no new video ad row, and it never pauses a live video ad (a
+/// replaced group lists it as `kept` in `Dropped::AssetAd`), so these keep serving as they are.
 fn demand_gen_video_ads(live: &Live, account: &Account, replaced: &Replaced) -> Vec<String> {
     let mut out = Vec::new();
     for c in account
@@ -352,13 +378,14 @@ fn replaced_ads(live: &Live, guard: &Guardrails, account: &Account) -> Replaced 
                 campaign,
                 group,
                 live,
+                kept,
             } => {
                 let key = (normalize(&campaign.name), normalize(&group.name));
                 for ad in &live {
                     out.asset_live
                         .push((key.0.clone(), key.1.clone(), (*ad).clone()));
                 }
-                for line in asset_ad_lines(campaign.kind, group, &live) {
+                for line in asset_ad_lines(group, &live, &kept) {
                     out.asset.push((key.0.clone(), key.1.clone(), line));
                 }
                 (campaign, group.name.as_str(), OldAd::Paused)
@@ -403,56 +430,44 @@ fn replaced_ads(live: &Live, guard: &Guardrails, account: &Account) -> Replaced 
 }
 
 /// One line per live ad the import pauses, by type, page and ad id, so the operator can check the
-/// target. With no live ad in the reports the Paused row repeats the last run's ad.
-fn asset_ad_lines(kind: CampaignKind, group: &AssetGroup, live: &[&AdPerf]) -> Vec<String> {
-    if live.is_empty() {
+/// target, then one per live Demand Gen ad that stays on because the Editor file cannot write its
+/// type. With no live ad in the reports the Paused row repeats the last run's ad.
+fn asset_ad_lines(group: &AssetGroup, live: &[&AdPerf], kept: &[&AdPerf]) -> Vec<String> {
+    if live.is_empty() && kept.is_empty() {
         return vec![format!(
             "{}: the old ad is paused by the import. The Ads report lists no ad for this group, so the Paused row names the ad of the last run ({}) and may miss the live one",
             group.name, group.final_url
         )];
     }
-    let mut out = Vec::new();
-    for ad in live {
-        {
-            let ad_type = if ad.ad_type.is_empty() {
-                "unknown type"
-            } else {
-                ad.ad_type.as_str()
-            };
-            let page = if ad.final_url.is_empty() {
-                String::new()
-            } else {
-                format!(" on {}", ad.final_url)
-            };
-            let id = if ad.id.is_empty() {
-                String::new()
-            } else {
-                format!(" (ad id {})", ad.id)
-            };
-            out.push(format!(
-                "{}: the live {ad_type}{page}{id} is paused by the import",
-                group.name
-            ));
-        }
-        if kind == CampaignKind::DemandGen && is_video_ad(ad) {
-            out.push(content_match_line(group, ad));
-        }
-    }
-    out
-}
-
-/// A video ad is identified by its video, which a `Paused` row cannot carry, so Editor may not
-/// match the row to the live ad.
-fn content_match_line(group: &AssetGroup, ad: &AdPerf) -> String {
-    let id = if ad.id.is_empty() {
-        String::new()
-    } else {
-        format!(" (ad id {})", ad.id)
+    let line = |ad: &AdPerf, what: &str| {
+        let ad_type = if ad.ad_type.is_empty() {
+            "unknown type"
+        } else {
+            ad.ad_type.as_str()
+        };
+        let page = if ad.final_url.is_empty() {
+            String::new()
+        } else {
+            format!(" on {}", ad.final_url)
+        };
+        let id = if ad.id.is_empty() {
+            String::new()
+        } else {
+            format!(" (ad id {})", ad.id)
+        };
+        format!("{}: the live {ad_type}{page}{id} {what}", group.name)
     };
-    format!(
-        "{}: the Editor file has no ad id column, so Editor finds this video ad{id} by its content, and a video ad is identified by its video, which the file does not carry. After the import, check in Google Ads that the ad is Paused and pause it by hand if it is not",
-        group.name
-    )
+    let mut out: Vec<String> = live
+        .iter()
+        .map(|ad| line(ad, "is paused by the import"))
+        .collect();
+    out.extend(kept.iter().map(|ad| {
+        line(
+            ad,
+            "stays on, because the Editor file cannot write that ad type and the import neither replaces nor pauses it",
+        )
+    }));
+    out
 }
 
 /// The lines of `asset` for a group.
@@ -1038,6 +1053,27 @@ mod tests {
     }
 
     #[test]
+    fn ad_pins_list_every_written_ad_and_changes_keeps_the_diff() {
+        let (live, mut acc) = replaced_ad_fixture();
+        let mut kept = group("brancos", 90, vec![]);
+        kept.rsa.description_pins = vec![crate::google::Pin {
+            text: "Same description".into(),
+            position: 2,
+        }];
+        acc.campaigns[0].ad_groups.push(kept);
+        let mut md = String::new();
+        crate::report::ad_pins_section(&mut md, &acc, &[]);
+        assert!(md.contains("- tintos: headline \"Keep\" at 1"), "{md}");
+        assert!(
+            md.contains("- brancos: description \"Same description\" at 2"),
+            "{md}"
+        );
+        let mut md = String::new();
+        changes(&mut md, &live, &acc, false, &Guardrails::default());
+        assert!(md.contains("tintos: headline pins `Keep` at 1"), "{md}");
+    }
+
+    #[test]
     fn a_replaced_ad_lists_each_text_and_says_the_new_ad_runs_next_to_the_old_one() {
         let (live, acc) = replaced_ad_fixture();
         let mut md = String::new();
@@ -1437,38 +1473,46 @@ mod tests {
         changes_md(&live, &acc)
     }
 
-    const CONTENT_MATCH: &str = "by its content, and a video ad is identified by its video";
-
     #[test]
-    fn a_paused_demand_gen_video_ad_warns_that_the_match_is_by_content() {
+    fn a_replaced_demand_gen_group_keeps_its_video_ad_on() {
         use crate::perf::LiveStatus::Enabled;
         let md = feed_with_ads(vec![
             dg_ad("101", "Demand Gen image ad", Enabled),
             dg_ad("102", "Demand Gen video ad", Enabled),
         ]);
-        let pause = "loja: the live Demand Gen video ad on https://example.com/app (ad id 102) is paused by the import";
-        let warn = "loja: the Editor file has no ad id column, so Editor finds this video ad (ad id 102) by its content, and a video ad is identified by its video, which the file does not carry. After the import, check in Google Ads that the ad is Paused and pause it by hand if it is not";
-        assert!(md.contains(&format!("{pause}\n- {warn}")), "{md}");
-        assert_eq!(md.matches(CONTENT_MATCH).count(), 1, "{md}");
-        assert!(!md.contains("this video ad (ad id 101)"), "{md}");
+        let paused = "loja: the live Demand Gen image ad on https://example.com/app (ad id 101) is paused by the import";
+        let stays = "loja: the live Demand Gen video ad on https://example.com/app (ad id 102) stays on, because the Editor file cannot write that ad type";
+        assert!(md.contains(paused), "{md}");
+        assert!(md.contains(stays), "{md}");
+        assert!(!md.contains("(ad id 102) is paused"), "{md}");
+        assert_eq!(md.matches("Demand Gen video ad 102").count(), 1, "{md}");
+        assert!(!md.contains("by its content"), "{md}");
     }
 
     #[test]
-    fn a_kept_demand_gen_video_ad_gets_no_content_match_warning() {
-        use crate::{google::CampaignKind::DemandGen, perf::LiveStatus::Enabled};
-        let md = dg_with_ads(
-            DemandGen,
-            vec![
-                dg_ad("101", "Demand Gen image ad", Enabled),
-                dg_ad("102", "Demand Gen video ad", Enabled),
-            ],
-        );
+    fn a_replaced_demand_gen_group_keeps_its_carousel_ad_on() {
+        use crate::perf::LiveStatus::Enabled;
+        let md = feed_with_ads(vec![
+            dg_ad("101", "Demand Gen image ad", Enabled),
+            dg_ad("103", "Demand Gen carousel ad", Enabled),
+        ]);
+        let stays = "loja: the live Demand Gen carousel ad on https://example.com/app (ad id 103) stays on, because the Editor file cannot write that ad type";
+        assert!(md.contains(stays), "{md}");
+        assert!(!md.contains("(ad id 103) is paused"), "{md}");
+    }
+
+    #[test]
+    fn a_replaced_demand_gen_group_with_only_a_carousel_ad_says_it_stays_on() {
+        use crate::perf::LiveStatus::Enabled;
+        let md = feed_with_ads(vec![dg_ad("103", "Demand Gen carousel ad", Enabled)]);
+        let stays = "loja: the live Demand Gen carousel ad on https://example.com/app (ad id 103) stays on, because the Editor file cannot write that ad type";
+        assert!(md.contains(stays), "{md}");
         assert!(!md.contains("is paused by the import"), "{md}");
-        assert!(!md.contains(CONTENT_MATCH), "{md}");
+        assert!(!md.contains("names the ad of the last run"), "{md}");
     }
 
     #[test]
-    fn a_replaced_app_group_gets_no_content_match_warning_for_a_video_ad() {
+    fn a_replaced_app_group_still_pauses_its_video_ad() {
         use crate::{google::CampaignKind::AppInstalls, perf::LiveStatus::Enabled};
         let (mut live, mut acc) = fixture();
         live.baseline.campaigns = vec![feed(AppInstalls, "https://example.com/app")];
@@ -1485,17 +1529,16 @@ mod tests {
         acc.campaigns = vec![new];
         let md = changes_md(&live, &acc);
         assert!(md.contains("(ad id 102) is paused by the import"), "{md}");
-        assert!(!md.contains(CONTENT_MATCH), "{md}");
+        assert!(!md.contains("stays on, because"), "{md}");
     }
 
     #[test]
-    fn a_replaced_group_with_no_reported_ad_gets_no_content_match_warning() {
+    fn a_replaced_group_with_no_reported_ad_names_the_ad_of_the_last_run() {
         let md = feed_with_ads(vec![]);
         assert!(
             md.contains("The Ads report lists no ad for this group"),
             "{md}"
         );
-        assert!(!md.contains(CONTENT_MATCH), "{md}");
     }
 
     #[test]
@@ -1535,16 +1578,19 @@ mod tests {
     }
 
     #[test]
-    fn a_demand_gen_video_ad_the_import_pauses_gets_no_left_out_warning() {
+    fn a_demand_gen_video_ad_of_a_replaced_group_is_still_left_out_of_the_files() {
         use crate::perf::LiveStatus::Enabled;
         let md = feed_with_ads(vec![
             dg_ad("101", "Demand Gen image ad", Enabled),
             dg_ad("102", "Demand Gen video ad", Enabled),
         ]);
         let line = "loja: the live Demand Gen video ad on https://example.com/app (ad id 102) is paused by the import";
-        assert!(md.contains(line), "{md}");
-        assert!(!md.contains("left out of the files"), "{md}");
-        assert!(!md.contains("keeps serving as it is"), "{md}");
+        assert!(!md.contains(line), "{md}");
+        assert!(
+            md.contains("Demand Gen video ads left out of the files:"),
+            "{md}"
+        );
+        assert!(md.contains("keeps serving as it is"), "{md}");
     }
 
     #[test]
@@ -1795,6 +1841,29 @@ mod tests {
     }
 
     #[test]
+    fn the_business_file_section_shows_only_with_the_flag() {
+        let (mut live, _) = fixture();
+        let mut md = String::new();
+        performance(&mut md, &live);
+        assert!(!md.contains("Business file"), "{md}");
+        live.performance.business_file = Some("new/business.toml".into());
+        live.performance.business_changes = vec!["goal: sales to leads".into()];
+        let mut md = String::new();
+        performance(&mut md, &live);
+        for needle in [
+            "## Business file",
+            "came from `new/business.toml`",
+            "- goal: sales to leads",
+        ] {
+            assert!(md.contains(needle), "missing {needle} in\n{md}");
+        }
+        live.performance.business_changes.clear();
+        let mut md = String::new();
+        performance(&mut md, &live);
+        assert!(md.contains("No top level key changed"), "{md}");
+    }
+
+    #[test]
     fn app_events_are_in_the_performance_section_only_when_there_are_some() {
         let (mut live, _) = fixture();
         let mut md = String::new();
@@ -1949,6 +2018,30 @@ mod tests {
     }
 
     #[test]
+    fn an_ad_on_another_page_is_drift_in_the_report() {
+        let (mut live, _) = fixture();
+        live.performance.drift = Drift {
+            ads: vec![crate::perf::AdDrift {
+                campaign: "Feed".into(),
+                group: "Discover".into(),
+                exported_url: "https://example.com/app".into(),
+                live_url: "https://example.com/news".into(),
+                ad_type: "Demand Gen video ad".into(),
+            }],
+            ..Default::default()
+        };
+        let mut md = String::new();
+        performance(&mut md, &live);
+        for needle in [
+            "## Drift since the last run",
+            "- Feed / Discover: Demand Gen video ad runs on https://example.com/news, the last run exported https://example.com/app",
+            "An ad listed on another page is the ad that runs.",
+        ] {
+            assert!(md.contains(needle), "missing {needle} in\n{md}");
+        }
+    }
+
+    #[test]
     fn drift_and_what_is_paused_outside_the_run_are_in_the_report() {
         let (mut live, new) = fixture();
         let mut md = String::new();
@@ -1963,6 +2056,7 @@ mod tests {
                     now: 150.0,
                 },
             }],
+            ads: Vec::new(),
             account_budget_pct: None,
         };
         live.performance.outside = vec![crate::perf::OutsideCampaign {

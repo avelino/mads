@@ -445,6 +445,24 @@ fn an_english_ads_report_reads_the_same() {
 }
 
 #[test]
+fn an_app_ad_row_with_no_final_url_is_kept_in_its_group() {
+    let mut app = campaign("Loja App", &[("Instalar", vec![])]);
+    app.kind = CampaignKind::AppInstalls;
+    let account = Account {
+        brand_kit: None,
+        campaigns: vec![app],
+    };
+    let csv = "Ads report\nOct 3, 2026 - Oct 5, 2026\nAd status,Ad ID,Final URL,Headline 1,Description 1,Campaign,Ad group,Ad type,Impr.,Clicks,Conversions\nEnabled,11,--,Install now,Free to try,Loja App,Instalar,App ad,100,5,1\nEnabled,12,--,--,--,Loja App,Instalar,App ad,50,2,0\n";
+    let p = digest(&[("ads.csv".into(), read_table(csv.as_bytes()))], &account);
+    let ads = &p.campaign("Loja App").unwrap().ad_groups[0].ads;
+    assert_eq!(ads.len(), 2);
+    assert!(ads.iter().all(|a| a.final_url.is_empty()));
+    assert!(ads.iter().all(|a| a.ad_type == "App ad"));
+    assert_eq!(ads[0].headlines[0].text, "Install now");
+    assert!(ads[1].headlines.is_empty() && ads[1].descriptions.is_empty());
+}
+
+#[test]
 fn the_other_pt_br_names_of_the_ad_columns_read_and_pins_stay_in_range() {
     let csv = "Relatório de anúncios\n3 de outubro de 2026 - 5 de outubro de 2026\nStatus do anúncio,ID do anúncio,Título 1,Posição do título 1,Título 2,Posição do título 2,Descrição 1,Posição da descrição 1,Descrição 2,Posição da descrição 2,Campanha,Grupo de anúncios,Eficácia do anúncio,Impr.\nAtivado,7,Vinho,Posição 3,Malbec,Posição 12,Compre,Posição 3,Entrega,Posição 2,\"Catálogo: uvas\",Uvas tintas,Ruim,100\n";
     let p = digest(&[("a.csv".into(), read_table(csv.as_bytes()))], &account());

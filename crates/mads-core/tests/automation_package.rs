@@ -33,7 +33,9 @@ fn item(id: &str, name: &str) -> CatalogItem {
 
 fn input(google_ads: GoogleAds) -> Input {
     Input {
+        campaign_negatives: Vec::new(),
         business: Business {
+            third_party_terms: Vec::new(),
             name: "Vinellu".into(),
             url: "https://vinellu.com".into(),
             language: "pt-BR".into(),

@@ -140,7 +140,7 @@ The report labels budget shares and CPCs as estimates. Check them before you ena
 
 ## After the missions
 
-When every mission finished, mads adds the cross negatives described above. It then draws the pictures for image campaigns, and a run without them skips that. Next it validates the whole account, and any error stops the run with exit code `3` and no CSV. It checks every final and sitelink URL unless you skip the check, and a URL that does not answer 2xx is `E15`. Last it exports the files, then writes `report.md` and `run.json`.
+When every mission finished, mads adds the cross negatives described above. It then draws the pictures for image campaigns, and a run without them skips that. Next it validates the whole account, and any error stops the run with exit code `3` and no CSV. It checks every final and sitelink URL unless you skip the check, and a URL that does not answer 2xx is `E15`, except a 405 with an `Allow` header, which is the warning `W17` and does not block. Last it exports the files, then writes `report.md` and `run.json`.
 
 Mission prompts help, but the tools already refused most mistakes. This second validation exists because it is the last gate before a file leaves mads. Before it writes, mads removes CSVs left by an earlier run, so a failed run never leaves old files beside the new report.
 

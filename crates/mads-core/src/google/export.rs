@@ -158,6 +158,24 @@ pub(crate) fn effective_negatives<'a>(c: &'a Campaign, ag: &'a AdGroup) -> Vec<&
         .collect()
 }
 
+/// How many campaign negatives the Search campaigns have and how many rows file 4 writes for them
+/// and the ad group negatives. The report shows both, since the expansion repeats each campaign
+/// negative in every group.
+pub(crate) fn bulk_negative_counts(account: &Account) -> (usize, usize) {
+    account
+        .campaigns
+        .iter()
+        .filter(|c| !c.kind.has_images())
+        .fold((0, 0), |(campaign, rows), c| {
+            let written = c
+                .ad_groups
+                .iter()
+                .map(|ag| effective_negatives(c, ag).len())
+                .sum::<usize>();
+            (campaign + c.negatives.len(), rows + written)
+        })
+}
+
 /// Files 1 to 5 of the Google Ads bulk upload set, in upload order, under `bulk/`. Search
 /// campaigns on Manual CPC only: without one there is no file. `live` is the account as Google Ads has it, so a
 /// bid strategy changed there is left out of the campaign file.
@@ -401,6 +419,7 @@ mod tests {
 
     fn input() -> Input {
         Input {
+            campaign_negatives: Vec::new(),
             logo: None,
             formats: Vec::new(),
             design: String::new(),
@@ -410,6 +429,7 @@ mod tests {
             google_ads: Default::default(),
             guardrails: Default::default(),
             business: Business {
+                third_party_terms: Vec::new(),
                 name: "Acme".into(),
                 url: "https://acme.com".into(),
                 language: "en-US".into(),
@@ -549,6 +569,23 @@ mod tests {
                 "Negative keyword,Add,Enabled,Ad group,Acme - Brand,g1,free,Phrase match",
             ]
         );
+    }
+
+    #[test]
+    fn negative_counts_match_the_rows_of_file_4() {
+        let mut a = account();
+        let mut second = a.campaigns[0].ad_groups[0].clone();
+        second.name = "g2".into();
+        second.negatives = vec![kw("jobs", MatchType::Phrase), kw("cheap", MatchType::Exact)];
+        a.campaigns[0].ad_groups.push(second);
+        let files = export_csvs(&input(), &a, None).unwrap();
+        let written = file(&files, "bulk/4-negative-keywords.csv")
+            .trim_end()
+            .split("\r\n")
+            .skip(1)
+            .count();
+        assert_eq!(written, 5);
+        assert_eq!(bulk_negative_counts(&a), (2, written));
     }
 
     #[test]

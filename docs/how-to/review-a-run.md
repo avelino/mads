@@ -159,6 +159,8 @@ Read every headline and description out loud.
 - Does each final URL fit its keywords?
 - Do the negatives block searches you want?
 
+The Ad pins section of `report.md` lists the pinned headlines and descriptions of each group with their position, and the groups with no pins. Check that each pinned text should hold that spot.
+
 If the run lists a restricted category, read the Restricted categories section. It has the text to paste when Google refuses an item. See [Handle restricted categories](handle-restricted-categories.md).
 
 With `--layout drive-folders` there is no `bulk/` folder and no `account.csv`. See [Use the ads automation package](use-the-automation-package.md).

@@ -25,7 +25,7 @@ That split keeps the agent cheap and the pictures checkable. Every limit on text
 
 ## When the agent picks images
 
-With an image model and a logo, the default is one image campaign with at least 20 percent of the daily budget, reserved before the Search campaigns split the rest. The agent may skip it only with a reason. Then the rationale of its largest campaign starts with `No image campaign:`, and the report shows the reason under Budget and bids. A plan with neither an image campaign nor that reason is refused with `NO_IMAGE_REASON`. The point is to make the choice visible, not to force the format.
+With an image model and a logo, the default is one image campaign with at least 20 percent of the daily budget, reserved before the Search campaigns split the rest. The agent may skip it only with a reason. Then the rationale of its largest campaign starts with `No image campaign:`, and the report shows the reason under Budget and bids. A plan with neither an image campaign nor that reason is refused with `NO_IMAGE_REASON`. The point is to make the choice visible, not to force the format. An app alone does not trigger it, and without a logo `report.md` says image campaigns were not planned for that reason.
 
 With an app, the default is an `app_installs` campaign. It optimizes for installs, and a Demand Gen or Search ad that says "download the app" does not. The agent may skip it only with `No app campaign: <reason>` in a rationale, such as a goal that is sales on the site. Otherwise the plan is refused with `NO_APP_REASON`.
 

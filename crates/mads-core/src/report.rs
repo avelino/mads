@@ -80,6 +80,7 @@ pub fn render_report(d: &ReportData) -> String {
     url_check(&mut md, d);
     restricted(&mut md, d);
     images(&mut md, d);
+    no_logo_note(&mut md, d);
     usage(&mut md, d);
     import_steps(&mut md, d);
     after_launch(&mut md, d);
@@ -117,6 +118,19 @@ fn restricted(md: &mut String, d: &ReportData) {
 
 fn has_images(d: &ReportData) -> bool {
     d.account.campaigns.iter().any(|c| c.kind.has_images())
+}
+
+/// Without a logo Demand Gen and Performance Max cannot be planned: say so once.
+fn no_logo_note(md: &mut String, d: &ReportData) {
+    let planned = d.account.campaigns.iter().any(|c| {
+        matches!(
+            c.kind,
+            CampaignKind::DemandGen | CampaignKind::PerformanceMax
+        )
+    });
+    if d.input.logo.is_none() && !planned {
+        md.push_str("## Image campaigns\n\nImage campaigns were not planned: `business.toml` has no `[brand] logo`.\n\n");
+    }
 }
 
 fn images(md: &mut String, d: &ReportData) {
@@ -948,6 +962,21 @@ mod tests {
         }];
         account.campaigns.push(c);
         account
+    }
+
+    #[test]
+    fn the_report_says_why_there_are_no_image_campaigns_without_a_logo() {
+        let mut input = testutil::input();
+        input.logo = None;
+        let md = render_report(&data(&input, &account()));
+        let line = "Image campaigns were not planned: `business.toml` has no `[brand] logo`.";
+        assert!(md.contains(line), "{md}");
+        input.logo = Some("logo.png".into());
+        let md = render_report(&data(&input, &account()));
+        assert!(!md.contains(line), "{md}");
+        input.logo = None;
+        let md = render_report(&data(&input, &with_demand_gen(account())));
+        assert!(!md.contains(line), "{md}");
     }
 
     #[test]

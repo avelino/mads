@@ -272,11 +272,6 @@ fn image_availability(t: &MissionTools, ws: &Workspace) -> Value {
     availability(image_unavailable(t, ws))
 }
 
-fn any_image_kind_available(t: &MissionTools, ws: &Workspace) -> bool {
-    image_unavailable(t, ws).is_none()
-        || kind_unavailable(t, ws, CampaignKind::AppInstalls).is_none()
-}
-
 async fn query_catalog(t: &MissionTools, a: QueryCatalogArgs) -> ToolOutput {
     let ws = t.ws.lock().await;
     let (category, needle) = (
@@ -379,7 +374,7 @@ async fn set_account_plan(t: &MissionTools, a: SetAccountPlanArgs) -> ToolOutput
     }
     // `[campaigns] formats` is the advertiser's choice: E21 checks it, nothing else asks why.
     if ws.input.formats.is_empty() {
-        if any_image_kind_available(t, ws) {
+        if image_unavailable(t, ws).is_none() {
             check_image_choice(&campaigns, &mut issues);
         }
         if kind_unavailable(t, ws, CampaignKind::AppInstalls).is_none() {

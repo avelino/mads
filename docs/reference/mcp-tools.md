@@ -46,7 +46,7 @@ The `E` and `W` codes are in [Validation rules](validation-rules.md). These code
 | `NOT_FOUND` | The campaign is gone from the plan, `get_ad_group_performance` ran on a campaign with no live data, or it got a group neither the run nor the reports know. |
 | `LIVE_DETAIL` | In `mads optimize`, `upsert_ad_group` or `upsert_asset_group` got a group that ran before the mission read it with `get_ad_group_performance`. |
 | `UNSUPPORTED` | `set_account_plan` got a Search campaign with a bid strategy other than `manual_cpc`, or an image or App campaign the run cannot build. |
-| `NO_IMAGE_REASON` | Image campaigns are available and the plan has none and no rationale contains `No image campaign:`. |
+| `NO_IMAGE_REASON` | Demand Gen and Performance Max can be planned and the plan has none and no rationale contains `No image campaign:`. |
 | `NO_APP_REASON` | The app is available and the plan has no `app_installs` campaign and no rationale contains `No app campaign:`. |
 | `PERSIST` | The workspace could not be saved to disk. |
 | `HOST` | An init URL is not on the business website. |

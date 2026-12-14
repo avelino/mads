@@ -1706,6 +1706,36 @@ async fn with_the_app_available_a_plan_without_an_app_campaign_must_say_why() {
 }
 
 #[tokio::test]
+async fn without_a_logo_an_app_run_asks_no_image_reason() {
+    let mut input = app_input();
+    input.logo = None;
+    let ws: SharedWorkspace = Arc::new(Mutex::new(Workspace::new(input)));
+    let t = MissionTools::new(ws.clone(), MissionKind::Plan, image_settings(), None)
+        .await
+        .unwrap();
+    assert!(!t.call("set_brand_kit", brand_kit_args()).await.is_error);
+    let out = t.call("set_account_plan", plan_args()).await;
+    assert_eq!(error_codes(&out), ["NO_APP_REASON"]);
+    let mut p = plan_args();
+    p["campaigns"][0]["rationale"] = json!("No app campaign: the goal is sales on the site.");
+    let out = t.call("set_account_plan", p).await;
+    assert!(!out.is_error, "{}", out.content);
+}
+
+#[tokio::test]
+async fn with_a_logo_and_an_app_a_search_only_plan_asks_both_reasons() {
+    let ws: SharedWorkspace = Arc::new(Mutex::new(Workspace::new(app_input())));
+    let t = MissionTools::new(ws, MissionKind::Plan, image_settings(), None)
+        .await
+        .unwrap();
+    assert!(!t.call("set_brand_kit", brand_kit_args()).await.is_error);
+    let out = t.call("set_account_plan", plan_args()).await;
+    let mut codes = error_codes(&out);
+    codes.sort();
+    assert_eq!(codes, ["NO_APP_REASON", "NO_IMAGE_REASON"]);
+}
+
+#[tokio::test]
 async fn required_formats_decide_and_no_reason_is_asked() {
     let mut input = app_input();
     input.formats = vec![crate::google::CampaignKind::Search];

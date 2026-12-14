@@ -113,7 +113,7 @@ Add at most 20. The campaign prompt asks the agent for at least 4 sitelinks to d
 
 ## 9. Set `conversion_tracking` to match the account
 
-It is `false` by default. Set it to `true` only when your Google Ads account records conversions. Search campaigns bid with `manual_cpc` and ignore it. The plan agent plans Performance Max only with tracking on, and `maximize_conversions` without it fails with `E10`.
+It is `false` by default. Set it to `true` only when your Google Ads account records conversions. Search campaigns bid with `manual_cpc` or `maximize_clicks` and ignore it. The plan agent plans Performance Max only with tracking on, and `maximize_conversions` without it fails with `E10`.
 
 ## 10. Set the budget
 

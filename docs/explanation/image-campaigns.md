@@ -8,7 +8,7 @@ The plan agent picks a format for each campaign. Search stays the default. An im
 
 | `kind` | Where the ads show | Bidding | When the agent picks it |
 |---|---|---|---|
-| `search` | Google search results, text only | `manual_cpc` | People already search for what you sell. |
+| `search` | Google search results, text only | `manual_cpc`, or `maximize_clicks` with a cap | People already search for what you sell. |
 | `demand_gen` | YouTube, Discover and Gmail feeds | `maximize_clicks`, or `maximize_conversions` with tracking | Demand has to be created and the product shows well in a picture. |
 | `performance_max` | Search, YouTube, Display, Discover, Gmail and Maps | `maximize_conversions` | `conversion_tracking = true` and the budget lets Google learn. |
 | `app_installs` | Google Play or App Store, YouTube, Search and Display | `maximize_conversions` | The goal is installs and the business has an app. |

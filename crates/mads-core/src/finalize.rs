@@ -88,6 +88,7 @@ pub async fn finalize(
             ));
         }
     }
+    errors.extend(layout_issues(account, opts.layout, &mut warnings));
     if opts.layout == ExportLayout::DriveFolders {
         // Package-specific gaps become W12 omissions instead of blocking E16/E18/E20/E24.
         // google_ads.app_id also satisfies the App campaign requirement that Rules checks via [app].
@@ -145,6 +146,43 @@ pub async fn finalize(
         },
         Err(e) => invalid(vec![export_issue(&e)], warnings, urls),
     }
+}
+
+/// The Search campaigns on Maximize clicks, which carry a CPC cap that only the Editor file has.
+fn search_max_clicks(account: &Account) -> impl Iterator<Item = &crate::google::Campaign> {
+    use crate::google::{BidStrategy, CampaignKind};
+    account.campaigns.iter().filter(|c| {
+        c.kind == CampaignKind::Search
+            && matches!(c.bid_strategy, BidStrategy::MaximizeClicks { .. })
+    })
+}
+
+/// What the layout cannot carry of a Search Maximize clicks campaign. The drive-folders package
+/// has no cap column, so it is an `E17` error. The web bulk upload has none verified either, so
+/// `bulk/` leaves the campaign out with a `W18` and `editor/account.csv` keeps it.
+fn layout_issues(account: &Account, layout: ExportLayout, warnings: &mut Vec<Issue>) -> Vec<Issue> {
+    let mut errors = Vec::new();
+    for c in search_max_clicks(account) {
+        match layout {
+            ExportLayout::DriveFolders => errors.push(Issue::error(
+                "E17",
+                "layout",
+                format!(
+                    "--layout drive-folders cannot carry the Maximize clicks bid strategy or its CPC cap of Search campaign '{}': export with --layout bulk",
+                    c.name
+                ),
+            )),
+            ExportLayout::Bulk => warnings.push(Issue::warning(
+                "W18",
+                "layout",
+                format!(
+                    "Search campaign '{}' is left out of bulk/: the web bulk upload has no verified Maximize clicks cap column. Import editor/account.csv.",
+                    c.name
+                ),
+            )),
+        }
+    }
+    errors
 }
 
 /// Removes errors that `--layout drive-folders` turns into W12 omissions (or that
@@ -641,6 +679,73 @@ mod tests {
             negatives: vec![],
             assets: None,
         }
+    }
+
+    fn max_clicks_account() -> (Account, Input) {
+        let mut account = reference_account();
+        account.campaigns[0].bid_strategy = BidStrategy::MaximizeClicks {
+            max_cpc: Some(Cents(100)),
+        };
+        let input = reference_input(&account);
+        (account, input)
+    }
+
+    #[tokio::test]
+    async fn a_search_maximize_clicks_campaign_stays_in_the_editor_file_only() {
+        let (account, input) = max_clicks_account();
+        let (events, _rx) = EventSink::channel();
+        let out = finalize(
+            &input,
+            &account,
+            None,
+            &FakeWeb(HashMap::new()),
+            opts(true, 50, ExportLayout::Bulk),
+            &events,
+        )
+        .await;
+        assert_eq!(out.exit_code, 0, "{:?}", out.errors);
+        let w18: Vec<_> = out.warnings.iter().filter(|w| w.code == "W18").collect();
+        assert_eq!(w18.len(), 1, "{:?}", out.warnings);
+        let name = &account.campaigns[0].name;
+        assert!(w18[0].message.contains(name.as_str()), "{}", w18[0].message);
+        let names: Vec<&str> = out.csv.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["editor/account.csv"],
+            "no other Search campaign: no bulk file"
+        );
+        let editor = out
+            .csv
+            .iter()
+            .find(|f| f.name == "editor/account.csv")
+            .unwrap();
+        let rows = crate::google::read_editor(&editor.bytes).unwrap();
+        assert!(
+            rows.iter()
+                .any(|r| r.get("Max CPC Bid Limit").map(String::as_str) == Some("1.00")),
+            "the Editor file carries the cap"
+        );
+    }
+
+    #[tokio::test]
+    async fn drive_layout_refuses_a_search_maximize_clicks_campaign_with_e17() {
+        let (account, input) = max_clicks_account();
+        let (events, _rx) = EventSink::channel();
+        let out = finalize(
+            &input,
+            &account,
+            None,
+            &FakeWeb(HashMap::new()),
+            opts(true, 50, ExportLayout::DriveFolders),
+            &events,
+        )
+        .await;
+        assert_eq!(out.exit_code, 3);
+        let e17: Vec<_> = out.errors.iter().filter(|e| e.code == "E17").collect();
+        assert_eq!(e17.len(), 1, "{:?}", out.errors);
+        assert_eq!(e17[0].path, "layout");
+        assert!(e17[0].message.contains("--layout bulk"));
+        assert!(out.csv.is_empty());
     }
 
     #[tokio::test]

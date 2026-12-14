@@ -140,7 +140,7 @@ Headlines and descriptions come from the ad group texts first. The brand kit fil
 |---|---|
 | Sitelinks, callouts and structured snippets | Collected and validated, not exported. No verified template |
 | Campaign-level negative rows | Expanded per ad group instead |
-| Bid strategy labels for Maximize clicks and Maximize conversions | Only `manual_cpc` is accepted. The plan tool returns `UNSUPPORTED`, and the export fails with `EXPORT`: `<label> needs a Google Ads bulk upload template that is not verified yet` |
+| Bid strategy labels for Maximize clicks and Maximize conversions | A Search campaign on `maximize_clicks` is left out of the five files with `W18`, because the cap column is not verified. Import `editor/account.csv` for it. `maximize_conversions` on Search is refused by the plan tool with `UNSUPPORTED`, and the export fails with `EXPORT`: `<label> needs a Google Ads bulk upload template that is not verified yet` |
 
 See [Limitations](limitations.md).
 

@@ -116,6 +116,12 @@ impl Sheet {
     }
 }
 
+/// A campaign the web bulk upload carries: Search on Manual CPC. Search on Maximize clicks has no
+/// verified cap column in the bulk upload, so only the Editor file carries it.
+pub(crate) fn in_bulk(c: &Campaign) -> bool {
+    !c.kind.has_images() && !matches!(c.bid_strategy, BidStrategy::MaximizeClicks { .. })
+}
+
 /// Search campaigns export only Manual CPC until the bulk templates of the others are verified.
 fn bid_label(c: &Campaign) -> Result<&'static str, ExportError> {
     match c.bid_strategy {
@@ -171,14 +177,14 @@ pub(crate) fn bulk_negative_counts(account: &Account) -> (usize, usize) {
 }
 
 /// Files 1 to 5 of the Google Ads bulk upload set, in upload order, under `bulk/`. Search
-/// campaigns only: without one there is no file. `live` is the account as Google Ads has it, so a
+/// campaigns on Manual CPC only: without one there is no file. `live` is the account as Google Ads has it, so a
 /// bid strategy changed there is left out of the campaign file.
 pub fn export_csvs(
     input: &Input,
     account: &Account,
     live: Option<&Live>,
 ) -> Result<Vec<CsvFile>, ExportError> {
-    if !account.campaigns.iter().any(|c| !c.kind.has_images()) {
+    if !account.campaigns.iter().any(in_bulk) {
         return Ok(Vec::new());
     }
     let kit = account
@@ -206,7 +212,7 @@ pub fn export_csvs(
         .map(|l| held_ads(l, &input.guardrails, account))
         .unwrap_or_default();
 
-    for c in account.campaigns.iter().filter(|c| !c.kind.has_images()) {
+    for c in account.campaigns.iter().filter(|c| in_bulk(c)) {
         // A campaign the run keeps only for some groups (--only-group) gets no campaign row.
         let group_only = live.is_some_and(|l| l.performance.scope.group_only(&c.name));
         if !group_only {
@@ -349,7 +355,7 @@ fn paused_ads(live: Option<&Live>, g: &Guardrails, account: &Account) -> Vec<Vec
                 campaign,
                 group,
                 kit,
-            } if !campaign.kind.has_images() => {
+            } if in_bulk(campaign) => {
                 let ad = merged_or_plain(&group.rsa, kit);
                 let at = (&group.name, &group.final_url);
                 Some(ad_row(&campaign.name, at, "Edit", "Paused", &ad))
@@ -358,7 +364,7 @@ fn paused_ads(live: Option<&Live>, g: &Guardrails, account: &Account) -> Vec<Vec
                 campaign,
                 group,
                 ad,
-            } if !campaign.kind.has_images() => {
+            } if in_bulk(campaign) => {
                 let url = if ad.final_url.is_empty() {
                     &group.final_url
                 } else {
@@ -624,11 +630,26 @@ mod tests {
             export_csvs(&input(), &a, None).unwrap_err(),
             ExportError::PendingTemplate(_)
         ));
-        a.campaigns[0].bid_strategy = BidStrategy::MaximizeClicks { max_cpc: None };
-        assert!(matches!(
-            export_csvs(&input(), &a, None).unwrap_err(),
-            ExportError::PendingTemplate(_)
-        ));
+    }
+
+    #[test]
+    fn a_search_maximize_clicks_campaign_is_left_out_of_the_bulk_files() {
+        let mut a = account();
+        a.campaigns[0].bid_strategy = BidStrategy::MaximizeClicks {
+            max_cpc: Some(Cents(120)),
+        };
+        assert!(export_csvs(&input(), &a, None).unwrap().is_empty());
+        let mut kept = a.campaigns[0].clone();
+        kept.name = "Acme - Kept".into();
+        kept.bid_strategy = BidStrategy::ManualCpc;
+        a.campaigns.push(kept);
+        let files = export_csvs(&input(), &a, None).unwrap();
+        assert_eq!(files.len(), 5);
+        for f in &files {
+            let text = String::from_utf8_lossy(&f.bytes);
+            assert!(!text.contains("Acme - Brand"), "{}", f.name);
+            assert!(text.contains("Acme - Kept"), "{}", f.name);
+        }
     }
 
     fn live_with(strategy: &str) -> Live {

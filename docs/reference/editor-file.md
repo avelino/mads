@@ -79,12 +79,13 @@ With `mads optimize --only-group`, a campaign that is in the run only for some g
 | `Budget type` | `Daily` |
 | `EU political ads` | `Has EU political ads` when `export.eu_political_ads` is true, else `Doesn't have EU political ads` |
 | `Bid Strategy Type` | `Manual CPC`, `Maximize clicks` or `Maximize conversions`. Left empty when the live account's strategy differs from the plan, so an optimize run keeps it |
+| `Max CPC Bid Limit` | The `max_cpc` cap of a Search campaign on `maximize_clicks`. The column exists only when some campaign has a cap, after the other columns, and is left empty with `Bid Strategy Type` when the live strategy differs from the plan. The column name is not verified against a real export |
 | `Languages` | The part of `business.language` before the first `-`. Not written for Demand Gen, which targets language on its ad groups |
 | `Networks` | `Google search` for Search only |
 | `Final URL suffix` | `export.url_suffix` with `{mads_campaign}` replaced by the campaign slug. Written for Search, Demand Gen and Performance Max, not for App |
 | `Location` | One row per entry of `business.locations`, with `Status` `Enabled`. On the campaign, except Demand Gen, which gets one row per ad group |
 
-Only `manual_cpc` bidding is accepted today.
+Bidding is `manual_cpc` on every Search campaign, or `maximize_clicks` with an optional cap. Maximize conversions on Search is not accepted.
 
 ## App campaign columns
 
@@ -103,7 +104,7 @@ An App campaign without a matching app in `business.toml` gets none of these.
 | Column | Value |
 |---|---|
 | `Ad Group Status` | `Enabled` |
-| `Max CPC` | The ad group's default CPC for Search, `0.01` for App and Demand Gen |
+| `Max CPC` | The ad group's default CPC for Search on `manual_cpc`, `0.01` for Search on `maximize_clicks`, App and Demand Gen. Keyword rows never carry a bid |
 | `Max CPM`, `Target CPV`, `Target CPM` | `0.01`. Editor fills this when a bid does not apply, and warns "the ad group has no bids" without it |
 | `Ad Group Type` | `Standard` |
 | `Languages` | Demand Gen only, same value as above |

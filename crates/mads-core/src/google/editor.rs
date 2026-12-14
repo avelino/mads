@@ -13,9 +13,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    Account, AdGroup, AssetGroup, BrandKit, Campaign, CampaignKind, CsvFile, MAX_DESCRIPTIONS,
-    MAX_ENABLED_RSA, MAX_HEADLINES, MatchType, MergedRsa, Rsa, SEARCH_NETWORKS, merge_rsa,
-    normalize,
+    Account, AdGroup, AssetGroup, BidStrategy, BrandKit, Campaign, CampaignKind, CsvFile,
+    MAX_DESCRIPTIONS, MAX_ENABLED_RSA, MAX_HEADLINES, MatchType, MergedRsa, Rsa, SEARCH_NETWORKS,
+    merge_rsa, normalize,
 };
 use crate::{
     input::{App, AppGoal, Guardrails, Input, fold, page_key},
@@ -79,6 +79,10 @@ pub fn editor_columns() -> Vec<String> {
 /// them, so the file of an installs account keeps its header. Google documents no column list for
 /// this goal and no real export has shown them: the names are not verified against Editor.
 const IN_APP_COLUMNS: [&str; 2] = ["Conversion action", "Target CPA"];
+
+/// The CPC limit of a Search campaign on Maximize clicks. The name is not verified against a
+/// real export, so the column is added only when a campaign has a cap.
+const CPC_CAP_COLUMN: &str = "Max CPC Bid Limit";
 
 /// Columns that hold the position of a pinned headline or description, one per text of the
 /// merged ad. Only a file with a pinned ad has them, so a run without pins keeps its header.
@@ -1137,11 +1141,7 @@ impl Ctx<'_> {
             .live
             .and_then(|l| l.performance.campaign(&c.name))
             .is_some_and(|p| p.bids_unlike(c.bid_strategy.label()));
-        let row = if by_hand {
-            row
-        } else {
-            row.set("Bid Strategy Type", c.bid_strategy.label())
-        };
+        let row = if by_hand { row } else { bid_cells(row, c) };
         // Demand Gen targets language on its ad groups: Editor refuses it on the campaign.
         let row = if c.kind == CampaignKind::DemandGen {
             row
@@ -1221,7 +1221,7 @@ impl Ctx<'_> {
     }
 
     fn search_group(&self, c: &Campaign, ag: &AdGroup, out: &mut Vec<Row>) {
-        out.push(self.group_row(c, &ag.name, money(ag.default_cpc)));
+        out.push(self.group_row(c, &ag.name, group_bid(c, ag)));
         for k in &ag.keywords {
             let mut row = self.keyword(c, ag, &k.text, criterion(k.match_type, false));
             if self
@@ -1409,6 +1409,26 @@ impl Ctx<'_> {
     }
 }
 
+/// The bid strategy of a campaign row, and the CPC limit of a Search campaign on Maximize clicks.
+fn bid_cells(row: Row, c: &Campaign) -> Row {
+    let row = row.set("Bid Strategy Type", c.bid_strategy.label());
+    match c.bid_strategy {
+        BidStrategy::MaximizeClicks { max_cpc: Some(cap) } if c.kind == CampaignKind::Search => {
+            row.set(CPC_CAP_COLUMN, money(cap))
+        }
+        _ => row,
+    }
+}
+
+/// The Max CPC of a Search ad group. Maximize clicks sets bids itself, so the group carries the
+/// placeholder every other format uses and Editor never sees a manual bid there.
+fn group_bid(c: &Campaign, ag: &AdGroup) -> String {
+    match c.bid_strategy {
+        BidStrategy::MaximizeClicks { .. } => MIN_BID.into(),
+        _ => money(ag.default_cpc),
+    }
+}
+
 /// Quotes a field the way Editor does: when it holds a comma, a quote, a tab or a line break.
 fn field(v: &str) -> String {
     if v.contains([',', '"', '\t', '\n', '\r']) {
@@ -1459,6 +1479,9 @@ pub fn export_editor_live(
         .flat_map(|c| ctx.rows_of(c))
         .chain(ctx.dropped(account))
         .collect();
+    if rows.iter().any(|r| r.0.contains_key(CPC_CAP_COLUMN)) {
+        cols.push(CPC_CAP_COLUMN.into());
+    }
     if rows
         .iter()
         .any(|r| r.0.keys().any(|k| k.ends_with(" position")))
@@ -1803,6 +1826,101 @@ mod tests {
                 .iter()
                 .any(|n| n.contains("Partners") || n.contains("Display"))
         );
+    }
+
+    fn capped(cap: Option<Cents>) -> Account {
+        let mut c = search("Acme - Search", &[("plans", &["acme plans"])]);
+        c.bid_strategy = BidStrategy::MaximizeClicks { max_cpc: cap };
+        Account {
+            brand_kit: None,
+            campaigns: vec![c, search("Acme - Brand", &[("brand", &["acme"])])],
+        }
+    }
+
+    #[test]
+    fn a_search_maximize_clicks_campaign_writes_its_cap_and_no_group_bid() {
+        let file = export_editor(&crate::testutil::input(), &capped(Some(Cents(120)))).unwrap();
+        assert!(header_of(&file).contains(&"Max CPC Bid Limit".to_string()));
+        let rows = read_editor(&file.bytes).unwrap();
+        let get = |r: &BTreeMap<String, String>, k: &str| r.get(k).cloned().unwrap_or_default();
+        let campaign = row(&rows, |r| {
+            get(r, "Campaign") == "Acme - Search" && !get(r, "Budget").is_empty()
+        })
+        .expect("campaign row");
+        assert_eq!(get(campaign, "Bid Strategy Type"), "Maximize clicks");
+        assert_eq!(get(campaign, "Max CPC Bid Limit"), "1.20");
+        let group = row(&rows, |r| {
+            get(r, "Campaign") == "Acme - Search" && !get(r, "Ad Group Type").is_empty()
+        })
+        .expect("group row");
+        assert_eq!(get(group, "Max CPC"), "0.01");
+        let keywords = rows
+            .iter()
+            .filter(|r| get(r, "Campaign") == "Acme - Search" && r.contains_key("Keyword"));
+        assert!(keywords.count() > 0);
+        assert!(
+            rows.iter()
+                .filter(|r| r.contains_key("Keyword"))
+                .all(|r| !r.contains_key("Max CPC")),
+            "a keyword row carries no bid"
+        );
+        let other = row(&rows, |r| {
+            get(r, "Campaign") == "Acme - Brand" && !get(r, "Ad Group Type").is_empty()
+        })
+        .expect("manual group row");
+        assert_eq!(get(other, "Max CPC"), "1.20", "manual_cpc keeps its bid");
+        let other_campaign = row(&rows, |r| {
+            get(r, "Campaign") == "Acme - Brand" && !get(r, "Budget").is_empty()
+        })
+        .expect("manual campaign row");
+        assert!(!other_campaign.contains_key("Max CPC Bid Limit"));
+    }
+
+    #[test]
+    fn the_cap_column_exists_only_when_a_campaign_has_a_cap() {
+        let input = crate::testutil::input();
+        for account in [
+            capped(None),
+            Account {
+                brand_kit: None,
+                campaigns: vec![search("Acme - Brand", &[("brand", &["acme"])])],
+            },
+        ] {
+            let file = export_editor(&input, &account).unwrap();
+            assert_eq!(header_of(&file), editor_columns());
+        }
+        let uncapped = export_editor(&input, &capped(None)).unwrap();
+        let rows = read_editor(&uncapped.bytes).unwrap();
+        let group = rows
+            .iter()
+            .find(|r| {
+                r.get("Campaign").map(String::as_str) == Some("Acme - Search")
+                    && r.contains_key("Ad Group Type")
+            })
+            .unwrap();
+        assert_eq!(group.get("Max CPC").map(String::as_str), Some("0.01"));
+    }
+
+    #[test]
+    fn a_cap_is_left_empty_when_the_live_strategy_was_changed_by_hand() {
+        let new = capped(Some(Cents(120)));
+        let mut base = live(
+            new.campaigns.clone(),
+            &[
+                ("Acme - Search", LiveStatus::Enabled),
+                ("Acme - Brand", LiveStatus::Enabled),
+            ],
+        );
+        base.performance.campaigns[0].bid_strategy = "Maximize conversions".into();
+        let file = export_editor_live(&crate::testutil::input(), &new, Some(&base)).unwrap();
+        let rows = read_editor(&file.bytes).unwrap();
+        let campaign = row(&rows, |r| {
+            r.get("Campaign").map(String::as_str) == Some("Acme - Search")
+                && r.contains_key("Budget")
+        })
+        .expect("campaign row");
+        assert!(!campaign.contains_key("Bid Strategy Type"), "{campaign:?}");
+        assert!(!campaign.contains_key("Max CPC Bid Limit"), "{campaign:?}");
     }
 
     #[test]

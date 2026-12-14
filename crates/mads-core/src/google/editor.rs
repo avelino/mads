@@ -3787,6 +3787,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_app_ad_from_the_ads_report_with_no_final_url_is_the_live_ad_paused() {
+        let mut base = app_base(&["Velho"]);
+        let csv = "Ads report\nOct 3, 2026 - Oct 5, 2026\nAd status,Ad ID,Final URL,Headline 1,Description 1,Campaign,Ad group,Ad type,Impr.,Clicks,Conversions\nEnabled,11,--,Ao vivo,Texto vivo,Catalogo,tintos,App ad,100,5,1\n";
+        base.performance = crate::perf::digest(
+            &[("ads.csv".into(), crate::perf::read_table(csv.as_bytes()))],
+            &base.baseline,
+        );
+        let new = app_account(&["Novo"]);
+        let items = dropped_items(&base, &Guardrails::default(), &new);
+        let live: Vec<_> = items
+            .iter()
+            .filter_map(|d| match d {
+                Dropped::AssetAd { live, .. } => Some(live),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(live.len(), 1, "{items:?}");
+        assert_eq!(live[0].len(), 1);
+        assert!(live[0][0].final_url.is_empty());
+        let rows = ad_rows(&new, &base);
+        let paused: Vec<_> = rows
+            .iter()
+            .filter(|r| cell(r, "Status") == "Paused")
+            .collect();
+        assert_eq!(paused.len(), 1);
+        assert_eq!(cell(paused[0], "Ad type"), "App ad for installs");
+        assert_eq!(cell(paused[0], "Headline 1"), "Ao vivo");
+        assert_eq!(cell(paused[0], "Final URL"), "");
+    }
+
     fn count_of(items: &[Dropped], f: fn(&Dropped) -> bool) -> usize {
         items.iter().filter(|d| f(d)).count()
     }

@@ -494,6 +494,13 @@ fn import_steps(md: &mut String, d: &ReportData) {
          2. Upload files 1 to 5 of `google-ads/bulk/` in numeric order.\n\
          3. Preview the changes, fix anything Google flags, then apply.\n",
     );
+    let (campaign, rows) = crate::google::bulk_negative_counts(&d.account);
+    if campaign > 0 {
+        let _ = writeln!(
+            md,
+            "\nFile 4 repeats each campaign negative in every ad group of its campaign, because a campaign level row of the web bulk upload is not verified: {campaign} campaign negatives, {rows} rows written."
+        );
+    }
     if has_images(d) {
         md.push_str("\nImage and app campaigns are not in files 1 to 5: the web bulk upload takes no image files.\n");
     }
@@ -1004,6 +1011,27 @@ mod tests {
         let enabled = render_report(&data(&input, &account()));
         assert!(!enabled.contains("arrive paused"), "{enabled}");
         assert!(enabled.contains("arrive enabled"), "{enabled}");
+    }
+
+    #[test]
+    fn bulk_import_steps_count_campaign_negatives_written_per_group() {
+        let mut a = account();
+        let neg = |t: &str| Keyword {
+            text: t.into(),
+            match_type: MatchType::Phrase,
+        };
+        a.campaigns[0].negatives = vec![neg("jobs"), neg("free")];
+        let mut second = a.campaigns[0].ad_groups[0].clone();
+        second.name = "other".into();
+        a.campaigns[0].ad_groups.push(second);
+        let md = render_report(&data(&testutil::input(), &a));
+        assert!(md.contains("2 campaign negatives, 4 rows written"), "{md}");
+    }
+
+    #[test]
+    fn no_campaign_negative_line_without_campaign_negatives() {
+        let md = render_default();
+        assert!(!md.contains("campaign negatives,"), "{md}");
     }
 
     #[test]

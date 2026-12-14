@@ -14,7 +14,7 @@ pub use app_events::{AppEvents, AppPerf, StoreEvents, attach as attach_app_event
 pub use conversions::{ConversionActionPerf, NO_ACTION_FOR_STORE};
 pub use digest::{ReportInput, digest};
 pub use drift::{
-    Base, CampaignDrift, DRIFT_BUDGET_PCT, DRIFT_SOURCE, Drift, DriftKind, drift_since,
+    AdDrift, Base, CampaignDrift, DRIFT_BUDGET_PCT, DRIFT_SOURCE, Drift, DriftKind, drift_since,
 };
 pub use model::*;
 pub use networks::{DISPLAY_CTR_PCT, DISPLAY_MIN_CLICKS, Network, NetworkPerf};

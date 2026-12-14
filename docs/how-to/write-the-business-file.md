@@ -76,10 +76,27 @@ A competitor campaign carries trademark risk. The plan prompt tells the agent to
 
 ## 7. Block words with `avoid`
 
-`avoid` is a hard rule. A headline, description, sitelink, callout or snippet value that contains an entry fails with `E05`. The match ignores case and extra whitespace.
+`avoid` is a hard rule. A headline, description, sitelink, callout or snippet value that contains an entry fails with `E05`. A keyword that contains one fails with `E50`, and the message names the term. Negatives may contain it. The match ignores case and extra whitespace.
 
 ```toml
 avoid = ["melhor do mundo", "garantido"]
+```
+
+### Name third party products with `third_party_terms`
+
+An ad may cite a third party product by name when it really refers to that product (nominative use). List the names so the plan and campaign agents know they are intended. Ad text that uses one still gets the trademark warning `W01`, like a competitor name, so you see every use in the report.
+
+```toml
+third_party_terms = ["Acme Phone"]
+```
+
+### Require negatives with `[campaigns] negatives`
+
+Add negatives every Search campaign must carry. The tool adds them on its own and the agent cannot drop them. A keyword they block is refused with `E09`.
+
+```toml
+[campaigns]
+negatives = [{ text = "free" }, { text = "jobs", match = "exact" }]
 ```
 
 ## 8. List the pages ads may point to
@@ -96,7 +113,7 @@ Add at most 20. The campaign prompt asks the agent for at least 4 sitelinks to d
 
 ## 9. Set `conversion_tracking` to match the account
 
-It is `false` by default. Set it to `true` only when your Google Ads account records conversions. Search campaigns bid with `manual_cpc` and ignore it. The plan agent plans Performance Max only with tracking on, and `maximize_conversions` without it fails with `E10`.
+It is `false` by default. Set it to `true` only when your Google Ads account records conversions. Search campaigns bid with `manual_cpc` or `maximize_clicks` and ignore it. The plan agent plans Performance Max only with tracking on, and `maximize_conversions` without it fails with `E10`.
 
 ## 10. Set the budget
 
@@ -135,7 +152,7 @@ error: TOML parse error at line 2, column 1
   |
 2 | languge = "pt-BR"
   | ^^^^^^^
-unknown field `languge`, expected one of `name`, `url`, `language`, `locations`, `goal`, `description`, `conversion_tracking`, `brand_terms`, `competitors`, `avoid`, `pages`, `restricted`
+unknown field `languge`, expected one of `name`, `url`, `language`, `locations`, `goal`, `description`, `conversion_tracking`, `brand_terms`, `competitors`, `avoid`, `third_party_terms`, `pages`, `restricted`
 ```
 
 A value error names the key and the limit. Same setup, with `description = "x"`:

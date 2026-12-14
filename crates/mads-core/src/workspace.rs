@@ -79,6 +79,7 @@ mod tests {
 
     fn input() -> Input {
         Input {
+            campaign_negatives: Vec::new(),
             logo: None,
             formats: Vec::new(),
             design: String::new(),
@@ -88,6 +89,7 @@ mod tests {
             google_ads: Default::default(),
             guardrails: Default::default(),
             business: Business {
+                third_party_terms: Vec::new(),
                 name: "Acme".into(),
                 url: "https://acme.com".into(),
                 language: "en-US".into(),
@@ -142,6 +144,21 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(leftovers, ["workspace.json"]);
+    }
+
+    #[test]
+    fn an_older_workspace_with_none_of_the_new_input_keys_loads() {
+        let ws = Workspace::new(input());
+        let mut value = serde_json::to_value(&ws).unwrap();
+        assert!(value["input"].get("campaign_negatives").is_none());
+        assert!(
+            value["input"]["business"]
+                .get("third_party_terms")
+                .is_none()
+        );
+        let back: Workspace = serde_json::from_value(value.take()).unwrap();
+        assert!(back.input.campaign_negatives.is_empty());
+        assert!(back.input.business.third_party_terms.is_empty());
     }
 
     #[test]

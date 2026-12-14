@@ -28,7 +28,7 @@ The full list of codes is in [Validation rules](../reference/validation-rules.md
 
 After the missions, plain code takes over. It adds cross negatives, validates the whole account again and requests every final URL.
 
-One error and no file is written. The run ends with exit code `3` and `report.md` says `Not exported`. A URL that does not answer 2xx after redirects is an error (`E15`), unless you passed `--skip-url-check`, which the report states.
+One error and no file is written. The run ends with exit code `3` and `report.md` says `Not exported`. A URL that does not answer 2xx after redirects is an error (`E15`), except a 405 that carries an `Allow` header, which is the warning `W17` and does not block, unless you passed `--skip-url-check`, which the report states.
 
 The export step also clears the CSVs of an earlier run in the same directory, including after a failure. A run that did not pass never leaves old files that look current.
 

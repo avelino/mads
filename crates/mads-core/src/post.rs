@@ -73,6 +73,9 @@ pub struct UrlResult {
     pub url: String,
     pub status: Option<u16>,
     pub ok: bool,
+    /// The final response carried an `Allow` header. Older run files lack it.
+    #[serde(default)]
+    pub allow: bool,
 }
 
 /// Every distinct final URL and sitelink URL of the account, sorted.
@@ -98,7 +101,8 @@ pub async fn check_urls(web: &dyn Web, urls: &[String], events: &EventSink) -> V
             } else {
                 first
             };
-            let status = outcome.ok();
+            let status = outcome.as_ref().ok().map(|s| s.code);
+            let allow = outcome.as_ref().is_ok_and(|s| s.allow);
             let ok = status.is_some_and(|s| (200..300).contains(&s));
             events.emit(Event::UrlChecked {
                 url: url.clone(),
@@ -109,6 +113,7 @@ pub async fn check_urls(web: &dyn Web, urls: &[String], events: &EventSink) -> V
                 url: url.clone(),
                 status,
                 ok,
+                allow,
             }
         })
         .buffer_unordered(URL_CONCURRENCY)
@@ -118,17 +123,24 @@ pub async fn check_urls(web: &dyn Web, urls: &[String], events: &EventSink) -> V
     results
 }
 
+/// `E15` for a URL that did not answer 2xx. A 405 that names the methods it allows is `W17`
+/// instead: the page is there and only refuses this GET, which does not block the export.
 pub fn url_issues(results: &[UrlResult]) -> Vec<Issue> {
-    results
-        .iter()
-        .filter(|r| !r.ok)
-        .map(|r| {
-            let why = r
-                .status
-                .map_or("unreachable".to_string(), |s| format!("HTTP {s}"));
-            Issue::error("E15", r.url.clone(), format!("URL check failed: {why}"))
-        })
-        .collect()
+    results.iter().filter(|r| !r.ok).map(url_issue).collect()
+}
+
+fn url_issue(r: &UrlResult) -> Issue {
+    if r.status == Some(405) && r.allow {
+        return Issue::warning(
+            "W17",
+            r.url.clone(),
+            "page answered 405 to a GET and allows other methods: AdsBot-Google may get the same answer, check the page",
+        );
+    }
+    let why = r
+        .status
+        .map_or("unreachable".to_string(), |s| format!("HTTP {s}"));
+    Issue::error("E15", r.url.clone(), format!("URL check failed: {why}"))
 }
 
 #[cfg(test)]
@@ -275,13 +287,13 @@ mod tests {
     }
 
     struct FakeWeb {
-        responses: HashMap<String, Vec<Result<u16, String>>>,
+        responses: HashMap<String, Vec<Result<crate::web::UrlStatus, String>>>,
         calls: Mutex<HashMap<String, usize>>,
         total: AtomicUsize,
     }
 
     impl FakeWeb {
-        fn new(rows: &[(&str, Vec<Result<u16, String>>)]) -> Self {
+        fn new(rows: &[(&str, Vec<Result<crate::web::UrlStatus, String>>)]) -> Self {
             Self {
                 responses: rows
                     .iter()
@@ -295,7 +307,7 @@ mod tests {
 
     #[async_trait]
     impl Web for FakeWeb {
-        async fn check_url(&self, url: &str) -> Result<u16, String> {
+        async fn check_url(&self, url: &str) -> Result<crate::web::UrlStatus, String> {
             self.total.fetch_add(1, Ordering::SeqCst);
             let mut calls = self.calls.lock().unwrap();
             let n = calls.entry(url.to_string()).or_default();
@@ -303,7 +315,7 @@ mod tests {
                 .responses
                 .get(url)
                 .cloned()
-                .unwrap_or_else(|| vec![Ok(200)]);
+                .unwrap_or_else(|| vec![Ok(200.into())]);
             let r = seq.get(*n).or(seq.last()).cloned().unwrap();
             *n += 1;
             r
@@ -333,8 +345,8 @@ mod tests {
     #[tokio::test]
     async fn check_urls_reports_each_url_once_and_marks_non_2xx_as_failed() {
         let web = FakeWeb::new(&[
-            ("https://a.com/ok", vec![Ok(200)]),
-            ("https://a.com/gone", vec![Ok(404)]),
+            ("https://a.com/ok", vec![Ok(200.into())]),
+            ("https://a.com/gone", vec![Ok(404.into())]),
         ]);
         let (events, mut rx) = EventSink::channel();
         let urls = vec![
@@ -357,7 +369,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_network_error_is_retried_once() {
-        let web = FakeWeb::new(&[("https://a.com/x", vec![Err("timeout".into()), Ok(200)])]);
+        let web = FakeWeb::new(&[(
+            "https://a.com/x",
+            vec![Err("timeout".into()), Ok(200.into())],
+        )]);
         let (events, _rx) = EventSink::channel();
         let results = check_urls(&web, &["https://a.com/x".to_string()], &events).await;
         assert!(results[0].ok);
@@ -374,29 +389,78 @@ mod tests {
         assert_eq!(web.total.load(Ordering::SeqCst), 2);
     }
 
+    fn result(status: Option<u16>, allow: bool) -> UrlResult {
+        UrlResult {
+            url: "https://a.com/p".into(),
+            status,
+            ok: status.is_some_and(|s| (200..300).contains(&s)),
+            allow,
+        }
+    }
+
     #[test]
-    fn failed_urls_become_e15_errors() {
-        let results = vec![
-            UrlResult {
-                url: "https://a.com/ok".into(),
-                status: Some(200),
-                ok: true,
-            },
-            UrlResult {
-                url: "https://a.com/gone".into(),
-                status: Some(404),
-                ok: false,
-            },
-            UrlResult {
-                url: "https://a.com/down".into(),
-                status: None,
-                ok: false,
-            },
+    fn url_issues_by_status() {
+        type Want = Option<(&'static str, bool)>;
+        let cases: [(Option<u16>, bool, Want); 6] = [
+            (Some(200), false, None),
+            (Some(404), false, Some(("E15", true))),
+            (Some(404), true, Some(("E15", true))),
+            (Some(405), false, Some(("E15", true))),
+            (Some(405), true, Some(("W17", false))),
+            (None, false, Some(("E15", true))),
         ];
-        let issues = url_issues(&results);
-        assert_eq!(issues.len(), 2);
-        assert!(issues.iter().all(|i| i.code == "E15" && i.is_error()));
-        assert!(issues[0].message.contains("404") && issues[1].message.contains("unreachable"));
+        for (status, allow, want) in cases {
+            let issues = url_issues(&[result(status, allow)]);
+            let got: Option<(&str, bool)> = issues.first().map(|i| (i.code.as_str(), i.is_error()));
+            assert_eq!(got, want, "{status:?} allow={allow}");
+        }
+    }
+
+    #[test]
+    fn the_405_warning_names_the_get_and_adsbot() {
+        let issues = url_issues(&[result(Some(405), true)]);
+        let msg = &issues[0].message;
+        assert!(
+            msg.contains("405 to a GET") && msg.contains("AdsBot-Google"),
+            "{msg}"
+        );
+        assert_eq!(issues[0].path, "https://a.com/p");
+    }
+
+    #[test]
+    fn the_error_messages_keep_the_status_or_unreachable() {
+        assert!(
+            url_issues(&[result(Some(404), false)])[0]
+                .message
+                .contains("HTTP 404")
+        );
+        assert!(
+            url_issues(&[result(None, false)])[0]
+                .message
+                .contains("unreachable")
+        );
+    }
+
+    #[tokio::test]
+    async fn check_urls_keeps_the_allow_flag() {
+        let web = FakeWeb::new(&[(
+            "https://a.com/x",
+            vec![Ok(crate::web::UrlStatus {
+                code: 405,
+                allow: true,
+            })],
+        )]);
+        let (events, _rx) = EventSink::channel();
+        let results = check_urls(&web, &["https://a.com/x".to_string()], &events).await;
+        assert!(results[0].allow && !results[0].ok);
+        assert_eq!(results[0].status, Some(405));
+    }
+
+    #[test]
+    fn an_old_url_result_without_allow_still_loads() {
+        let r: UrlResult =
+            serde_json::from_str(r#"{"url":"https://a.com/x","status":404,"ok":false}"#).unwrap();
+        assert!(!r.allow);
     }
 
     #[test]

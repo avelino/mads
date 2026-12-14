@@ -51,6 +51,8 @@ Businesses that do not sell what people search for (an app, a guide, a review or
 
 Brand terms and competitor names are added as negatives to the other campaigns automatically. Do not add them.
 
+When `get_brief` has `required_negatives`, the advertiser requires them on this campaign. They are already campaign negatives and `set_campaign_negatives` adds them back, so you cannot drop them. Never write a keyword they block: the tools refuse it with `E09`. A keyword that contains a term of the `avoid` list is refused too, with `E50`.
+
 ## Ads
 
 Each ad has 15 headlines and 4 descriptions: the ad group's own texts first, then the brand kit in its order. `rsa_needed` in `get_brief` says how many specific headlines and descriptions each ad group needs to get there. `upsert_ad_group` refuses an ad with fewer with `E34` and says how many are missing: write more specific texts that differ from the kit.
@@ -66,7 +68,7 @@ Each ad has 15 headlines and 4 descriptions: the ad group's own texts first, the
 - `path1` and `path2` (at most 15 characters each) reflect the category and the entity. Leave them empty when unsure.
 - An ad group with several entities lands on a list page. Write about the theme, and never promise one item ("this label", "this model") that the page does not open on.
 - Write all text in the business language. Respect the `avoid` list.
-- Do not put a third-party trademark in ad text unless the entity is the thing being reviewed or sold. The tools warn about it.
+- Do not put a third-party trademark in ad text unless the entity is the thing being reviewed or sold. The tools warn about it. The names in `business.third_party_terms` are products the advertiser may cite: use one only when the ad really refers to that product (`W01` still warns).
 
 ## Bids
 
@@ -99,7 +101,7 @@ Skip this when `performance` has no `ads` for the group: nothing says which text
 - Ad strength is Google's grade of the ad, not a result: it is not a reason to rewrite. Rewrite an ad that `TrailingAd` names, one with at least 100 clicks that trails the best ad of its group by 30 percent or more on conversion rate (10 conversions across the two ads) or else on click-through rate. Replace the worst and no more: the texts under `LowAssets`, and the ones of a `TrailingAd` ad.
 - Keep a text Google rates Best or Good, or that converted, word for word: put it in `rsa.keep_headlines` or `rsa.keep_descriptions` (added after the texts you write, and it must be a text of the current ad, `E39` otherwise). If you drop one, the tool puts it back and warns with `W16`.
 - A text rated Low that ran (at least 100 impressions, or any cost) is refused again if you write it (`E40`): write another idea, not the same words. Texts rated Learning or Pending have no verdict: leave them as they are. With `NoBestAsset`, no text is proven: replace the Low ones only and keep what converts.
-- A proven text that was pinned keeps its place: `rsa.headline_pins` (position 1 to 3) and `rsa.description_pins` (position 1 or 2), each `{text, position}`. The text must be one of this ad group's own (`E39`), and one text goes to one position (`E38`). Pin only a text that earned it: a pin takes freedom from Google. A headline pinned to position 1 replaces the main keyword there, so `E36` is skipped, and `E37` still asks for the keyword in other headlines.
+- A proven text that was pinned keeps its place: `rsa.headline_pins` (position 1 to 3) and `rsa.description_pins` (position 1 or 2), each `{text, position}`. The text must be one of this ad group's own (`E39`), and one text goes to one position (`E38`). Pin only a text that earned it: a pin takes freedom from Google. A new pin needs 100 clicks and 10 conversions on that text in `assets` (`E48`); a pin the live ad already has at that position needs none. Leave one position free: at most 2 headline positions and 1 description position (`E38`), several texts may share one. Position 1 is for a headline with the main keyword in it (`E36`): pin a winner without it to position 2.
 - A Search rewrite runs as a test: the import adds the new ad enabled next to the old one and both serve for 28 days, with nothing for you to do. The import pauses an ad only for a finding: the old ad when it ran texts rated Low (`LowAssets`) or a `TrailingAd` names it, and any other serving ad a `TrailingAd` names. The report says which. A group that already serves three ads and has no finding to pause one keeps them and gets no new ad: rewrite it only for a finding. A `TrailingAd` on an ad this run did not export is paused by the import: do not rewrite the group only for it. When `live_rules` has `rewrite_only_on_findings` there is no test: rewrite a Search ad only for a finding, because a rewrite without one reaches no file. Changing nothing leaves the ad alone, so write the same texts only when they work.
 - Say in `cpc_rationale`, after the bid, which ads you replaced and why, with their numbers: ad numbers or ids, impressions, clicks, cost, conversions, label. "Weak copy" is no reason.
 

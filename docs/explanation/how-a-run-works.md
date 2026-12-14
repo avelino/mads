@@ -130,7 +130,7 @@ Image campaigns have asset groups instead of ad groups, and their pictures are d
 
 ## Bids
 
-Search campaigns take only `manual_cpc`. The plan tool refuses the other strategies with `UNSUPPORTED`. Maximize clicks and maximize conversions are not accepted on Search yet.
+Search campaigns take `manual_cpc`, or `maximize_clicks` with an optional `max_cpc` cap for a business with no conversion tracking or no conversion yet. The plan tool refuses `maximize_conversions` on Search with `UNSUPPORTED`. A Search Maximize clicks campaign is written to `editor/account.csv` only: `bulk/` leaves it out with `W18`, and `--layout drive-folders` refuses it with `E17`.
 
 Each Search ad group gets a `default_cpc` and a `cpc_rationale`. These are estimates. mads has no auction data, no Keyword Planner volumes and no history. A keyword under the [first page bid estimate](https://support.google.com/google-ads/answer/105665?hl=en) stays active but [does not reach the first page](https://support.google.com/google-ads/answer/2453978?hl=en). So the prompt asks for what searches of that kind cost, below `budget.max_cpc` when it is set.
 
@@ -140,7 +140,7 @@ The report labels budget shares and CPCs as estimates. Check them before you ena
 
 ## After the missions
 
-When every mission finished, mads adds the cross negatives described above. It then draws the pictures for image campaigns, and a run without them skips that. Next it validates the whole account, and any error stops the run with exit code `3` and no CSV. It checks every final and sitelink URL unless you skip the check, and a URL that does not answer 2xx is `E15`. Last it exports the files, then writes `report.md` and `run.json`.
+When every mission finished, mads adds the cross negatives described above. It then draws the pictures for image campaigns, and a run without them skips that. Next it validates the whole account, and any error stops the run with exit code `3` and no CSV. It checks every final and sitelink URL unless you skip the check, and a URL that does not answer 2xx is `E15`, except a 405 with an `Allow` header, which is the warning `W17` and does not block. Last it exports the files, then writes `report.md` and `run.json`.
 
 Mission prompts help, but the tools already refused most mistakes. This second validation exists because it is the last gate before a file leaves mads. Before it writes, mads removes CSVs left by an earlier run, so a failed run never leaves old files beside the new report.
 

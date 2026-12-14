@@ -46,7 +46,7 @@ mads optimize out/<run-id> --reports perf/2026-11-03 --provider anthropic --mode
 
 `<run-id>` is the run from step 1. Use the provider flags you use for `generate`. The new run lands in `out/`, or in the folder you pass with `--out`.
 
-`optimize` starts from the input saved in the base run, not from `business.toml`. A key you changed in the file after that run does not reach it. These flags change the new run:
+`optimize` starts from the input saved in the base run, not from `business.toml`. A key you changed in the file after that run does not reach it, unless you pass the file with `--business`, see below. These flags change the new run:
 
 | Flag | What it does |
 |---|---|
@@ -62,8 +62,17 @@ mads optimize out/<run-id> --reports perf/2026-11-03 --provider anthropic --mode
 | `--pause-outside-run` | See step 5b. |
 | `--outside-budget <campaign>=<amount>` | A new daily budget for a campaign outside the run, see step 6. |
 | `--guardrails <TOML>` | The limits of step 6. |
+| `--business <TOML>` | A newer `business.toml`, see below. |
 
 The full list and the rules for each value are in the [CLI reference](../reference/cli.md#mads-optimize).
+
+To use a `business.toml` you edited after the base run, pass it:
+
+```bash
+mads optimize out/<run-id> --reports perf/2026-11-03 --business business.toml --provider anthropic --model <model-id>
+```
+
+The file is loaded like `mads generate` loads it, with its catalog, strategy and logo read next to it. It is the input of the new run. The account of the base run is still the baseline, so the plan still compares with what you exported. A flag such as `--daily-budget` wins over the same key in the file. A file with no `[guardrails]` keeps the guardrails of the base run, and `--guardrails` replaces the ones in the file. A file that is not valid exits `2` before a run directory exists.
 
 A campaign that is already in the account and that the plan keeps comes out enabled, even when it is paused there. A new campaign follows `--status`, or the `export.status` of the base run.
 
@@ -184,7 +193,7 @@ drift since the last run (changed outside mads (by hand or by auto-applied recom
   the daily budgets of the enabled campaigns add up to 136% of the daily budget of this run
 ```
 
-The line `reports: 8 read (...)` is the date range. The drift lines are what changed in the account since the base run exported it. The reports cannot tell whether a person or an auto-applied recommendation did it.
+The line `reports: 8 read (...)` is the date range. The drift lines are what changed in the account since the base run exported it. The reports cannot tell whether a person or an auto-applied recommendation did it. A line like `<campaign> / <group>: <ad type> runs on <live page>, the last run exported <exported page>` means an enabled ad of that group is on another page than the exported one. That live ad is what runs, so the pauses of the import target it.
 
 After those lines come the ad findings, one per line. A line like `<campaign> / <group>: ad <id> trails the best ad on conversion rate, 5% against 10%` names an ad to rewrite. mads names an ad only when the numbers say it trails:
 
@@ -195,6 +204,8 @@ After those lines come the ad findings, one per line. A line like `<campaign> / 
 - An ad gets one finding, and the conversion rate one wins.
 
 Ad strength is not read. It is Google's grade of how the ad is built, not a result. Average and Good ads convert at the same order of rate, so a Poor or Average ad with good numbers stays. A campaign with little data gets no ad findings.
+
+With `--business`, the summary also has a `business file:` line and the keys that changed. `report.md` repeats them in a `Business file` section, so you can check that the file you passed is the one you meant.
 
 If you see `error: no Google Ads report in <dir>`, the folder has no CSV mads knows. See [Exit codes and errors](../reference/exit-codes-and-errors.md).
 
@@ -207,7 +218,7 @@ What it does with them.
 - It replaces the texts Google rates Low after they ran, in Search ads, image campaigns and App campaigns. The worst text goes and the rest stays.
 - It rewrites a Search ad that trails the best ad of its group on a measured rate (see step 7). Ad strength is never a reason.
 - It keeps the texts Google rates Best or Good, or that converted. A new ad that drops one gets it back, with warning `W16`.
-- It holds a proven winner in the position it showed. A headline pinned to position 1 takes the first slot, so `E36` is skipped for it.
+- It holds a proven winner in the position it showed, within three limits. A new pin needs 100 clicks and 10 conversions on that text (`E48`). At most 2 headline positions and 1 description position are pinned, so Google still tests combinations (`E38`). Position 1 takes a headline with the main keyword only: a winner without it goes to position 2 (`E36`). A pin the live ad already has keeps going, moved or dropped the same way when it breaks a limit.
 - It leaves texts rated Learning or Pending alone. They have no verdict yet.
 - A campaign with little data gets no ad findings.
 - A Search rewrite runs as a test. The new ad comes in enabled next to the old one and both serve for 28 days, so a weak guess does not cost you a working ad. The file pauses an ad only for a finding: the old Search ad when it ran texts Google rates Low or trails the best ad of its group, and any other live ad that trails it. When the group already serves three ads and no ad has a finding, the new ad is left out of the files and nothing is paused, because Google allows three enabled ads in a group. The report says so in one line. With `rewrite_only_on_findings` the new ad is left out in every group that has no finding, not only in a full one, and there is no test.
@@ -216,7 +227,7 @@ What it does with them.
 
 See the [Editor file](../reference/editor-file.md#rows-added-by-an-optimize-run).
 
-The terminal prints one line per finding, for example `Vinellu - Catalogo / alamos: replace the assets rated Low: alamos`. The rules and codes (`E38`, `E39`, `E40`, `W16`) are in [Validation rules](../reference/validation-rules.md).
+The terminal prints one line per finding, for example `Vinellu - Catalogo / alamos: replace the assets rated Low: alamos`. The rules and codes (`E36`, `E38`, `E39`, `E40`, `E48`, `W16`) are in [Validation rules](../reference/validation-rules.md).
 
 ### 9. Read the Changes section
 
@@ -257,7 +268,7 @@ Do not upload the files in `google-ads/bulk/`, on the web or in Editor. They wou
 Two things stay as they are after the import, so check them in the Editor preview.
 
 - A responsive search ad with new texts comes in enabled next to the old one, and the old one stays enabled. With `rewrite_only_on_findings` it comes in only for a finding. After 28 days compare the two in Google Ads and pause the weaker by hand. Mads cannot see when a test began, so it does not end one for you. When the old ad ran texts Google rates Low, the file also carries a `Paused` row for it. Editor has no key for an ad in an import file, so the row names the old ad by its content. Check in the preview that this old ad shows as paused.
-- An App or Demand Gen ad with new texts comes with a `Paused` row for the old ad, except an App ad that converts and only has Low texts: it stays as it is and the report lists the texts to swap by hand.
+- An App or Demand Gen ad with new texts comes with a `Paused` row for the old ad (on Demand Gen, the live image ads only, a video or carousel ad keeps serving), except an App ad that converts and only has Low texts: it stays as it is and the report lists the texts to swap by hand.
 - A negative keyword the new run dropped stays in Google Ads. Remove it by hand.
 
 With `--layout drive-folders`, `optimize` writes the ads automation package instead of the Editor file. See [Use the automation package](use-the-automation-package.md).

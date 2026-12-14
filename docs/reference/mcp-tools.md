@@ -45,8 +45,8 @@ The `E` and `W` codes are in [Validation rules](validation-rules.md). These code
 | `LIMIT` | The mission made more than `--max-turns` times 4 calls, or `fetch_page` hit the page limit. |
 | `NOT_FOUND` | The campaign is gone from the plan, `get_ad_group_performance` ran on a campaign with no live data, or it got a group neither the run nor the reports know. |
 | `LIVE_DETAIL` | In `mads optimize`, `upsert_ad_group` or `upsert_asset_group` got a group that ran before the mission read it with `get_ad_group_performance`. |
-| `UNSUPPORTED` | `set_account_plan` got a Search campaign with a bid strategy other than `manual_cpc`, or an image or App campaign the run cannot build. |
-| `NO_IMAGE_REASON` | Image campaigns are available and the plan has none and no rationale contains `No image campaign:`. |
+| `UNSUPPORTED` | `set_account_plan` got a Search campaign with `maximize_conversions`, a `max_cpc` on anything but a Search `maximize_clicks`, or an image or App campaign the run cannot build. |
+| `NO_IMAGE_REASON` | Demand Gen and Performance Max can be planned and the plan has none and no rationale contains `No image campaign:`. |
 | `NO_APP_REASON` | The app is available and the plan has no `app_installs` campaign and no rationale contains `No app campaign:`. |
 | `PERSIST` | The workspace could not be saved to disk. |
 | `HOST` | An init URL is not on the business website. |
@@ -76,6 +76,7 @@ No arguments. Returns the business, the budget and the rules every tool enforces
 | `strategy` | Only with a campaign strategy. `name`, `intent`, `min_share`, `product_ids`, `prose`. |
 | `research` | Only when `business.toml` has research notes. The Markdown text. |
 | `required_formats` | Only when `[campaigns] formats` is set. |
+| `required_negatives` | Only when `[campaigns] negatives` is set. `text` and `match_type` of each negative every Search campaign carries. |
 | `live_account`, `performance` | Only in `mads optimize`. See below. |
 
 The `reason` of `image_campaigns` and `app_campaigns` is one of these.
@@ -116,7 +117,7 @@ The `reason` of `image_campaigns` and `app_campaigns` is one of these.
 
 | Kind | Bid strategies | Needs |
 |---|---|---|
-| `search` | `manual_cpc` | none |
+| `search` | `manual_cpc`, `maximize_clicks` | none |
 | `performance_max` | `maximize_conversions` | `conversion_tracking` |
 | `demand_gen` | `maximize_clicks`, `maximize_conversions` | none |
 | `app_installs` | `maximize_conversions` | `[app]` in `business.toml` |
@@ -135,7 +136,7 @@ In a `mads optimize` run, `live_account.campaigns` lists each campaign as it ran
 | `ignored_campaigns` | Campaigns the run skipped. |
 | `campaigns` | One entry per campaign, below. |
 | `outside_campaigns` | Only when enabled campaigns outside the run spend without converting. `name`, `cost_share_pct`, `clicks`, `conversions`, `paused_by_the_import`. |
-| `drift` | Only when the live account differs from what the last run exported. |
+| `drift` | Only when the live account differs from what the last run exported. `campaigns` lists the changes. `ads` lists groups whose enabled ads run on another page, each with `campaign`, `group`, `exported_url`, `live_url` and `ad_type`. |
 
 Each entry of `performance.campaigns` has the campaign totals without ad group detail.
 
@@ -199,7 +200,7 @@ Each campaign.
 | `kind` | string | no | `search` (default), `performance_max`, `demand_gen` or `app_installs`. |
 | `intent` | string | yes | `brand`, `catalog`, `generic` or `competitor`. |
 | `daily_budget` | number | yes | Currency units, at most 2 decimals. All campaigns sum to `budget.daily`. |
-| `bid_strategy` | object | yes | `{"type": "manual_cpc"}`, `{"type": "maximize_clicks"}` or `{"type": "maximize_conversions"}`. |
+| `bid_strategy` | object | yes | `{"type": "manual_cpc"}`, `{"type": "maximize_clicks"}` or `{"type": "maximize_conversions"}`. A Search `maximize_clicks` also takes `max_cpc`, a number in currency units above 0 with at most 2 decimals and at most `budget.max_cpc`, as in `{"type": "maximize_clicks", "max_cpc": 1.2}`. Leave it out for no cap. |
 | `rationale` | string | yes | Why this budget share and bidding. |
 | `app_store` | string | no | `app_installs` only. `google_play`, `app_store` or `auto` (default). |
 | `ad_groups` | array | yes | Planned ad groups of a Search campaign, planned asset groups of an image or App campaign. |
@@ -221,7 +222,7 @@ Result.
 {"campaigns": [{"name": "Vinellu - Marca", "slug": "vinellu-marca", "ad_groups": 1}]}
 ```
 
-Codes: `E01`, `E06`, `E07`, `E10`, `E12`, `E13`, `E17`, `E18`, `E21`, `E22`, `E24`, `E25`, `E27`, `E30`, `E31`, `E33`, `E41`, `E42`, `E43`, `E44`, `E45`, `E46`, `E47`, `UNSUPPORTED`, `NO_IMAGE_REASON`, `NO_APP_REASON`. Warning `W14`. `E25`, `E27`, `E31`, `E41`, `E42`, `E43`, `E44`, `E45` and `E46` apply only in `mads optimize`, `E45` only with `--no-new-campaigns`, `E46` only when `guardrails.final_url_set` is set, and `E41` to `E44` only when `[guardrails]` sets them. With a strategy, `E33` becomes `W14` in `mads optimize`, and the plan is stored.
+Codes: `E01`, `E06`, `E07`, `E10`, `E11`, `E12`, `E13`, `E17`, `E18`, `E21`, `E22`, `E24`, `E25`, `E27`, `E30`, `E31`, `E33`, `E41`, `E42`, `E43`, `E44`, `E45`, `E46`, `E47`, `UNSUPPORTED`, `NO_IMAGE_REASON`, `NO_APP_REASON`. Warning `W14`. `E25`, `E27`, `E31`, `E41`, `E42`, `E43`, `E44`, `E45` and `E46` apply only in `mads optimize`, `E45` only with `--no-new-campaigns`, `E46` only when `guardrails.final_url_set` is set, and `E41` to `E44` only when `[guardrails]` sets them. With a strategy, `E33` becomes `W14` in `mads optimize`, and the plan is stored.
 
 ### finish
 
@@ -242,6 +243,7 @@ No arguments.
 | `built_ad_groups` | `name`, `keywords`, `negatives`, `default_cpc` of each group already saved. |
 | `rsa_needed` | `specific_headlines` and `specific_descriptions`, the fewest specific texts each ad group writes so that the brand kit completes its ad to 15 and 4. A kit of 10 headlines and 3 descriptions gives 5 and 1. Never under 3 and 1. |
 | `campaign_negatives` | The campaign level negatives. |
+| `required_negatives` | Only for a Search campaign, and only when `[campaigns] negatives` is set. They are already in `campaign_negatives`. |
 | `assets_set` | `true` once `set_assets` succeeded. |
 | `group_only` | Only in a `--only-group` run, for a campaign that is in only for some groups: a line that says to skip `set_campaign_negatives` and `set_assets`. |
 | `rules` | As in `get_business`. |
@@ -312,8 +314,8 @@ Creates or replaces one planned ad group.
 | `path2` | string | no | At most 15 characters. Needs `path1`. |
 | `keep_headlines` | string array | no | Headlines of the ad this ad group has now, kept word for word. Added after `headlines`, once each. A text the current ad does not have fails `E39`, and so does any keep with no current ad. |
 | `keep_descriptions` | string array | no | Same for descriptions. |
-| `headline_pins` | array | no | `{"text", "position"}`, position 1 to 3. The text must be one of the ad group's own headlines (`E38`, `E39`). A headline pinned to position 1 takes the place of the main keyword, so `E36` is skipped. |
-| `description_pins` | array | no | `{"text", "position"}`, position 1 or 2. |
+| `headline_pins` | array | no | `{"text", "position"}`, position 1 to 3, at most 2 positions (texts may share one). The text must be one of the ad group's own headlines (`E38`, `E39`). A headline pinned to position 1 takes the first slot and must have the main keyword in it (`E36`). A new pin needs 100 clicks and 10 conversions on the text in the Assets report (`E48`). |
+| `description_pins` | array | no | `{"text", "position"}`, position 1 or 2, at most 1 position. Same `E48` floor. |
 
 Replacing an ad group replaces its whole RSA. In `mads optimize` use `keep_*` to hold the winners and write only the replacements. A call that fails changes nothing.
 
@@ -323,15 +325,15 @@ mads expands the keywords, merges the RSA with the brand kit, validates the ad g
 {"ad_group": "marca-vinellu", "keywords": 8, "negatives": 0, "merged_headlines": 15, "merged_descriptions": 4}
 ```
 
-Codes: `E01`, `E02`, `E03`, `E04`, `E05`, `E07`, `E08`, `E09`, `E11`, `E12`, `E13`, `E14`, `E22`, `E23`, `E26`, `E34`, `E35`, `E36`, `E37`, `E38`, `E39`, `E46`. Warnings `W01`, `W02`, `W03`, `W04`, `W09`, `W15`. In `mads optimize` also `LIVE_DETAIL`, `E28` and `W10`. Only issues on this ad group are reported.
+Codes: `E01`, `E02`, `E03`, `E04`, `E05`, `E07`, `E08`, `E09`, `E11`, `E12`, `E13`, `E14`, `E22`, `E23`, `E26`, `E34`, `E35`, `E36`, `E37`, `E38`, `E39`, `E46`, `E50`. Warnings `W01`, `W02`, `W03`, `W04`, `W09`, `W15`. In `mads optimize` also `LIVE_DETAIL`, `E28` and `W10`. Only issues on this ad group are reported.
 
 ### set_campaign_negatives
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `negatives` | array of `{"text", "match"}` | yes | Replaces the campaign-level list. 0 to 100. |
+| `negatives` | array of `{"text", "match"}` | yes | Replaces the campaign-level list. 0 to 100. The negatives from `[campaigns] negatives` are added back, so the list cannot drop them. |
 
-Result `{"negatives": 8}`. Codes: `E01`, `E02`, `E08`, `E09`, `E13`, `E47`. `E09` fires when a negative blocks a keyword already built in the campaign. `E47` fires in a `--only-group` run for a campaign that is in only for some groups.
+Result `{"negatives": 8}`. Codes: `E01`, `E02`, `E08`, `E09`, `E13`, `E47`, `E49`. `E09` fires when a negative blocks a keyword already built in the campaign. `E49` cannot fire from the tool's own list, because the required negatives are added first. `E47` fires in a `--only-group` run for a campaign that is in only for some groups.
 
 ### set_assets
 

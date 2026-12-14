@@ -192,6 +192,8 @@ The package is built in memory first. Any error returns no file. Character limit
 
 ## Export cleanup
 
+The package cannot carry a Search campaign on `maximize_clicks`, because it has no CPC cap column. `--layout drive-folders` refuses it with `E17` at path `layout`, and exit code 3. Export with `--layout bulk`: `editor/account.csv` has the campaign and its cap.
+
 Every export first removes the CSVs of `bulk/` and `editor/`, the five files an older version wrote in the run folder, and the whole `automation/` folder. It then writes the new layout. A failed export therefore leaves none of the sets. `editor/images/` stays.
 
 ## Next

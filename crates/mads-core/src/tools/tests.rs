@@ -416,6 +416,125 @@ async fn set_account_plan_resolves_urls_and_slugs() {
 }
 
 #[tokio::test]
+async fn a_search_plan_takes_maximize_clicks_with_or_without_a_cap() {
+    for (cap, want) in [
+        (Some(1.2), Some(crate::money::Cents(120))),
+        (Some(3.0), Some(crate::money::Cents(300))),
+        (None, None),
+    ] {
+        let ws = shared();
+        let t = plan_tools(&ws).await;
+        assert!(!t.call("set_brand_kit", brand_kit_args()).await.is_error);
+        let mut p = plan_args();
+        p["campaigns"][0]["bid_strategy"] = json!({"type": "maximize_clicks"});
+        if let Some(cap) = cap {
+            p["campaigns"][0]["bid_strategy"]["max_cpc"] = json!(cap);
+        }
+        let out = t.call("set_account_plan", p).await;
+        assert!(!out.is_error, "{cap:?}: {}", out.content);
+        let w = ws.lock().await;
+        assert_eq!(
+            w.account.campaigns[0].bid_strategy,
+            crate::google::BidStrategy::MaximizeClicks { max_cpc: want }
+        );
+        assert_eq!(
+            w.account.campaigns[1].bid_strategy,
+            crate::google::BidStrategy::ManualCpc
+        );
+    }
+}
+
+#[test]
+fn the_cap_is_an_optional_plain_number_in_the_schema() {
+    let spec = plan::specs()
+        .into_iter()
+        .find(|s| s.name == "set_account_plan")
+        .unwrap();
+    let text = spec.input_schema.to_string();
+    let bid = &spec.input_schema["properties"]["campaigns"]["items"]["properties"]["bid_strategy"];
+    assert_eq!(bid["properties"]["max_cpc"]["type"], "number", "{text}");
+    assert!(
+        bid["properties"]["max_cpc"].get("default").is_none(),
+        "{text}"
+    );
+    let required = bid["required"].as_array().unwrap();
+    assert!(!required.iter().any(|r| r == "max_cpc"), "{text}");
+}
+
+#[tokio::test]
+async fn a_bad_cpc_cap_is_refused_and_keeps_state() {
+    let ws = planned().await;
+    let t = plan_tools(&ws).await;
+    let before = ws.lock().await.account.clone();
+    let cases: Vec<(&str, Value, &str, &str)> = vec![
+        ("zero", json!(0), "E11", "campaigns[0].bid_strategy.max_cpc"),
+        (
+            "negative",
+            json!(-1),
+            "E11",
+            "campaigns[0].bid_strategy.max_cpc",
+        ),
+        (
+            "three decimals",
+            json!(1.234),
+            "E11",
+            "campaigns[0].bid_strategy.max_cpc",
+        ),
+        (
+            "above budget.max_cpc",
+            json!(3.01),
+            "E11",
+            "campaigns[0].bid_strategy",
+        ),
+    ];
+    for (label, cap, code, path) in cases {
+        let mut p = plan_args();
+        p["campaigns"][0]["bid_strategy"] = json!({"type": "maximize_clicks", "max_cpc": cap});
+        let out = t.call("set_account_plan", p).await;
+        assert!(out.is_error, "{label}");
+        assert!(
+            error_codes(&out).contains(&code.to_string()),
+            "{label}: {}",
+            out.content
+        );
+        assert!(
+            out.content.to_string().contains(path),
+            "{label}: {}",
+            out.content
+        );
+        assert_eq!(
+            ws.lock().await.account,
+            before,
+            "{label} mutated the workspace"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_cpc_cap_outside_search_maximize_clicks_is_unsupported() {
+    let ws = planned().await;
+    let t = plan_tools(&ws).await;
+    let before = ws.lock().await.account.clone();
+    let mut p = plan_args();
+    p["campaigns"][0]["bid_strategy"] = json!({"type": "manual_cpc", "max_cpc": 1.2});
+    let out = t.call("set_account_plan", p).await;
+    assert!(out.is_error);
+    assert!(
+        error_codes(&out).contains(&"UNSUPPORTED".to_string()),
+        "{}",
+        out.content
+    );
+    assert!(
+        out.content
+            .to_string()
+            .contains("campaigns[0].bid_strategy.max_cpc"),
+        "{}",
+        out.content
+    );
+    assert_eq!(ws.lock().await.account, before);
+}
+
+#[tokio::test]
 async fn set_account_plan_rejects_bad_plans_and_keeps_state() {
     let ws = planned().await;
     let t = plan_tools(&ws).await;
@@ -440,7 +559,7 @@ async fn set_account_plan_rejects_bad_plans_and_keeps_state() {
         ),
         (
             "unsupported bid",
-            Box::new(|p| p["campaigns"][0]["bid_strategy"]["type"] = json!("maximize_clicks")),
+            Box::new(|p| p["campaigns"][0]["bid_strategy"]["type"] = json!("maximize_conversions")),
             "UNSUPPORTED",
         ),
         (
@@ -796,9 +915,6 @@ async fn keep_headlines_and_descriptions_carry_texts_of_the_old_ad_verbatim() {
     a["rsa"]["descriptions"] = json!(["Outra descricao nova"]);
     a["rsa"]["keep_headlines"] = json!(["vale a pena provar", "Compare antes de abrir"]);
     a["rsa"]["keep_descriptions"] = json!(["Descricao do grupo para teste"]);
-    a["rsa"]["headline_pins"] = json!([{"text": "Vale a pena provar", "position": 2}]);
-    a["rsa"]["description_pins"] =
-        json!([{"text": "Descricao do grupo para teste", "position": 1}]);
     let out = t.call("upsert_ad_group", a).await;
     assert!(!out.is_error, "{}", out.content);
     let guard = ws.lock().await;
@@ -818,9 +934,154 @@ async fn keep_headlines_and_descriptions_carry_texts_of_the_old_ad_verbatim() {
         rsa.descriptions,
         ["Outra descricao nova", "Descricao do grupo para teste"]
     );
-    assert_eq!(rsa.headline_pins.len(), 1);
-    assert_eq!(rsa.headline_pins[0].position, 2);
-    assert_eq!(rsa.description_pins[0].position, 1);
+}
+
+#[tokio::test]
+async fn a_pin_with_no_numbers_behind_it_is_refused_e48() {
+    let ws = planned().await;
+    let t = campaign_tools(&ws, "vinellu-catalogo").await;
+    let mut a = ad_group_args("alamos");
+    a["rsa"]["headline_pins"] = json!([{"text": "Vale a pena provar", "position": 2}]);
+    let out = t.call("upsert_ad_group", a).await;
+    assert_eq!(error_codes(&out), ["E48"], "{}", out.content);
+    assert!(ws.lock().await.account.campaigns[0].ad_groups.is_empty());
+}
+
+/// The live fixture whose winner "Compare antes de abrir" has these numbers and no pin.
+async fn live_winner(clicks: u64, conversions: f64) -> SharedWorkspace {
+    let ws = live_with_assets(false).await;
+    {
+        let mut guard = ws.lock().await;
+        let p = &mut guard.live.as_mut().unwrap().performance.campaigns[0];
+        let best = &mut p.ad_groups[0].assets[0];
+        best.pinned = None;
+        best.clicks = clicks;
+        best.conversions = conversions;
+    }
+    ws
+}
+
+fn winner_args(position: u8) -> Value {
+    let mut a = ad_group_args("alamos");
+    a["rsa"]["headlines"] = json!([
+        "alamos malbec",
+        "alamos malbec review",
+        "alamos malbec safra",
+        "Compare antes de abrir",
+        "Texto novo diferente"
+    ]);
+    a["rsa"]["headline_pins"] = json!([{"text": "Compare antes de abrir", "position": position}]);
+    a
+}
+
+#[tokio::test]
+async fn pinning_needs_the_clicks_and_conversions_that_judge_an_ad() {
+    let cases: &[(&str, u64, f64, &[&str])] = &[
+        ("enough numbers", 120, 12.0, &[]),
+        ("too few clicks", 99, 12.0, &["E48"]),
+        ("too few conversions", 300, 9.0, &["E48"]),
+    ];
+    for (label, clicks, conversions, want) in cases {
+        let ws = live_winner(*clicks, *conversions).await;
+        let t = live_detail(&ws).await;
+        let out = t.call("upsert_ad_group", winner_args(2)).await;
+        assert_eq!(error_codes(&out), *want, "{label}: {}", out.content);
+    }
+}
+
+#[tokio::test]
+async fn a_pin_the_live_ad_already_has_needs_no_numbers() {
+    // live_with_assets: the winner is pinned to 2 in the Assets report, with no clicks.
+    let ws = live_with_assets(false).await;
+    let t = live_detail(&ws).await;
+    let out = t.call("upsert_ad_group", winner_args(2)).await;
+    assert!(!out.is_error, "{}", out.content);
+    let out = t.call("upsert_ad_group", winner_args(3)).await;
+    assert_eq!(error_codes(&out), ["E48"], "a new position is a new pin");
+}
+
+#[tokio::test]
+async fn a_restored_pin_never_fills_the_last_free_position() {
+    let ws = live_with_assets(false).await;
+    {
+        let mut guard = ws.lock().await;
+        let live = guard.live.as_mut().unwrap();
+        let rsa = &mut live.baseline.campaigns[0].ad_groups[0].rsa;
+        let pin = |text: &str, position| crate::google::Pin {
+            text: text.into(),
+            position,
+        };
+        rsa.headline_pins = vec![
+            pin("alamos malbec", 1),
+            pin("alamos malbec review", 2),
+            pin("alamos malbec safra", 3),
+        ];
+    }
+    let t = live_detail(&ws).await;
+    let mut a = ad_group_args("alamos");
+    a["rsa"]["headlines"] = json!([
+        "alamos malbec",
+        "alamos malbec review",
+        "alamos malbec safra",
+        "Compare antes de abrir",
+        "Texto novo diferente"
+    ]);
+    let out = t.call("upsert_ad_group", a).await;
+    assert!(!out.is_error, "{}", out.content);
+    let guard = ws.lock().await;
+    let positions: Vec<u8> = guard.account.campaigns[0].ad_groups[0]
+        .rsa
+        .headline_pins
+        .iter()
+        .map(|p| p.position)
+        .collect();
+    assert_eq!(positions, [1, 2], "the pin at 3 is dropped, its text stays");
+}
+
+#[tokio::test]
+async fn restored_pins_leave_position_1_to_the_main_keyword() {
+    let ws = live_with_assets(false).await;
+    {
+        let mut guard = ws.lock().await;
+        let live = guard.live.as_mut().unwrap();
+        let rsa = &mut live.baseline.campaigns[0].ad_groups[0].rsa;
+        let pin = |text: &str, position| crate::google::Pin {
+            text: text.into(),
+            position,
+        };
+        rsa.headline_pins = vec![
+            pin("Compare antes de abrir", 1),
+            pin("alamos malbec review", 2),
+            pin("alamos malbec safra", 3),
+        ];
+    }
+    let t = live_detail(&ws).await;
+    let mut a = ad_group_args("alamos");
+    a["rsa"]["headlines"] = json!([
+        "alamos malbec",
+        "alamos malbec review",
+        "alamos malbec safra",
+        "Compare antes de abrir",
+        "Texto novo diferente"
+    ]);
+    let out = t.call("upsert_ad_group", a).await;
+    assert!(!out.is_error, "{}", out.content);
+    let guard = ws.lock().await;
+    let pins: Vec<(String, u8)> = guard.account.campaigns[0].ad_groups[0]
+        .rsa
+        .headline_pins
+        .iter()
+        .map(|p| (p.text.clone(), p.position))
+        .collect();
+    assert_eq!(
+        pins,
+        [
+            ("Compare antes de abrir".to_string(), 2),
+            ("alamos malbec review".to_string(), 2),
+            ("alamos malbec safra".to_string(), 3),
+        ],
+        "the winner without the keyword moves to 2 and position 1 stays free"
+    );
 }
 
 #[tokio::test]
@@ -926,6 +1187,132 @@ async fn set_campaign_negatives_blocks_existing_keywords() {
     let ok = t.call("set_campaign_negatives", json!({"negatives": [{"text": "emprego", "match": "phrase"}, {"text": "vaga", "match": "phrase"}]})).await;
     assert!(!ok.is_error, "{}", ok.content);
     assert_eq!(ws.lock().await.account.campaigns[0].negatives.len(), 2);
+}
+
+fn kw_pair(text: &str, m: MatchType) -> crate::google::Keyword {
+    crate::google::Keyword {
+        text: text.into(),
+        match_type: m,
+    }
+}
+
+/// A workspace whose `business.toml` asks for two negatives and avoids the word "promo".
+fn shared_with_required() -> SharedWorkspace {
+    let mut input = testutil::input();
+    input.campaign_negatives = vec![
+        kw_pair("gratis", MatchType::Phrase),
+        kw_pair("vaga", MatchType::Exact),
+    ];
+    input.business.avoid = vec!["promo".into()];
+    Arc::new(Mutex::new(Workspace::new(input)))
+}
+
+async fn planned_with_required() -> SharedWorkspace {
+    let ws = shared_with_required();
+    let t = plan_tools(&ws).await;
+    assert!(!t.call("set_brand_kit", brand_kit_args()).await.is_error);
+    let out = t.call("set_account_plan", plan_args()).await;
+    assert!(!out.is_error, "{}", out.content);
+    ws
+}
+
+#[tokio::test]
+async fn set_account_plan_seeds_the_required_negatives() {
+    let ws = planned_with_required().await;
+    let guard = ws.lock().await;
+    assert_eq!(guard.account.campaigns.len(), 2);
+    for c in &guard.account.campaigns {
+        assert_eq!(c.negatives, guard.input.campaign_negatives, "{}", c.name);
+    }
+}
+
+#[tokio::test]
+async fn without_required_negatives_nothing_changes() {
+    let ws = planned().await;
+    assert!(ws.lock().await.account.campaigns[0].negatives.is_empty());
+    let t = campaign_tools(&ws, "vinellu-catalogo").await;
+    let brief = t.call("get_brief", json!({})).await;
+    assert!(brief.content["result"].get("required_negatives").is_none());
+    let business = plan_tools(&ws).await.call("get_business", json!({})).await;
+    assert!(
+        business.content["result"]
+            .get("required_negatives")
+            .is_none()
+    );
+    assert!(
+        business.content["result"]["business"]
+            .get("third_party_terms")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn get_business_and_get_brief_show_the_required_negatives() {
+    let ws = planned_with_required().await;
+    let want = json!([
+        {"text": "gratis", "match_type": "phrase"},
+        {"text": "vaga", "match_type": "exact"},
+    ]);
+    let business = plan_tools(&ws).await.call("get_business", json!({})).await;
+    assert_eq!(business.content["result"]["required_negatives"], want);
+    let t = campaign_tools(&ws, "vinellu-catalogo").await;
+    let brief = t.call("get_brief", json!({})).await;
+    assert_eq!(brief.content["result"]["required_negatives"], want);
+    assert_eq!(brief.content["result"]["campaign_negatives"], want);
+}
+
+#[tokio::test]
+async fn set_campaign_negatives_keeps_the_required_ones_without_duplicates() {
+    let ws = planned_with_required().await;
+    let t = campaign_tools(&ws, "vinellu-catalogo").await;
+    let out = t
+        .call("set_campaign_negatives", json!({"negatives": []}))
+        .await;
+    assert!(!out.is_error, "{}", out.content);
+    assert_eq!(ws.lock().await.account.campaigns[0].negatives.len(), 2);
+    let again = json!({"negatives": [
+        {"text": " Gratis", "match": "phrase"}, {"text": "emprego", "match": "phrase"},
+    ]});
+    let out = t.call("set_campaign_negatives", again).await;
+    assert!(!out.is_error, "{}", out.content);
+    let negatives = ws.lock().await.account.campaigns[0].negatives.clone();
+    let texts: Vec<_> = negatives.iter().map(|n| n.text.trim()).collect();
+    assert_eq!(texts, [" Gratis".trim(), "emprego", "vaga"]);
+}
+
+#[tokio::test]
+async fn upsert_ad_group_names_the_required_negative_that_blocks_a_keyword() {
+    let ws = planned_with_required().await;
+    let t = campaign_tools(&ws, "vinellu-catalogo").await;
+    let mut a = ad_group_args("alamos");
+    a["keywords"]["modifiers"] = json!(["gratis"]);
+    let out = t.call("upsert_ad_group", a).await;
+    assert!(
+        error_codes(&out).contains(&"E09".to_string()),
+        "{}",
+        out.content
+    );
+    let text = out.content.to_string();
+    assert!(text.contains("required negative 'gratis'"), "{text}");
+    assert!(ws.lock().await.account.campaigns[0].ad_groups.is_empty());
+}
+
+#[tokio::test]
+async fn upsert_ad_group_refuses_a_keyword_with_an_avoided_term() {
+    let ws = planned_with_required().await;
+    let t = campaign_tools(&ws, "vinellu-catalogo").await;
+    let mut a = ad_group_args("alamos");
+    a["keywords"]["modifiers"] = json!(["Promo"]);
+    let out = t.call("upsert_ad_group", a).await;
+    assert!(
+        error_codes(&out).contains(&"E50".to_string()),
+        "{}",
+        out.content
+    );
+    assert!(out.content.to_string().contains("avoided term 'promo'"));
+    assert!(ws.lock().await.account.campaigns[0].ad_groups.is_empty());
+    let ok = t.call("upsert_ad_group", ad_group_args("alamos")).await;
+    assert!(!ok.is_error, "{}", ok.content);
 }
 
 #[tokio::test]
@@ -1561,6 +1948,36 @@ async fn with_the_app_available_a_plan_without_an_app_campaign_must_say_why() {
     let mut p = image_plan_args();
     p["campaigns"][0]["rationale"] = json!("No app campaign: the goal is sales on the site.");
     assert!(!t.call("set_account_plan", p).await.is_error);
+}
+
+#[tokio::test]
+async fn without_a_logo_an_app_run_asks_no_image_reason() {
+    let mut input = app_input();
+    input.logo = None;
+    let ws: SharedWorkspace = Arc::new(Mutex::new(Workspace::new(input)));
+    let t = MissionTools::new(ws.clone(), MissionKind::Plan, image_settings(), None)
+        .await
+        .unwrap();
+    assert!(!t.call("set_brand_kit", brand_kit_args()).await.is_error);
+    let out = t.call("set_account_plan", plan_args()).await;
+    assert_eq!(error_codes(&out), ["NO_APP_REASON"]);
+    let mut p = plan_args();
+    p["campaigns"][0]["rationale"] = json!("No app campaign: the goal is sales on the site.");
+    let out = t.call("set_account_plan", p).await;
+    assert!(!out.is_error, "{}", out.content);
+}
+
+#[tokio::test]
+async fn with_a_logo_and_an_app_a_search_only_plan_asks_both_reasons() {
+    let ws: SharedWorkspace = Arc::new(Mutex::new(Workspace::new(app_input())));
+    let t = MissionTools::new(ws, MissionKind::Plan, image_settings(), None)
+        .await
+        .unwrap();
+    assert!(!t.call("set_brand_kit", brand_kit_args()).await.is_error);
+    let out = t.call("set_account_plan", plan_args()).await;
+    let mut codes = error_codes(&out);
+    codes.sort();
+    assert_eq!(codes, ["NO_APP_REASON", "NO_IMAGE_REASON"]);
 }
 
 #[tokio::test]

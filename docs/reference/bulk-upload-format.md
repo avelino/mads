@@ -114,7 +114,7 @@ Negative keyword,Add,Enabled,Ad group,Vinellu - Rotulos - Search,rotulo-alamos,e
 | `Negative keyword` | The negative text |
 | `Type` | `Phrase match` or `Exact match` |
 
-Campaign negatives are written into every ad group. For each ad group the campaign negatives come first, then the ad group's own, without duplicates (compared after normalization and by exact or non-exact match). A campaign with 8 negatives and 12 ad groups and no ad group negatives writes 96 rows. Rows with `Level` `Campaign` are not written.
+Campaign negatives are written into every ad group. For each ad group the campaign negatives come first, then the ad group's own, without duplicates (compared after normalization and by exact or non-exact match). A campaign with 8 negatives and 12 ad groups and no ad group negatives writes 96 rows. Rows with `Level` `Campaign` are not written. Google's bulk upload help does not document a campaign level negative row and the reference file `data/4-negative-keywords.csv` has only `Ad group` rows, so mads keeps the expansion. The How to import section of `report.md` says how many campaign negatives there are and how many rows file 4 writes. The Editor file writes each campaign negative once.
 
 ## 5-responsive-search-ads.csv
 
@@ -140,7 +140,7 @@ Headlines and descriptions come from the ad group texts first. The brand kit fil
 |---|---|
 | Sitelinks, callouts and structured snippets | Collected and validated, not exported. No verified template |
 | Campaign-level negative rows | Expanded per ad group instead |
-| Bid strategy labels for Maximize clicks and Maximize conversions | Only `manual_cpc` is accepted. The plan tool returns `UNSUPPORTED`, and the export fails with `EXPORT`: `<label> needs a Google Ads bulk upload template that is not verified yet` |
+| Bid strategy labels for Maximize clicks and Maximize conversions | A Search campaign on `maximize_clicks` is left out of the five files with `W18`, because the cap column is not verified. Import `editor/account.csv` for it. `maximize_conversions` on Search is refused by the plan tool with `UNSUPPORTED`, and the export fails with `EXPORT`: `<label> needs a Google Ads bulk upload template that is not verified yet` |
 
 See [Limitations](limitations.md).
 

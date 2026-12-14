@@ -20,8 +20,8 @@ const CALLOUT: usize = 25;
 const SNIPPET_VALUE: usize = 25;
 const NAME: usize = 255;
 const KEYWORD: usize = 80;
-const KEYWORD_WORDS: usize = 10;
-const KEYWORD_FORBIDDEN: &str = "!@%^*(){};~`<>?\\|,[]\"";
+pub(crate) const KEYWORD_WORDS: usize = 10;
+pub(crate) const KEYWORD_FORBIDDEN: &str = "!@%^*(){};~`<>?\\|,[]\"";
 const MIN_CAMPAIGN_BUDGET: Cents = Cents(100);
 /// Fewest specific headlines an ad group writes before the brand kit completes its ad.
 pub const MIN_SPECIFIC_HEADLINES: usize = 3;
@@ -35,6 +35,8 @@ pub struct Rules<'a> {
     allowed: AllowedUrls,
     third_party_terms: Vec<String>,
     avoid: Vec<String>,
+    /// `[campaigns] negatives`: every Search campaign carries them.
+    required_negatives: &'a [Keyword],
     brand_words: BTreeSet<String>,
     max_ad_groups: usize,
     /// Catalog id to whether the item has a real photo.
@@ -92,6 +94,13 @@ impl<'a> Rules<'a> {
             third_party_terms.push(normalize(&item.name));
             third_party_terms.extend(item.aliases.iter().map(|a| normalize(a)));
         }
+        third_party_terms.extend(
+            input
+                .business
+                .third_party_terms
+                .iter()
+                .map(|t| normalize(t)),
+        );
         third_party_terms.retain(|t| !t.is_empty());
 
         let brand_words = input
@@ -111,6 +120,7 @@ impl<'a> Rules<'a> {
             allowed,
             third_party_terms,
             avoid: input.business.avoid.iter().map(|a| normalize(a)).collect(),
+            required_negatives: &input.campaign_negatives,
             brand_words,
             max_ad_groups,
             catalog_photos: input
@@ -363,6 +373,7 @@ impl<'a> Rules<'a> {
             100,
             "campaign negatives",
         );
+        self.missing_required_negatives(&mut out, c, path);
         for (i, n) in c.negatives.iter().enumerate() {
             keyword_text(&mut out, &format!("{path}.negatives[{i}]"), &n.text);
         }
@@ -378,6 +389,31 @@ impl<'a> Rules<'a> {
             one_word_phrases(&mut out, c, path);
         }
         out
+    }
+
+    /// E49: `[campaigns] negatives` that a Search campaign does not carry.
+    fn missing_required_negatives(&self, out: &mut Vec<Issue>, c: &Campaign, path: &str) {
+        for r in self.required_negatives {
+            if !c.negatives.iter().any(|n| same_negative(n, r)) {
+                out.push(Issue::error(
+                    "E49",
+                    format!("{path}.negatives"),
+                    format!(
+                        "required negative '{}' ({}) from [campaigns] negatives is missing",
+                        r.text,
+                        match_label(r.match_type)
+                    ),
+                ));
+            }
+        }
+    }
+
+    /// The first `business.avoid` term inside `norm`, which is already normalized.
+    fn avoided_term(&self, norm: &str) -> Option<&str> {
+        self.avoid
+            .iter()
+            .find(|t| !t.is_empty() && norm.contains(t.as_str()))
+            .map(String::as_str)
     }
 
     fn bid_strategy(&self, out: &mut Vec<Issue>, c: &Campaign, path: &str) {
@@ -397,7 +433,10 @@ impl<'a> Rules<'a> {
             _ => {}
         }
         let fits = match c.kind {
-            CampaignKind::Search => c.bid_strategy == BidStrategy::ManualCpc,
+            CampaignKind::Search => matches!(
+                c.bid_strategy,
+                BidStrategy::ManualCpc | BidStrategy::MaximizeClicks { .. }
+            ),
             CampaignKind::PerformanceMax => c.bid_strategy == BidStrategy::MaximizeConversions,
             CampaignKind::DemandGen => c.bid_strategy != BidStrategy::ManualCpc,
             CampaignKind::AppInstalls => c.bid_strategy == BidStrategy::MaximizeConversions,
@@ -519,16 +558,27 @@ impl<'a> Rules<'a> {
             let at = format!("{path}.keywords[{i}]");
             keyword_text(out, &at, &k.text);
             self.focus_terms(out, &at, &k.text);
-            let blocker = campaign_negatives
+            if let Some(term) = self.avoided_term(&normalize(&k.text)) {
+                let msg = format!("keyword contains avoided term '{term}'");
+                out.push(Issue::error("E50", at.clone(), msg));
+            }
+            let blocker = self
+                .required_negatives
                 .iter()
+                .chain(campaign_negatives)
                 .chain(&ag.negatives)
                 .find(|n| blocks(n, k));
             if let Some(n) = blocker {
-                out.push(Issue::error(
-                    "E09",
-                    at,
-                    format!("negative '{}' blocks keyword '{}'", n.text, k.text),
-                ));
+                let required = self.required_negatives.iter().any(|r| same_negative(r, n));
+                let msg = if required {
+                    format!(
+                        "required negative '{}' from [campaigns] negatives blocks keyword '{}'",
+                        n.text, k.text
+                    )
+                } else {
+                    format!("negative '{}' blocks keyword '{}'", n.text, k.text)
+                };
+                out.push(Issue::error("E09", at, msg));
             }
         }
         for (i, n) in ag.negatives.iter().enumerate() {
@@ -661,11 +711,7 @@ impl<'a> Rules<'a> {
             return;
         }
         let norm = normalize(text);
-        if let Some(term) = self
-            .avoid
-            .iter()
-            .find(|t| !t.is_empty() && norm.contains(t.as_str()))
-        {
+        if let Some(term) = self.avoided_term(&norm) {
             out.push(Issue::error(
                 "E05",
                 path,
@@ -859,6 +905,27 @@ fn dup_names<'n>(out: &mut Vec<Issue>, path: &str, names: impl Iterator<Item = &
     }
 }
 
+fn match_label(m: MatchType) -> &'static str {
+    match m {
+        MatchType::Phrase => "phrase",
+        MatchType::Exact => "exact",
+    }
+}
+
+/// `negs` plus each required negative it lacks, compared by normalized text and match type.
+pub(crate) fn with_required(mut negs: Vec<Keyword>, required: &[Keyword]) -> Vec<Keyword> {
+    for r in required {
+        if !negs.iter().any(|n| same_negative(n, r)) {
+            negs.push(r.clone());
+        }
+    }
+    negs
+}
+
+fn same_negative(a: &Keyword, b: &Keyword) -> bool {
+    a.match_type == b.match_type && normalize(&a.text) == normalize(&b.text)
+}
+
 /// A negative blocks a keyword when its words appear contiguously (phrase) or the text is equal (exact).
 pub(crate) fn blocks(neg: &Keyword, kw: &Keyword) -> bool {
     let (n, k) = (normalize(&neg.text), normalize(&kw.text));
@@ -988,6 +1055,7 @@ mod tests {
 
     fn input() -> Input {
         Input {
+            campaign_negatives: Vec::new(),
             logo: None,
             formats: Vec::new(),
             design: String::new(),
@@ -997,6 +1065,7 @@ mod tests {
             google_ads: Default::default(),
             guardrails: Default::default(),
             business: Business {
+                third_party_terms: Vec::new(),
                 name: s("Vinellu"),
                 url: s("https://vinellu.com"),
                 language: s("pt-BR"),
@@ -1354,6 +1423,19 @@ mod tests {
     }
 
     #[test]
+    fn e17_search_takes_manual_cpc_or_maximize_clicks() {
+        let mut a = account();
+        a.campaigns[0].bid_strategy = BidStrategy::MaximizeClicks { max_cpc: None };
+        assert!(run(&a).iter().all(|i| i.code != "E17"));
+        a.campaigns[0].bid_strategy = BidStrategy::MaximizeClicks {
+            max_cpc: Some(Cents(150)),
+        };
+        assert!(run(&a).iter().all(|i| i.code != "E17"));
+        a.campaigns[0].bid_strategy = BidStrategy::MaximizeConversions;
+        assert_has(&a, "E17");
+    }
+
+    #[test]
     fn e11_cpc_zero_or_above_cap() {
         let mut a = account();
         a.campaigns[0].ad_groups[0].default_cpc = Cents(0);
@@ -1449,6 +1531,100 @@ mod tests {
         assert!(issues.iter().all(|i| !i.is_error()));
         a.campaigns[0].ad_groups[0].rsa.headlines[0] = s("Vivino é bom?");
         assert!(run(&a).iter().any(|i| i.code == "W01"));
+    }
+
+    fn run_with(a: &Account, edit: impl FnOnce(&mut Input)) -> Vec<Issue> {
+        let mut inp = input();
+        edit(&mut inp);
+        Rules::new(&inp, 50).account(a, true)
+    }
+
+    fn required(text: &str, m: MatchType) -> impl FnOnce(&mut Input) {
+        let k = kw(text, m);
+        move |inp: &mut Input| inp.campaign_negatives = vec![k]
+    }
+
+    #[test]
+    fn w01_names_in_business_third_party_terms_warn() {
+        let mut a = account();
+        a.campaigns[0].ad_groups[0].rsa.headlines[0] = s("Compatible com Acme Phone");
+        assert!(run(&a).iter().all(|i| i.code != "W01"));
+        let issues = run_with(&a, |i| {
+            i.business.third_party_terms = vec![s("ACME  phone")];
+        });
+        let w = issues.iter().find(|i| i.code == "W01").unwrap();
+        assert!(!w.is_error() && w.message.contains("acme phone"));
+        assert!(issues.iter().all(|i| !i.is_error()));
+    }
+
+    #[test]
+    fn e49_search_campaign_must_carry_every_required_negative() {
+        let mut a = account();
+        let missing = |issues: &[Issue]| issues.iter().any(|i| i.code == "E49");
+        assert!(!missing(&run(&a)));
+        let issues = run_with(&a, required("gratis", Phrase));
+        let e = issues.iter().find(|i| i.code == "E49").unwrap();
+        assert_eq!(e.path, "campaigns[0].negatives");
+        assert!(e.message.contains("'gratis' (phrase)"));
+        a.campaigns[0].negatives = vec![kw("  GRATIS ", Phrase)];
+        assert!(!missing(&run_with(&a, required("gratis", Phrase))));
+        a.campaigns[0].negatives = vec![kw("gratis", Exact)];
+        assert!(missing(&run_with(&a, required("gratis", Phrase))));
+    }
+
+    #[test]
+    fn e49_skips_campaigns_that_are_not_search() {
+        let mut a = account();
+        a.campaigns[0].kind = CampaignKind::DemandGen;
+        let issues = run_with(&a, required("gratis", Phrase));
+        assert!(issues.iter().all(|i| i.code != "E49"));
+    }
+
+    #[test]
+    fn e09_names_the_required_negative_that_blocks_a_keyword() {
+        let mut a = account();
+        let carried = required("tinto", Phrase);
+        a.campaigns[0].negatives = vec![kw("tinto", Phrase)];
+        let issues = run_with(&a, carried);
+        let e = issues.iter().find(|i| i.code == "E09").unwrap();
+        assert!(
+            e.message.contains("required negative 'tinto'"),
+            "{}",
+            e.message
+        );
+        assert!(e.message.contains("'vinho tinto'"));
+    }
+
+    #[test]
+    fn e09_keeps_the_plain_message_for_a_negative_that_is_not_required() {
+        let mut a = account();
+        a.campaigns[0].negatives = vec![kw("tinto", Phrase)];
+        let issues = run(&a);
+        let e = issues.iter().find(|i| i.code == "E09").unwrap();
+        assert!(!e.message.contains("required"), "{}", e.message);
+    }
+
+    #[test]
+    fn e50_keyword_with_an_avoided_term_is_refused_but_a_negative_may_have_it() {
+        let mut a = account();
+        a.campaigns[0].ad_groups[0].keywords = vec![kw("Vinho  MELHOR do Mundo", Phrase)];
+        let issues = run(&a);
+        let e = issues.iter().find(|i| i.code == "E50").unwrap();
+        assert!(e.is_error() && e.message.contains("'melhor do mundo'"));
+        assert_eq!(e.path, "campaigns[0].ad_groups[0].keywords[0]");
+        assert!(issues.iter().all(|i| i.code != "E05"));
+        let mut a = account();
+        a.campaigns[0].negatives = vec![kw("melhor do mundo", Phrase)];
+        a.campaigns[0].ad_groups[0].negatives = vec![kw("melhor do mundo", Exact)];
+        assert!(run(&a).iter().all(|i| i.code != "E50"));
+    }
+
+    #[test]
+    fn with_required_adds_what_is_missing_once() {
+        let req = [kw("gratis", Phrase), kw("vaga", Exact)];
+        let out = with_required(vec![kw(" GRATIS", Phrase), kw("vaga", Phrase)], &req);
+        assert_eq!(out.len(), 3);
+        assert_eq!(with_required(out.clone(), &req), out);
     }
 
     #[test]

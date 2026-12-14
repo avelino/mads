@@ -116,6 +116,12 @@ impl Sheet {
     }
 }
 
+/// A campaign the web bulk upload carries: Search on Manual CPC. Search on Maximize clicks has no
+/// verified cap column in the bulk upload, so only the Editor file carries it.
+pub(crate) fn in_bulk(c: &Campaign) -> bool {
+    !c.kind.has_images() && !matches!(c.bid_strategy, BidStrategy::MaximizeClicks { .. })
+}
+
 /// Search campaigns export only Manual CPC until the bulk templates of the others are verified.
 fn bid_label(c: &Campaign) -> Result<&'static str, ExportError> {
     match c.bid_strategy {
@@ -152,15 +158,33 @@ pub(crate) fn effective_negatives<'a>(c: &'a Campaign, ag: &'a AdGroup) -> Vec<&
         .collect()
 }
 
+/// How many campaign negatives the Search campaigns have and how many rows file 4 writes for them
+/// and the ad group negatives. The report shows both, since the expansion repeats each campaign
+/// negative in every group.
+pub(crate) fn bulk_negative_counts(account: &Account) -> (usize, usize) {
+    account
+        .campaigns
+        .iter()
+        .filter(|c| !c.kind.has_images())
+        .fold((0, 0), |(campaign, rows), c| {
+            let written = c
+                .ad_groups
+                .iter()
+                .map(|ag| effective_negatives(c, ag).len())
+                .sum::<usize>();
+            (campaign + c.negatives.len(), rows + written)
+        })
+}
+
 /// Files 1 to 5 of the Google Ads bulk upload set, in upload order, under `bulk/`. Search
-/// campaigns only: without one there is no file. `live` is the account as Google Ads has it, so a
+/// campaigns on Manual CPC only: without one there is no file. `live` is the account as Google Ads has it, so a
 /// bid strategy changed there is left out of the campaign file.
 pub fn export_csvs(
     input: &Input,
     account: &Account,
     live: Option<&Live>,
 ) -> Result<Vec<CsvFile>, ExportError> {
-    if !account.campaigns.iter().any(|c| !c.kind.has_images()) {
+    if !account.campaigns.iter().any(in_bulk) {
         return Ok(Vec::new());
     }
     let kit = account
@@ -188,7 +212,7 @@ pub fn export_csvs(
         .map(|l| held_ads(l, &input.guardrails, account))
         .unwrap_or_default();
 
-    for c in account.campaigns.iter().filter(|c| !c.kind.has_images()) {
+    for c in account.campaigns.iter().filter(|c| in_bulk(c)) {
         // A campaign the run keeps only for some groups (--only-group) gets no campaign row.
         let group_only = live.is_some_and(|l| l.performance.scope.group_only(&c.name));
         if !group_only {
@@ -331,7 +355,7 @@ fn paused_ads(live: Option<&Live>, g: &Guardrails, account: &Account) -> Vec<Vec
                 campaign,
                 group,
                 kit,
-            } if !campaign.kind.has_images() => {
+            } if in_bulk(campaign) => {
                 let ad = merged_or_plain(&group.rsa, kit);
                 let at = (&group.name, &group.final_url);
                 Some(ad_row(&campaign.name, at, "Edit", "Paused", &ad))
@@ -340,7 +364,7 @@ fn paused_ads(live: Option<&Live>, g: &Guardrails, account: &Account) -> Vec<Vec
                 campaign,
                 group,
                 ad,
-            } if !campaign.kind.has_images() => {
+            } if in_bulk(campaign) => {
                 let url = if ad.final_url.is_empty() {
                     &group.final_url
                 } else {
@@ -395,6 +419,7 @@ mod tests {
 
     fn input() -> Input {
         Input {
+            campaign_negatives: Vec::new(),
             logo: None,
             formats: Vec::new(),
             design: String::new(),
@@ -404,6 +429,7 @@ mod tests {
             google_ads: Default::default(),
             guardrails: Default::default(),
             business: Business {
+                third_party_terms: Vec::new(),
                 name: "Acme".into(),
                 url: "https://acme.com".into(),
                 language: "en-US".into(),
@@ -546,6 +572,23 @@ mod tests {
     }
 
     #[test]
+    fn negative_counts_match_the_rows_of_file_4() {
+        let mut a = account();
+        let mut second = a.campaigns[0].ad_groups[0].clone();
+        second.name = "g2".into();
+        second.negatives = vec![kw("jobs", MatchType::Phrase), kw("cheap", MatchType::Exact)];
+        a.campaigns[0].ad_groups.push(second);
+        let files = export_csvs(&input(), &a, None).unwrap();
+        let written = file(&files, "bulk/4-negative-keywords.csv")
+            .trim_end()
+            .split("\r\n")
+            .skip(1)
+            .count();
+        assert_eq!(written, 5);
+        assert_eq!(bulk_negative_counts(&a), (2, written));
+    }
+
+    #[test]
     fn rsa_row_merges_brand_kit_and_leaves_unused_cells_empty() {
         let files = export_csvs(&input(), &account(), None).unwrap();
         let text = file(&files, "bulk/5-responsive-search-ads.csv");
@@ -587,11 +630,26 @@ mod tests {
             export_csvs(&input(), &a, None).unwrap_err(),
             ExportError::PendingTemplate(_)
         ));
-        a.campaigns[0].bid_strategy = BidStrategy::MaximizeClicks { max_cpc: None };
-        assert!(matches!(
-            export_csvs(&input(), &a, None).unwrap_err(),
-            ExportError::PendingTemplate(_)
-        ));
+    }
+
+    #[test]
+    fn a_search_maximize_clicks_campaign_is_left_out_of_the_bulk_files() {
+        let mut a = account();
+        a.campaigns[0].bid_strategy = BidStrategy::MaximizeClicks {
+            max_cpc: Some(Cents(120)),
+        };
+        assert!(export_csvs(&input(), &a, None).unwrap().is_empty());
+        let mut kept = a.campaigns[0].clone();
+        kept.name = "Acme - Kept".into();
+        kept.bid_strategy = BidStrategy::ManualCpc;
+        a.campaigns.push(kept);
+        let files = export_csvs(&input(), &a, None).unwrap();
+        assert_eq!(files.len(), 5);
+        for f in &files {
+            let text = String::from_utf8_lossy(&f.bytes);
+            assert!(!text.contains("Acme - Brand"), "{}", f.name);
+            assert!(text.contains("Acme - Kept"), "{}", f.name);
+        }
     }
 
     fn live_with(strategy: &str) -> Live {

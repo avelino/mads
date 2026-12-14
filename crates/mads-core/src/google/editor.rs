@@ -13,9 +13,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    Account, AdGroup, AssetGroup, BrandKit, Campaign, CampaignKind, CsvFile, MAX_DESCRIPTIONS,
-    MAX_ENABLED_RSA, MAX_HEADLINES, MatchType, MergedRsa, Rsa, SEARCH_NETWORKS, merge_rsa,
-    normalize,
+    Account, AdGroup, AssetGroup, BidStrategy, BrandKit, Campaign, CampaignKind, CsvFile,
+    MAX_DESCRIPTIONS, MAX_ENABLED_RSA, MAX_HEADLINES, MatchType, MergedRsa, Rsa, SEARCH_NETWORKS,
+    merge_rsa, normalize,
 };
 use crate::{
     input::{App, AppGoal, Guardrails, Input, fold, page_key},
@@ -79,6 +79,10 @@ pub fn editor_columns() -> Vec<String> {
 /// them, so the file of an installs account keeps its header. Google documents no column list for
 /// this goal and no real export has shown them: the names are not verified against Editor.
 const IN_APP_COLUMNS: [&str; 2] = ["Conversion action", "Target CPA"];
+
+/// The CPC limit of a Search campaign on Maximize clicks. The name is not verified against a
+/// real export, so the column is added only when a campaign has a cap.
+const CPC_CAP_COLUMN: &str = "Max CPC Bid Limit";
 
 /// Columns that hold the position of a pinned headline or description, one per text of the
 /// merged ad. Only a file with a pinned ad has them, so a run without pins keeps its header.
@@ -233,11 +237,14 @@ pub(crate) enum Dropped<'a> {
     /// The same for the ads of an App or Demand Gen ad group. `group` is the baseline's. `live`
     /// holds the enabled ads the Ads report lists for the group that the import pauses, with the
     /// page and texts they run on. Empty when the reports have no ad for the group: the paused
-    /// row then names the ad of the baseline.
+    /// row then names the ad of the baseline, unless `kept` has ads. `kept` holds the live Demand
+    /// Gen ads the Editor file cannot write (video, carousel): they keep serving with no row.
+    /// Empty for App. An empty `live` with a non-empty `kept` pauses nothing.
     AssetAd {
         campaign: &'a Campaign,
         group: &'a AssetGroup,
         live: Vec<&'a AdPerf>,
+        kept: Vec<&'a AdPerf>,
     },
     /// The ad of a kept App ad group that converts and whose only finding is texts rated Low: the
     /// rewrite is left out of the files and nothing is paused. `group` is the baseline's. The
@@ -582,7 +589,10 @@ fn dropped_in<'a>(
 /// What the import does to the ad of a kept App or Demand Gen group. The ads to pause are the
 /// enabled ones the Ads report lists, not the baseline's, which can be on another page. They are
 /// paused only when the plan rewrote the ad (`replaced_asset_ad`). A live ad that is the new ad
-/// stays, and a plan that leaves the ad alone pauses nothing.
+/// stays, and a plan that leaves the ad alone pauses nothing. On Demand Gen the Editor file
+/// writes only an image ad, so a live video or carousel ad is not paused: it keeps serving and
+/// goes to `kept`, and a group whose only live ads are of those types still gets an item with an
+/// empty `live`, so the report can say they stay on.
 fn asset_ad_drop<'a>(
     live: &'a Live,
     (old, c): (&'a Campaign, &'a Campaign),
@@ -590,15 +600,20 @@ fn asset_ad_drop<'a>(
     kept: &AssetGroup,
 ) -> Option<Dropped<'a>> {
     let reported = live_asset_ads(live, &old.name, &g.name);
-    let others: Vec<&AdPerf> = reported
+    let (writable, kept_ads): (Vec<&AdPerf>, Vec<&AdPerf>) = reported
         .iter()
         .copied()
+        .partition(|ad| editor_writes(c.kind, ad));
+    let others: Vec<&AdPerf> = writable
+        .into_iter()
         .filter(|ad| !is_new_asset_ad(ad, kept))
         .collect();
+    let needed = reported.is_empty() || !others.is_empty() || !kept_ads.is_empty();
     let item = |live: Vec<&'a AdPerf>| Dropped::AssetAd {
         campaign: c,
         group: g,
         live,
+        kept: kept_ads,
     };
     if replaced_asset_ad(c.kind, g, kept) {
         let edited = c.kind == CampaignKind::AppInstalls && app_ad_edited(live, &old.name, g);
@@ -610,9 +625,16 @@ fn asset_ad_drop<'a>(
             });
         }
         // Reports that list ads, all of them the new one: nothing is left to pause.
-        return (reported.is_empty() || !others.is_empty()).then(|| item(others));
+        return needed.then(|| item(others));
     }
     None
+}
+
+/// Whether the Editor file can write an ad of this type, so that the import can replace it. On
+/// Demand Gen it writes only the image ad. An empty or unknown type counts as an image ad.
+fn editor_writes(kind: CampaignKind, ad: &AdPerf) -> bool {
+    kind != CampaignKind::DemandGen
+        || editor_asset_ad_type(kind, &ad.ad_type) == "Demand Gen image ad"
 }
 
 /// The Editor `Ad type` of an App or Demand Gen ad. The labels for video and carousel ads are
@@ -1075,7 +1097,8 @@ impl Ctx<'_> {
                         campaign,
                         group,
                         live,
-                    } => return self.asset_ad_pauses(campaign, group, &live),
+                        kept,
+                    } => return self.asset_ad_pauses(campaign, group, (&live, &kept)),
                 }]
             })
             .collect();
@@ -1118,11 +1141,7 @@ impl Ctx<'_> {
             .live
             .and_then(|l| l.performance.campaign(&c.name))
             .is_some_and(|p| p.bids_unlike(c.bid_strategy.label()));
-        let row = if by_hand {
-            row
-        } else {
-            row.set("Bid Strategy Type", c.bid_strategy.label())
-        };
+        let row = if by_hand { row } else { bid_cells(row, c) };
         // Demand Gen targets language on its ad groups: Editor refuses it on the campaign.
         let row = if c.kind == CampaignKind::DemandGen {
             row
@@ -1202,7 +1221,7 @@ impl Ctx<'_> {
     }
 
     fn search_group(&self, c: &Campaign, ag: &AdGroup, out: &mut Vec<Row>) {
-        out.push(self.group_row(c, &ag.name, money(ag.default_cpc)));
+        out.push(self.group_row(c, &ag.name, group_bid(c, ag)));
         for k in &ag.keywords {
             let mut row = self.keyword(c, ag, &k.text, criterion(k.match_type, false));
             if self
@@ -1266,10 +1285,20 @@ impl Ctx<'_> {
     }
 
     /// The rows that pause the ad of an App or Demand Gen group: one per live ad the Ads report
-    /// lists, or the baseline's ad when the report lists none.
-    fn asset_ad_pauses(&self, c: &Campaign, g: &AssetGroup, live: &[&AdPerf]) -> Vec<Row> {
+    /// lists, or the baseline's ad when the report lists none. No row when the only live ads are
+    /// the `kept` ones, which the import leaves alone.
+    fn asset_ad_pauses(
+        &self,
+        c: &Campaign,
+        g: &AssetGroup,
+        (live, kept): (&[&AdPerf], &[&AdPerf]),
+    ) -> Vec<Row> {
         if live.is_empty() {
-            return vec![self.asset_ad_row(c, g, PAUSED)];
+            return if kept.is_empty() {
+                vec![self.asset_ad_row(c, g, PAUSED)]
+            } else {
+                Vec::new()
+            };
         }
         live.iter()
             .map(|ad| self.live_asset_ad_row(c, g, ad))
@@ -1380,6 +1409,26 @@ impl Ctx<'_> {
     }
 }
 
+/// The bid strategy of a campaign row, and the CPC limit of a Search campaign on Maximize clicks.
+fn bid_cells(row: Row, c: &Campaign) -> Row {
+    let row = row.set("Bid Strategy Type", c.bid_strategy.label());
+    match c.bid_strategy {
+        BidStrategy::MaximizeClicks { max_cpc: Some(cap) } if c.kind == CampaignKind::Search => {
+            row.set(CPC_CAP_COLUMN, money(cap))
+        }
+        _ => row,
+    }
+}
+
+/// The Max CPC of a Search ad group. Maximize clicks sets bids itself, so the group carries the
+/// placeholder every other format uses and Editor never sees a manual bid there.
+fn group_bid(c: &Campaign, ag: &AdGroup) -> String {
+    match c.bid_strategy {
+        BidStrategy::MaximizeClicks { .. } => MIN_BID.into(),
+        _ => money(ag.default_cpc),
+    }
+}
+
 /// Quotes a field the way Editor does: when it holds a comma, a quote, a tab or a line break.
 fn field(v: &str) -> String {
     if v.contains([',', '"', '\t', '\n', '\r']) {
@@ -1430,6 +1479,9 @@ pub fn export_editor_live(
         .flat_map(|c| ctx.rows_of(c))
         .chain(ctx.dropped(account))
         .collect();
+    if rows.iter().any(|r| r.0.contains_key(CPC_CAP_COLUMN)) {
+        cols.push(CPC_CAP_COLUMN.into());
+    }
     if rows
         .iter()
         .any(|r| r.0.keys().any(|k| k.ends_with(" position")))
@@ -1774,6 +1826,101 @@ mod tests {
                 .iter()
                 .any(|n| n.contains("Partners") || n.contains("Display"))
         );
+    }
+
+    fn capped(cap: Option<Cents>) -> Account {
+        let mut c = search("Acme - Search", &[("plans", &["acme plans"])]);
+        c.bid_strategy = BidStrategy::MaximizeClicks { max_cpc: cap };
+        Account {
+            brand_kit: None,
+            campaigns: vec![c, search("Acme - Brand", &[("brand", &["acme"])])],
+        }
+    }
+
+    #[test]
+    fn a_search_maximize_clicks_campaign_writes_its_cap_and_no_group_bid() {
+        let file = export_editor(&crate::testutil::input(), &capped(Some(Cents(120)))).unwrap();
+        assert!(header_of(&file).contains(&"Max CPC Bid Limit".to_string()));
+        let rows = read_editor(&file.bytes).unwrap();
+        let get = |r: &BTreeMap<String, String>, k: &str| r.get(k).cloned().unwrap_or_default();
+        let campaign = row(&rows, |r| {
+            get(r, "Campaign") == "Acme - Search" && !get(r, "Budget").is_empty()
+        })
+        .expect("campaign row");
+        assert_eq!(get(campaign, "Bid Strategy Type"), "Maximize clicks");
+        assert_eq!(get(campaign, "Max CPC Bid Limit"), "1.20");
+        let group = row(&rows, |r| {
+            get(r, "Campaign") == "Acme - Search" && !get(r, "Ad Group Type").is_empty()
+        })
+        .expect("group row");
+        assert_eq!(get(group, "Max CPC"), "0.01");
+        let keywords = rows
+            .iter()
+            .filter(|r| get(r, "Campaign") == "Acme - Search" && r.contains_key("Keyword"));
+        assert!(keywords.count() > 0);
+        assert!(
+            rows.iter()
+                .filter(|r| r.contains_key("Keyword"))
+                .all(|r| !r.contains_key("Max CPC")),
+            "a keyword row carries no bid"
+        );
+        let other = row(&rows, |r| {
+            get(r, "Campaign") == "Acme - Brand" && !get(r, "Ad Group Type").is_empty()
+        })
+        .expect("manual group row");
+        assert_eq!(get(other, "Max CPC"), "1.20", "manual_cpc keeps its bid");
+        let other_campaign = row(&rows, |r| {
+            get(r, "Campaign") == "Acme - Brand" && !get(r, "Budget").is_empty()
+        })
+        .expect("manual campaign row");
+        assert!(!other_campaign.contains_key("Max CPC Bid Limit"));
+    }
+
+    #[test]
+    fn the_cap_column_exists_only_when_a_campaign_has_a_cap() {
+        let input = crate::testutil::input();
+        for account in [
+            capped(None),
+            Account {
+                brand_kit: None,
+                campaigns: vec![search("Acme - Brand", &[("brand", &["acme"])])],
+            },
+        ] {
+            let file = export_editor(&input, &account).unwrap();
+            assert_eq!(header_of(&file), editor_columns());
+        }
+        let uncapped = export_editor(&input, &capped(None)).unwrap();
+        let rows = read_editor(&uncapped.bytes).unwrap();
+        let group = rows
+            .iter()
+            .find(|r| {
+                r.get("Campaign").map(String::as_str) == Some("Acme - Search")
+                    && r.contains_key("Ad Group Type")
+            })
+            .unwrap();
+        assert_eq!(group.get("Max CPC").map(String::as_str), Some("0.01"));
+    }
+
+    #[test]
+    fn a_cap_is_left_empty_when_the_live_strategy_was_changed_by_hand() {
+        let new = capped(Some(Cents(120)));
+        let mut base = live(
+            new.campaigns.clone(),
+            &[
+                ("Acme - Search", LiveStatus::Enabled),
+                ("Acme - Brand", LiveStatus::Enabled),
+            ],
+        );
+        base.performance.campaigns[0].bid_strategy = "Maximize conversions".into();
+        let file = export_editor_live(&crate::testutil::input(), &new, Some(&base)).unwrap();
+        let rows = read_editor(&file.bytes).unwrap();
+        let campaign = row(&rows, |r| {
+            r.get("Campaign").map(String::as_str) == Some("Acme - Search")
+                && r.contains_key("Budget")
+        })
+        .expect("campaign row");
+        assert!(!campaign.contains_key("Bid Strategy Type"), "{campaign:?}");
+        assert!(!campaign.contains_key("Max CPC Bid Limit"), "{campaign:?}");
     }
 
     #[test]
@@ -2719,13 +2866,89 @@ mod tests {
 
     fn assert_pauses_the_live_ads(rows: &[BTreeMap<String, String>]) {
         let paused = paused_of(rows);
-        assert_eq!(paused.len(), 2, "one Paused row per live ad: {rows:?}");
-        for (row, (kind, id)) in paused.iter().zip([("image", "1001"), ("video", "1002")]) {
-            assert_eq!(cell(row, "Ad type"), format!("Demand Gen {kind} ad"));
-            assert_eq!(cell(row, "Final URL"), "https://vinellu.com/comunidade");
-            assert_eq!(cell(row, "Headline 1"), format!("Comunidade H{id}"));
-            assert_eq!(cell(row, "Description 1"), format!("Comunidade D{id}"));
-            assert!(!row.contains_key("Ad ID"), "{row:?}");
+        assert_eq!(
+            paused.len(),
+            1,
+            "only the live image ad is paused: {rows:?}"
+        );
+        let row = paused[0];
+        assert_eq!(cell(row, "Ad type"), "Demand Gen image ad");
+        assert_eq!(cell(row, "Final URL"), "https://vinellu.com/comunidade");
+        assert_eq!(cell(row, "Headline 1"), "Comunidade H1001");
+        assert_eq!(cell(row, "Description 1"), "Comunidade D1001");
+        assert!(!row.contains_key("Ad ID"), "{row:?}");
+        assert!(
+            rows.iter()
+                .all(|r| cell(r, "Ad type") != "Demand Gen video ad"),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_demand_gen_rewrite_pauses_only_the_live_image_ad() {
+        let base = comunidade_base();
+        let new = feed_account("https://vinellu.com/ofertas");
+        let rows = ad_rows(&new, &base);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_pauses_the_live_ads(&rows);
+        let enabled = rows
+            .iter()
+            .filter(|r| cell(r, "Status") == "Enabled")
+            .count();
+        assert_eq!(enabled, 1, "{rows:?}");
+        let ids = |ads: &[&AdPerf]| ads.iter().map(|a| a.id.clone()).collect::<Vec<_>>();
+        let items = dropped_items(&base, &Guardrails::default(), &new);
+        let asset: Vec<_> = items
+            .iter()
+            .filter_map(|d| match d {
+                Dropped::AssetAd { live, kept, .. } => Some((ids(live), ids(kept))),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            asset,
+            vec![(vec!["1001".to_string()], vec!["1002".to_string()])]
+        );
+    }
+
+    #[test]
+    fn a_demand_gen_rewrite_with_only_a_video_or_carousel_ad_live_pauses_nothing() {
+        for ad_type in ["Demand Gen video ad", "Demand Gen carousel ad"] {
+            let mut base = feed_live(feed_on("https://vinellu.com"));
+            let on = "https://vinellu.com/comunidade";
+            set_live_ads(
+                &mut base,
+                vec![live_ad("1002", ad_type, on, LiveStatus::Enabled)],
+            );
+            let new = feed_account("https://vinellu.com/ofertas");
+            let rows = ad_rows(&new, &base);
+            assert!(paused_of(&rows).is_empty(), "{ad_type}: {rows:?}");
+            assert_eq!(rows.len(), 1, "{ad_type}: {rows:?}");
+            assert_eq!(cell(&rows[0], "Status"), "Enabled");
+            assert_eq!(cell(&rows[0], "Ad type"), "Demand Gen image ad");
+            let items = dropped_items(&base, &Guardrails::default(), &new);
+            let asset: Vec<_> = items
+                .iter()
+                .filter_map(|d| match d {
+                    Dropped::AssetAd { live, kept, .. } => Some((
+                        live.len(),
+                        kept.iter().map(|a| a.id.clone()).collect::<Vec<_>>(),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(asset, vec![(0, vec!["1002".to_string()])], "{ad_type}");
+            let mut md = String::new();
+            crate::report_live::changes(&mut md, &base, &new, false, &Guardrails::default());
+            let stays = format!(
+                "the live {ad_type} on {on} (ad id 1002) stays on, because the Editor file cannot write that ad type"
+            );
+            assert!(md.contains(&stays), "{ad_type}: {md}");
+            assert!(!md.contains("is paused by the import"), "{ad_type}: {md}");
+            assert!(
+                !md.contains("names the ad of the last run"),
+                "{ad_type}: {md}"
+            );
         }
     }
 
@@ -2737,7 +2960,7 @@ mod tests {
             "https://vinellu.com/ofertas",
         ] {
             let rows = ad_rows(&feed_account(url), &base);
-            assert_eq!(rows.len(), 3, "{rows:?}");
+            assert_eq!(rows.len(), 2, "{rows:?}");
             assert_pauses_the_live_ads(&rows);
             let new = rows
                 .iter()
@@ -2769,6 +2992,53 @@ mod tests {
         for (i, d) in planned.descriptions.iter().enumerate() {
             assert_eq!(cell(enabled[0], &format!("Description {}", i + 1)), *d);
         }
+    }
+
+    #[test]
+    fn a_rewrite_on_the_forced_exported_page_pauses_the_live_image_ad_of_another_page() {
+        let exported = "https://example.com/app";
+        let live_page = "https://example.com/news";
+        let mut base = feed_live(feed_on(exported));
+        set_live_ads(
+            &mut base,
+            vec![
+                live_ad(
+                    "1001",
+                    "Demand Gen image ad",
+                    live_page,
+                    LiveStatus::Enabled,
+                ),
+                live_ad(
+                    "1002",
+                    "Demand Gen video ad",
+                    live_page,
+                    LiveStatus::Enabled,
+                ),
+            ],
+        );
+        let mut account = feed_account(exported);
+        let unchanged = ad_rows(&account, &base);
+        assert!(paused_of(&unchanged).is_empty(), "{unchanged:?}");
+
+        account.campaigns[0].asset_groups[0].headlines = vec!["Rewritten".into()];
+        let rows = ad_rows(&account, &base);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        let paused = paused_of(&rows);
+        assert_eq!(paused.len(), 1, "{rows:?}");
+        assert_eq!(cell(paused[0], "Ad type"), "Demand Gen image ad");
+        assert_eq!(cell(paused[0], "Final URL"), live_page);
+        assert!(
+            paused
+                .iter()
+                .all(|r| cell(r, "Ad type") != "Demand Gen video ad"),
+            "{rows:?}"
+        );
+        let new = rows
+            .iter()
+            .find(|r| cell(r, "Status") == "Enabled")
+            .unwrap();
+        assert_eq!(cell(new, "Final URL"), exported);
+        assert_eq!(cell(new, "Headline 1"), "Rewritten");
     }
 
     #[test]
@@ -3638,6 +3908,37 @@ mod tests {
             brand_kit: None,
             campaigns: vec![app_with(headlines)],
         }
+    }
+
+    #[test]
+    fn an_app_ad_from_the_ads_report_with_no_final_url_is_the_live_ad_paused() {
+        let mut base = app_base(&["Velho"]);
+        let csv = "Ads report\nOct 3, 2026 - Oct 5, 2026\nAd status,Ad ID,Final URL,Headline 1,Description 1,Campaign,Ad group,Ad type,Impr.,Clicks,Conversions\nEnabled,11,--,Ao vivo,Texto vivo,Catalogo,tintos,App ad,100,5,1\n";
+        base.performance = crate::perf::digest(
+            &[("ads.csv".into(), crate::perf::read_table(csv.as_bytes()))],
+            &base.baseline,
+        );
+        let new = app_account(&["Novo"]);
+        let items = dropped_items(&base, &Guardrails::default(), &new);
+        let live: Vec<_> = items
+            .iter()
+            .filter_map(|d| match d {
+                Dropped::AssetAd { live, .. } => Some(live),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(live.len(), 1, "{items:?}");
+        assert_eq!(live[0].len(), 1);
+        assert!(live[0][0].final_url.is_empty());
+        let rows = ad_rows(&new, &base);
+        let paused: Vec<_> = rows
+            .iter()
+            .filter(|r| cell(r, "Status") == "Paused")
+            .collect();
+        assert_eq!(paused.len(), 1);
+        assert_eq!(cell(paused[0], "Ad type"), "App ad for installs");
+        assert_eq!(cell(paused[0], "Headline 1"), "Ao vivo");
+        assert_eq!(cell(paused[0], "Final URL"), "");
     }
 
     fn count_of(items: &[Dropped], f: fn(&Dropped) -> bool) -> usize {

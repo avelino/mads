@@ -63,7 +63,7 @@ Each campaign writes one campaign row, then its location rows, then the rows bel
 |---|---|---|
 | Search | `Search` | Per ad group: an ad group row, one keyword row per keyword, one negative row per effective negative, one `Responsive search ad` row |
 | App installs | `App - Installs` | Per asset group: an ad group row and an `App ad for installs` row |
-| Demand Gen | `Demand Gen` | Per asset group: an ad group row and a `Demand Gen image ad` row. In `mads optimize`, when the plan replaced the ad (texts, page or business name), a `Paused` row for each enabled live ad the Ads report lists, with the report's page, texts and type (`Demand Gen video ad` for a video ad). The type labels other than image are unverified. A `Paused` row is matched by content (the file has no ad id column), so `report.md` warns for each video ad it pauses, since the row cannot carry the video. `report.md` also lists under Changes each enabled video ad that no `Paused` row names |
+| Demand Gen | `Demand Gen` | Per asset group: an ad group row and a `Demand Gen image ad` row. In `mads optimize`, when the plan replaced the ad (texts, page or business name), a `Paused` row for each enabled live image ad the Ads report lists, with the report's page and texts. A live video or carousel ad gets no row and keeps serving, because the file cannot write that ad type, and `report.md` lists it under Changes. The type labels other than image are unverified |
 | Performance Max | `Performance Max` | One asset group row per asset group |
 
 The Search ad row is built from the ad group's responsive search ad merged with the brand kit when there is one.
@@ -79,12 +79,13 @@ With `mads optimize --only-group`, a campaign that is in the run only for some g
 | `Budget type` | `Daily` |
 | `EU political ads` | `Has EU political ads` when `export.eu_political_ads` is true, else `Doesn't have EU political ads` |
 | `Bid Strategy Type` | `Manual CPC`, `Maximize clicks` or `Maximize conversions`. Left empty when the live account's strategy differs from the plan, so an optimize run keeps it |
+| `Max CPC Bid Limit` | The `max_cpc` cap of a Search campaign on `maximize_clicks`. The column exists only when some campaign has a cap, after the other columns, and is left empty with `Bid Strategy Type` when the live strategy differs from the plan. The column name is not verified against a real export |
 | `Languages` | The part of `business.language` before the first `-`. Not written for Demand Gen, which targets language on its ad groups |
 | `Networks` | `Google search` for Search only |
 | `Final URL suffix` | `export.url_suffix` with `{mads_campaign}` replaced by the campaign slug. Written for Search, Demand Gen and Performance Max, not for App |
 | `Location` | One row per entry of `business.locations`, with `Status` `Enabled`. On the campaign, except Demand Gen, which gets one row per ad group |
 
-Only `manual_cpc` bidding is accepted today.
+Bidding is `manual_cpc` on every Search campaign, or `maximize_clicks` with an optional cap. Maximize conversions on Search is not accepted.
 
 ## App campaign columns
 
@@ -103,7 +104,7 @@ An App campaign without a matching app in `business.toml` gets none of these.
 | Column | Value |
 |---|---|
 | `Ad Group Status` | `Enabled` |
-| `Max CPC` | The ad group's default CPC for Search, `0.01` for App and Demand Gen |
+| `Max CPC` | The ad group's default CPC for Search on `manual_cpc`, `0.01` for Search on `maximize_clicks`, App and Demand Gen. Keyword rows never carry a bid |
 | `Max CPM`, `Target CPV`, `Target CPM` | `0.01`. Editor fills this when a bid does not apply, and warns "the ad group has no bids" without it |
 | `Ad Group Type` | `Standard` |
 | `Languages` | Demand Gen only, same value as above |
@@ -144,7 +145,7 @@ Editor never deletes on import, so a missing row would leave the old entity serv
 | Responsive search ad replaced in a kept ad group, no finding, and the group has room for the new ad (it would hold at most three enabled ads) | The new ad as an `Enabled` ad row and nothing for the old ads. They serve with it for the 28 day test. A thin campaign has no findings, so it always gets this. With `guardrails.rewrite_only_on_findings` it gets nothing instead, like the row below. |
 | Responsive search ad replaced in a kept group that already serves three ads, no finding, or in any group with `guardrails.rewrite_only_on_findings` | Nothing: no new ad row and no `Paused` row. The report says the rewrite was left out. Another serving ad that a `TrailingAd` names still gets its own `Paused` row. |
 | A live ad that trails the best ad of its group and is not the ad the run exported | A `Paused` row for that ad, named by the content the Ads report gave. An ad is the exported one only when its texts, their pins and its final URL are all the same, so a copy of the texts on another page or with other pins is a live ad, and an exported ad that is already paused frees no room. If the plan also rewrote the ad, the new ad comes in when the group has room for it once that ad is paused. |
-| App or Demand Gen ad replaced in a kept ad group | The `Paused` row, with the old headlines and descriptions. Demand Gen also repeats `Final URL` and `Business name`. Every enabled live ad of the group in the Ads report gets a `Paused` row, a video ad as `Demand Gen video ad`. The file writes no new video ad. |
+| App or Demand Gen ad replaced in a kept ad group | The `Paused` row, with the old headlines and descriptions. Demand Gen also repeats `Final URL` and `Business name`. Every enabled live ad of an App group in the Ads report gets a `Paused` row, and so does every enabled live image ad of a Demand Gen group. A Demand Gen video or carousel ad gets no row, and a group with only those live gets no `Paused` row at all. The file writes no new video ad. |
 | App ad replaced in a kept ad group that converts, when texts rated Low are the only reason | Nothing: no new `App ad for installs` row and no `Paused` row. The ad group row stays. The report lists the Low texts to swap by hand. The same holds when the Assets report shows the live ad was changed in Google Ads since the base run: then the report asks for a fresh base run. |
 | Campaign outside the run | Campaign row with `Campaign Status` `Paused`, only with `--pause-outside-run`, only for the enabled ones the run flagged, never a removed one |
 | Campaign outside the run named by `--outside-budget` | Campaign row with `Budget` (two decimals) and `Budget type` `Daily`, and every other cell empty, so the import changes the budget only. No row when the new account has a campaign of that name. |

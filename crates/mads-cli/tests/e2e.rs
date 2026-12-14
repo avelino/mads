@@ -889,6 +889,12 @@ fn generate_with_images_writes_the_editor_csv_and_the_pictures() {
         run.join("input/logo.png").is_file(),
         "the logo is part of the run"
     );
+    let stored = saved_input(&run).logo.expect("a logo");
+    assert!(
+        Path::new(&stored).is_absolute(),
+        "a relative --out still stores an absolute logo: {stored}"
+    );
+    assert_eq!(Path::new(&stored), run.join("input/logo.png"));
     assert!(
         run.join("google-ads/bulk/1-campaign.csv").is_file(),
         "search campaigns keep files 1 to 5"
@@ -1740,9 +1746,9 @@ fn optimize_alamos_ad(p: &Project, ads_report: &str, extra: &[&str]) -> (PathBuf
         .success();
     let base = p.run_dir();
     let mut alamos = ad_group("alamos", &["alamos malbec"]);
+    // The Ads report shows this headline pinned to 1: a pin the live ad has needs no numbers
+    // (E48), and it holds the main keyword, so position 1 is allowed (E36).
     alamos["rsa"]["headline_pins"] = json!([{"text": "alamos malbec", "position": 1}]);
-    alamos["rsa"]["description_pins"] =
-        json!([{"text": "Descricao do grupo para teste", "position": 1}]);
     let script = p.script(
         "ads.json",
         json!({
@@ -1804,7 +1810,11 @@ fn optimize_replaces_a_search_ad_pins_a_winner_and_tests_it_next_to_the_old_ad()
     assert_eq!(cell(new_ad, "Status"), "Enabled");
     assert_eq!(cell(new_ad, "Headline 1"), "alamos malbec");
     assert_eq!(cell(new_ad, "Headline 1 position"), "1");
-    assert_eq!(cell(new_ad, "Description 1 position"), "1");
+    assert_eq!(
+        cell(new_ad, "Description 1 position"),
+        "",
+        "the description floats: no pin without the numbers (E48)"
+    );
 
     let bulk = fs::read_to_string(new.join("google-ads/bulk/5-responsive-search-ads.csv")).unwrap();
     assert!(
@@ -2082,4 +2092,121 @@ fn optimize_keeps_a_converting_app_ad_with_low_texts() {
         assert!(report.contains(needle), "missing {needle} in\n{report}");
     }
     assert!(!report.contains("app: the old ad is paused"), "{report}");
+}
+
+// ---- optimize --business ----
+
+/// A newer business.toml next to a copy of the catalog: the project's own file with `change` applied.
+fn newer_business(p: &Project, change: impl FnOnce(String) -> String) -> PathBuf {
+    let dir = p.dir.path().join("newer");
+    fs::create_dir_all(&dir).unwrap();
+    fs::copy(p.dir.path().join("catalog.csv"), dir.join("catalog.csv")).unwrap();
+    let text = fs::read_to_string(p.dir.path().join("business.toml")).unwrap();
+    fs::write(dir.join("business.toml"), change(text)).unwrap();
+    dir.join("business.toml")
+}
+
+fn saved_input(run: &Path) -> mads_core::input::Input {
+    mads_core::workspace::Workspace::load(&run.join("workspace.json"))
+        .unwrap()
+        .input
+}
+
+#[test]
+fn optimize_with_business_uses_the_newer_file_as_the_input() {
+    let p = Project::new(SITE);
+    p.generate(&p.full_script(), &["--skip-url-check"])
+        .success();
+    let base = p.run_dir();
+    let base_ws = fs::read_to_string(base.join("workspace.json")).unwrap();
+    let file = newer_business(&p, |t| {
+        t.replace("cadastros no app", "vendas no site")
+            .replace("max_cpc = 3.0", "max_cpc = 3.0\ntarget_cpa = 40")
+    });
+
+    let file_arg = file.display().to_string();
+    optimize(&p, &base, &["--business", &file_arg]).success();
+    let new = new_run(&p, &base);
+    let input = saved_input(&new);
+    assert_eq!(input.business.goal, "vendas no site");
+    assert_eq!(
+        input.budget.target_cpa,
+        Some(mads_core::google::Cents(4000))
+    );
+    assert_eq!(input.catalog.len(), 2);
+    assert_eq!(
+        fs::read_to_string(new.join("input/business.toml")).unwrap(),
+        fs::read_to_string(&file).unwrap(),
+        "the run keeps the file it was made from"
+    );
+    assert_eq!(
+        fs::read_to_string(base.join("workspace.json")).unwrap(),
+        base_ws,
+        "the base run is not touched"
+    );
+    let report = fs::read_to_string(new.join("report.md")).unwrap();
+    for needle in [
+        "## Business file",
+        &format!("came from `{file_arg}`"),
+        "goal: \"cadastros no app\" became \"vendas no site\"",
+        "budget: target_cpa none to 40",
+    ] {
+        assert!(report.contains(needle), "missing {needle} in\n{report}");
+    }
+}
+
+#[test]
+fn optimize_business_loses_to_a_flag_and_no_flag_keeps_the_base_input() {
+    let p = Project::new(SITE);
+    p.generate(&p.full_script(), &["--skip-url-check"])
+        .success();
+    let base = p.run_dir();
+    let file = newer_business(&p, |t| {
+        t.replace("max_cpc = 3.0", "max_cpc = 3.0\ntarget_cpa = 40")
+    });
+    let file_arg = file.display().to_string();
+
+    optimize(
+        &p,
+        &base,
+        &["--business", &file_arg, "--target-cpa", "12.5"],
+    )
+    .success();
+    let flagged = new_run(&p, &base);
+    assert_eq!(
+        saved_input(&flagged).budget.target_cpa,
+        Some(mads_core::google::Cents(1250)),
+        "the flag wins over the file"
+    );
+
+    optimize(&p, &base, &[]).success();
+    let kept = run_dirs(&p)
+        .into_iter()
+        .find(|d| *d != base && *d != flagged)
+        .expect("a third run");
+    assert_eq!(
+        saved_input(&kept),
+        saved_input(&base),
+        "no flag, same input"
+    );
+    let report = fs::read_to_string(kept.join("report.md")).unwrap();
+    assert!(!report.contains("Business file"), "{report}");
+}
+
+#[test]
+fn optimize_with_a_bad_business_file_exits_2_before_a_run_directory_exists() {
+    let p = Project::new(SITE);
+    p.generate(&p.full_script(), &["--skip-url-check"])
+        .success();
+    let base = p.run_dir();
+    let bad = newer_business(&p, |t| t.replace("[budget]", "[budget"));
+    let missing = p.dir.path().join("newer/none.toml");
+    for file in [bad, missing] {
+        let file_arg = file.display().to_string();
+        optimize(&p, &base, &["--business", &file_arg])
+            .code(2)
+            .stderr(predicates::str::contains("--business"))
+            .stderr(predicates::str::contains(file_arg.as_str()));
+        assert_eq!(run_dirs(&p), vec![base.clone()], "no new run directory");
+    }
 }

@@ -4,7 +4,9 @@ use mads_core::money::Cents;
 
 fn reference_input() -> Input {
     Input {
+        campaign_negatives: Vec::new(),
         business: Business {
+            third_party_terms: Vec::new(),
             name: "Vinellu".into(),
             url: "https://vinellu.com".into(),
             language: "pt-BR".into(),

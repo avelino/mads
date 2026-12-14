@@ -21,7 +21,7 @@ Other pages link here for these facts. Nothing else keeps a copy.
 
 | Campaign kind | Accepted bid strategy | Otherwise |
 |---|---|---|
-| Search | `manual_cpc` | The plan tool returns `UNSUPPORTED`. Validation returns `E17`. |
+| Search | `manual_cpc`, or `maximize_clicks` with an optional `max_cpc` cap | `maximize_conversions` returns `UNSUPPORTED` from the plan tool and `E17` from validation. |
 | Performance Max | `maximize_conversions` | `E17` |
 | Demand Gen | `maximize_clicks` or `maximize_conversions` | `E17` |
 | App installs | `maximize_conversions` | `E17` |
@@ -33,7 +33,8 @@ Other pages link here for these facts. Nothing else keeps a copy.
 | Limit | Detail |
 |---|---|
 | Bulk CSVs hold Search only | Performance Max, Demand Gen and App campaigns exist only in `editor/account.csv`. See [Bulk upload format](bulk-upload-format.md). |
-| Campaign negatives are expanded | The campaign negative list is written as ad group negatives in every ad group row of `4-negative-keywords.csv`, not as campaign rows. |
+| Search Maximize clicks is Editor only | A Search campaign on `maximize_clicks` is written to `editor/account.csv` with its `max_cpc` in `Max CPC Bid Limit`. The web bulk upload has no verified column for the cap, so `bulk/` leaves the campaign out with `W18`. The automation package (`--layout drive-folders`) cannot carry it and refuses it with `E17`. |
+| Campaign negatives are expanded | The campaign negative list is written as ad group negatives in every ad group row of `4-negative-keywords.csv`, not as campaign rows. `report.md` gives the counts. |
 | Places | `business.locations` takes 1 to 10 entries for the whole account. Every campaign targets the same places. The bulk file puts them in one cell of `1-campaign.csv`, separated by `;`. See [business.toml](business-toml.md). |
 | In-app action goal | An app with `optimize_for = "in_app_actions"` writes `Campaign optimization` as `In-app actions`, plus `Conversion action` and `Target CPA`, in the Editor file. Only `Installs` was checked against a real Editor export, so these names are unverified. The drive-folders package ignores the goal. See [Editor file](editor-file.md). |
 | Image campaigns need inputs | Performance Max and Demand Gen need an image model and `[brand] logo`. App installs need an image model and an `[app]` entry. Without them the plan tool returns `UNSUPPORTED`. |
@@ -44,7 +45,7 @@ Other pages link here for these facts. Nothing else keeps a copy.
 |---|---|
 | Search and App rows in the Editor file | Match a real export of Editor 2.13.3. |
 | Demand Gen rows | A file with Search, App and Demand Gen imported into Editor 2.13.3 with no error. |
-| Demand Gen video ads | `editor/account.csv` writes no new `Demand Gen video ad` row: mads has no video asset data. A live video ad is paused only when the plan replaced its group's ad. Otherwise it keeps serving, and `report.md` names its group and page under Changes: move or pause it by hand in Google Ads. The Ads report names the type `Demand Gen video ad`, and a type name without the word video gives no warning. |
+| Demand Gen video ads | `editor/account.csv` writes no new `Demand Gen video ad` row: mads has no video asset data. A live video ad is never paused, so it keeps serving, and `report.md` names its group and page under Changes: move or pause it by hand in Google Ads. The Ads report names the type `Demand Gen video ad`, and a type name without the word video gives no warning. |
 | Performance Max rows | Follow Google's documented headers. Not imported yet. |
 | Several places in one `1-campaign.csv` cell | Not tried in a real bulk upload. |
 

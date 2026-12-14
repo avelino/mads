@@ -244,6 +244,8 @@ Needed to tell it apart: an ad column (`Ad status`, `Ad type`, `Ad ID`, `Status 
 | Description pins | `Description 1 position` | `Posição da descrição 1` | The first digit of the cell. |
 | Numbers | | | The shared numbers. |
 
+An App ad has no final URL: the row is read with an empty URL.
+
 An enabled ad that trails the best ad of its group becomes a finding, judged on its clicks, impressions and conversions. Ad strength is not read for it. The Ads report shows what each ad runs. The Assets report says which text is weak. The rule and its numbers are in [Optimize a live account](../how-to/optimize-a-live-account.md#7-read-what-the-reports-told-mads).
 
 The ad-level names (ad strength, ad ID, headline and description columns, position columns) are our best knowledge of Google's export. They were not checked against a real file.

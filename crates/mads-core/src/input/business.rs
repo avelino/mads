@@ -6,7 +6,10 @@ use super::{
     CatalogItem, STRATEGY_MAX_CHARS, Strategy, StrategyIntent, normalize_url, page_key,
     parse_catalog, strategy::product_key,
 };
-use crate::{google::CampaignKind, money::Cents};
+use crate::{
+    google::{CampaignKind, KEYWORD_FORBIDDEN, KEYWORD_WORDS, Keyword, MatchType, normalize},
+    money::Cents,
+};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum InputError {
@@ -89,6 +92,8 @@ struct RawBusiness {
     competitors: Vec<String>,
     #[serde(default)]
     avoid: Vec<String>,
+    #[serde(default)]
+    third_party_terms: Vec<String>,
     #[serde(default)]
     pages: Vec<RawPage>,
     #[serde(default)]
@@ -194,7 +199,18 @@ struct RawBrand {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawCampaigns {
-    formats: Vec<CampaignKind>,
+    formats: Option<Vec<CampaignKind>>,
+    #[serde(default)]
+    negatives: Vec<RawNegative>,
+}
+
+/// One `[campaigns] negatives` entry. Phrase unless `match = "exact"`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawNegative {
+    text: String,
+    #[serde(rename = "match")]
+    match_type: Option<MatchType>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -563,6 +579,9 @@ pub struct Business {
     pub brand_terms: Vec<String>,
     pub competitors: Vec<String>,
     pub avoid: Vec<String>,
+    /// Third party product names ads may cite. They get W01 like competitors do.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub third_party_terms: Vec<String>,
     pub pages: Vec<Page>,
     /// Google Ads restricted content categories the business falls in. Empty: none.
     #[serde(default)]
@@ -772,6 +791,8 @@ pub struct InputFile {
     pub logo_file: Option<String>,
     /// Campaign formats the plan must use. Empty: the plan agent picks.
     pub formats: Vec<CampaignKind>,
+    /// Negatives every Search campaign carries.
+    pub campaign_negatives: Vec<Keyword>,
     /// DESIGN.md, relative to the TOML file.
     pub design_file: Option<String>,
     pub focus: Option<Focus>,
@@ -799,6 +820,9 @@ pub struct Input {
     /// Formats the account must have, at least one campaign each. Empty: the plan agent picks.
     #[serde(default)]
     pub formats: Vec<CampaignKind>,
+    /// Negatives every Search campaign must carry. Absent in older `workspace.json` files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub campaign_negatives: Vec<Keyword>,
     /// Brand identity for image campaigns, from DESIGN.md. Empty without one.
     #[serde(default)]
     pub design: String,
@@ -893,6 +917,11 @@ pub fn parse_input_toml(text: &str) -> Result<InputFile, InputError> {
     check_len("business.description", &b.description, 20, 4000)?;
     check_list("business.competitors", &b.competitors)?;
     check_list("business.avoid", &b.avoid)?;
+    check_terms(
+        "business.third_party_terms",
+        &b.third_party_terms,
+        MAX_TERMS,
+    )?;
     let brand_terms = match b.brand_terms {
         Some(t) => {
             check_list("business.brand_terms", &t)?;
@@ -964,6 +993,7 @@ pub fn parse_input_toml(text: &str) -> Result<InputFile, InputError> {
         brand_terms,
         competitors: b.competitors,
         avoid: b.avoid,
+        third_party_terms: b.third_party_terms,
         pages,
         restricted: b.restricted,
     };
@@ -984,7 +1014,8 @@ pub fn parse_input_toml(text: &str) -> Result<InputFile, InputError> {
         catalog_file: raw.catalog.map(|c| c.file),
         research_file: raw.research.map(|r| r.file),
         logo_file: raw.brand.as_ref().map(|b| b.logo.clone()),
-        formats: check_formats(raw.campaigns, raw.brand.is_some(), b_tracking)?,
+        formats: check_formats(raw.campaigns.as_ref(), raw.brand.is_some(), b_tracking)?,
+        campaign_negatives: check_campaign_negatives(raw.campaigns)?,
         design_file: raw.design.map(|d| d.file),
         focus,
         strategy,
@@ -1214,22 +1245,22 @@ fn check_drive_app_id(id: &str) -> Result<(), InputError> {
 
 /// `[campaigns] formats`: known, distinct, and possible with this file.
 fn check_formats(
-    raw: Option<RawCampaigns>,
+    raw: Option<&RawCampaigns>,
     has_logo: bool,
     conversion_tracking: bool,
 ) -> Result<Vec<CampaignKind>, InputError> {
-    let Some(raw) = raw else {
+    let Some(formats) = raw.and_then(|r| r.formats.as_ref()) else {
         return Ok(Vec::new());
     };
     let key = "campaigns.formats";
-    if raw.formats.is_empty() {
+    if formats.is_empty() {
         return Err(invalid(
             key,
             "list at least one format, or remove [campaigns]",
         ));
     }
     let mut seen = Vec::new();
-    for f in raw.formats {
+    for &f in formats {
         if seen.contains(&f) {
             return Err(invalid(key, format!("{} is listed twice", f.label())));
         }
@@ -1245,6 +1276,63 @@ fn check_formats(
         seen.push(f);
     }
     Ok(seen)
+}
+
+/// The most entries a term list (`business.third_party_terms`) holds.
+const MAX_TERMS: usize = 50;
+/// The most `[campaigns] negatives` entries. Google allows 100 campaign negatives, the rest is
+/// room for the ones the campaign agent adds.
+pub const MAX_CAMPAIGN_NEGATIVES: usize = 50;
+
+/// A list of terms: each 1 to 80 chars, at most `max` of them, none repeated once normalized.
+fn check_terms(key: &str, items: &[String], max: usize) -> Result<(), InputError> {
+    if items.len() > max {
+        return Err(invalid(key, format!("must have at most {max} entries")));
+    }
+    check_list(key, items)?;
+    let mut seen = Vec::new();
+    for (i, s) in items.iter().enumerate() {
+        let folded = normalize(s);
+        if seen.contains(&folded) {
+            return Err(invalid(&format!("{key}[{i}]"), "repeats another entry"));
+        }
+        seen.push(folded);
+    }
+    Ok(())
+}
+
+/// `[campaigns] negatives`: keyword shaped, none repeated once normalized, whatever the match.
+/// Texts come back trimmed.
+fn check_campaign_negatives(raw: Option<RawCampaigns>) -> Result<Vec<Keyword>, InputError> {
+    let key = "campaigns.negatives";
+    let items = raw.map(|r| r.negatives).unwrap_or_default();
+    if items.len() > MAX_CAMPAIGN_NEGATIVES {
+        let msg = format!("must have at most {MAX_CAMPAIGN_NEGATIVES} entries");
+        return Err(invalid(key, msg));
+    }
+    let mut seen = Vec::new();
+    let mut out = Vec::new();
+    for (i, n) in items.into_iter().enumerate() {
+        let at = format!("{key}[{i}]");
+        check_len(&at, &n.text, 1, 80)?;
+        let text = n.text.trim();
+        if text.split_whitespace().count() > KEYWORD_WORDS {
+            return Err(invalid(&at, format!("at most {KEYWORD_WORDS} words")));
+        }
+        if let Some(c) = text.chars().find(|c| KEYWORD_FORBIDDEN.contains(*c)) {
+            return Err(invalid(&at, format!("character '{c}' is not allowed")));
+        }
+        let folded = normalize(text);
+        if seen.contains(&folded) {
+            return Err(invalid(&at, "repeats another negative"));
+        }
+        seen.push(folded);
+        out.push(Keyword {
+            text: text.to_string(),
+            match_type: n.match_type.unwrap_or(MatchType::Phrase),
+        });
+    }
+    Ok(out)
 }
 
 /// Reads `business.toml` and, when configured, the catalog next to it.
@@ -1283,6 +1371,7 @@ pub fn load_input(path: &Path) -> Result<Input, InputError> {
         research,
         logo,
         formats: file.formats,
+        campaign_negatives: file.campaign_negatives,
         design,
         focus: file.focus,
         strategy,
@@ -2435,6 +2524,7 @@ currency = "BRL"
         );
         let f = parse_input_toml(&toml).unwrap();
         let input = Input {
+            campaign_negatives: Vec::new(),
             business: f.business,
             budget: f.budget,
             export: f.export,
@@ -2454,6 +2544,115 @@ currency = "BRL"
         json.as_object_mut().unwrap().remove("strategy");
         let back: Input = serde_json::from_value(json).unwrap();
         assert!(back.strategy.is_none());
+    }
+
+    #[test]
+    fn the_new_keys_are_optional() {
+        let f = parse_input_toml(MINIMAL).unwrap();
+        assert!(f.business.third_party_terms.is_empty());
+        assert!(f.campaign_negatives.is_empty());
+    }
+
+    #[test]
+    fn campaign_negatives_default_to_phrase_and_keep_exact() {
+        let t = format!(
+            "{MINIMAL}\n[campaigns]\nnegatives = [{{ text = \"  free \" }}, {{ text = \"jobs\", match = \"exact\" }}]\n"
+        );
+        let f = parse_input_toml(&t).unwrap();
+        assert!(f.formats.is_empty());
+        let got: Vec<_> = f
+            .campaign_negatives
+            .iter()
+            .map(|k| (k.text.as_str(), k.match_type))
+            .collect();
+        assert_eq!(
+            got,
+            [("free", MatchType::Phrase), ("jobs", MatchType::Exact)]
+        );
+    }
+
+    #[test]
+    fn campaign_negatives_and_formats_live_together() {
+        let t = format!(
+            "{MINIMAL}\n[campaigns]\nformats = [\"search\"]\nnegatives = [{{ text = \"free\" }}]\n"
+        );
+        let f = parse_input_toml(&t).unwrap();
+        assert_eq!(f.formats, [CampaignKind::Search]);
+        assert_eq!(f.campaign_negatives.len(), 1);
+    }
+
+    #[test]
+    fn campaign_negatives_are_checked_like_other_lists() {
+        let many = (0..51)
+            .map(|i| format!("{{ text = \"word{i}\" }}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let long = "a".repeat(81);
+        let words = ["w"; 11].join(" ");
+        let cases = [
+            (
+                "negatives = [{ text = \"  \" }]".to_string(),
+                "campaigns.negatives[0]",
+            ),
+            (
+                format!("negatives = [{{ text = \"{long}\" }}]"),
+                "campaigns.negatives[0]",
+            ),
+            (
+                format!("negatives = [{{ text = \"{words}\" }}]"),
+                "campaigns.negatives[0]",
+            ),
+            (
+                "negatives = [{ text = \"a, b\" }]".to_string(),
+                "campaigns.negatives[0]",
+            ),
+            (
+                "negatives = [{ text = \"Free\" }, { text = \"free \", match = \"exact\" }]"
+                    .to_string(),
+                "campaigns.negatives[1]",
+            ),
+            (format!("negatives = [{many}]"), "campaigns.negatives"),
+        ];
+        for (body, key) in cases {
+            let t = format!("{MINIMAL}\n[campaigns]\n{body}\n");
+            assert_eq!(err_key(&t), key, "{body}");
+        }
+    }
+
+    #[test]
+    fn a_campaign_negative_takes_only_phrase_or_exact_and_known_keys() {
+        for body in [
+            "negatives = [{ text = \"free\", match = \"broad\" }]",
+            "negatives = [{ text = \"free\", kind = \"x\" }]",
+            "negatives = [{ match = \"exact\" }]",
+        ] {
+            let t = format!("{MINIMAL}\n[campaigns]\n{body}\n");
+            assert!(
+                matches!(parse_input_toml(&t), Err(InputError::Parse(_))),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn third_party_terms_are_a_checked_list() {
+        let ok = with(
+            "goal =",
+            "third_party_terms = [\"Acme Phone\", \"Beta Pad\"]\ngoal =",
+        );
+        let f = parse_input_toml(&ok).unwrap();
+        assert_eq!(f.business.third_party_terms, ["Acme Phone", "Beta Pad"]);
+        for list in ["[\"Acme\", \" \"]", "[\"Acme Phone\", \"acme   PHONE\"]"] {
+            let t = with("goal =", &format!("third_party_terms = {list}\ngoal ="));
+            let key = err_key(&t);
+            assert!(key.starts_with("business.third_party_terms["), "{key}");
+        }
+        let many = (0..51).map(|i| format!("\"term{i}\"")).collect::<Vec<_>>();
+        let t = with(
+            "goal =",
+            &format!("third_party_terms = [{}]\ngoal =", many.join(", ")),
+        );
+        assert_eq!(err_key(&t), "business.third_party_terms");
     }
 
     #[test]

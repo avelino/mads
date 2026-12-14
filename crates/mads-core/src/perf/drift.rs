@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use super::model::{CampaignPerf, Live, LiveStatus, Performance};
 use crate::{
-    google::{Account, Campaign, Cents, normalize},
-    input::ExportStatus,
+    google::{Account, Campaign, CampaignKind, Cents, normalize},
+    input::{ExportStatus, page_key},
 };
 
 /// A budget that moved by more than this share of what the last run exported is drift. Also the
@@ -37,9 +37,23 @@ pub struct CampaignDrift {
     pub change: DriftKind,
 }
 
+/// A group whose enabled ads run on another page than the one the last run exported.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdDrift {
+    pub campaign: String,
+    pub group: String,
+    pub exported_url: String,
+    pub live_url: String,
+    /// The ad type as the Ads report writes it.
+    pub ad_type: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Drift {
     pub campaigns: Vec<CampaignDrift>,
+    /// Enabled live ads on another page than the exported one, one per group, page and ad type.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ads: Vec<AdDrift>,
     /// The daily budgets of the enabled campaigns of the account add up to this percent of the
     /// daily budget of the run. Set only when it is above `DRIFT_BUDGET_PCT` over 100.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -56,7 +70,7 @@ pub struct Base<'a> {
 
 impl Drift {
     pub fn is_empty(&self) -> bool {
-        self.campaigns.is_empty() && self.account_budget_pct.is_none()
+        self.campaigns.is_empty() && self.ads.is_empty() && self.account_budget_pct.is_none()
     }
 
     /// Some budget of the live account is not the one the last run exported.
@@ -72,6 +86,7 @@ impl Drift {
     /// places the advertiser's reports do not.
     pub fn lines(&self) -> Vec<String> {
         let mut out: Vec<String> = self.campaigns.iter().map(CampaignDrift::line).collect();
+        out.extend(self.ads.iter().map(AdDrift::line));
         if let Some(pct) = self.account_budget_pct {
             out.push(format!(
                 "the daily budgets of the enabled campaigns add up to {pct}% of the daily budget of this run"
@@ -102,6 +117,20 @@ impl CampaignDrift {
     }
 }
 
+impl AdDrift {
+    fn line(&self) -> String {
+        let ad = if self.ad_type.is_empty() {
+            "an ad"
+        } else {
+            self.ad_type.as_str()
+        };
+        format!(
+            "{} / {}: {ad} runs on {}, the last run exported {}",
+            self.campaign, self.group, self.live_url, self.exported_url
+        )
+    }
+}
+
 /// The live account against the base run. `daily` is the daily budget of the new run.
 pub fn drift_since(base: &Base, p: &Performance, daily: Cents) -> Drift {
     let mut campaigns = Vec::new();
@@ -122,8 +151,62 @@ pub fn drift_since(base: &Base, p: &Performance, daily: Cents) -> Drift {
     campaigns.extend(enabled_again(base, p));
     Drift {
         campaigns,
+        ads: ad_drift(base.account, p),
         account_budget_pct: account_over(p, daily),
     }
+}
+
+/// Groups of the base run, Search or asset groups, whose enabled live ads stand on another page
+/// than the exported one. App ads have no final URL. No Ads report, no ads, no drift.
+fn ad_drift(account: &Account, p: &Performance) -> Vec<AdDrift> {
+    let mut out = Vec::new();
+    for c in account
+        .campaigns
+        .iter()
+        .filter(|c| c.kind != CampaignKind::AppInstalls)
+    {
+        let Some(perf) = p.campaign(&c.name) else {
+            continue;
+        };
+        let groups = c
+            .ad_groups
+            .iter()
+            .map(|g| (&g.name, &g.final_url))
+            .chain(c.asset_groups.iter().map(|g| (&g.name, &g.final_url)));
+        for (name, exported) in groups {
+            out.extend(group_ad_drift(c, name, exported, perf));
+        }
+    }
+    out
+}
+
+fn group_ad_drift(c: &Campaign, group: &str, exported: &str, perf: &CampaignPerf) -> Vec<AdDrift> {
+    let Some(want) = page_key(exported) else {
+        return Vec::new();
+    };
+    let key = normalize(group);
+    let mut seen: Vec<(String, String)> = Vec::new();
+    let mut out = Vec::new();
+    for g in perf.ad_groups.iter().filter(|g| normalize(&g.name) == key) {
+        for (ad, _) in g.serving_ads() {
+            let Some(live) = page_key(&ad.final_url).filter(|l| *l != want) else {
+                continue;
+            };
+            let kind = (live, ad.ad_type.to_lowercase());
+            if seen.contains(&kind) {
+                continue;
+            }
+            out.push(AdDrift {
+                campaign: c.name.clone(),
+                group: group.to_string(),
+                exported_url: exported.to_string(),
+                live_url: ad.final_url.trim().to_string(),
+                ad_type: ad.ad_type.clone(),
+            });
+            seen.push(kind);
+        }
+    }
+    out
 }
 
 fn budget_drift(c: &Campaign, perf: &CampaignPerf) -> Option<DriftKind> {
@@ -423,6 +506,7 @@ mod tests {
         };
         let d = Drift {
             campaigns: vec![budget("Search", 135.0), budget("Brand", 50.0)],
+            ads: vec![ad_drift_of("Feed", "Discover", "Demand Gen image ad")],
             account_budget_pct: Some(150.0),
         };
         let lines = d.lines();
@@ -434,6 +518,200 @@ mod tests {
             lines[1],
             "Brand: daily budget is 50% lower than the last run exported"
         );
-        assert!(lines[2].contains("add up to 150% of the daily budget of this run"));
+        assert_eq!(
+            lines[2],
+            "Feed / Discover: Demand Gen image ad runs on https://example.com/news, the last run exported https://example.com/app"
+        );
+        assert!(lines[3].contains("add up to 150% of the daily budget of this run"));
+        let mut untyped = ad_drift_of("Feed", "Discover", "");
+        untyped.live_url = "https://example.com/news".into();
+        assert!(untyped.line().contains("Discover: an ad runs on"));
+    }
+
+    fn ad_drift_of(campaign: &str, group: &str, ad_type: &str) -> AdDrift {
+        AdDrift {
+            campaign: campaign.into(),
+            group: group.into(),
+            exported_url: "https://example.com/app".into(),
+            live_url: "https://example.com/news".into(),
+            ad_type: ad_type.into(),
+        }
+    }
+
+    fn asset_group(name: &str, url: &str) -> crate::google::AssetGroup {
+        crate::google::AssetGroup {
+            name: name.into(),
+            final_url: url.into(),
+            business_name: String::new(),
+            headlines: Vec::new(),
+            long_headlines: Vec::new(),
+            descriptions: Vec::new(),
+            search_themes: Vec::new(),
+            images: Vec::new(),
+        }
+    }
+
+    fn search_group(name: &str, url: &str) -> crate::google::AdGroup {
+        crate::google::AdGroup {
+            name: name.into(),
+            main_keyword: String::new(),
+            default_cpc: Cents(100),
+            cpc_rationale: String::new(),
+            final_url: url.into(),
+            keywords: Vec::new(),
+            negatives: Vec::new(),
+            rsa: Default::default(),
+        }
+    }
+
+    fn live_ad(id: &str, ad_type: &str, url: &str, status: LiveStatus) -> crate::perf::AdPerf {
+        crate::perf::AdPerf {
+            id: id.into(),
+            status: Some(status),
+            ad_type: ad_type.into(),
+            final_url: url.into(),
+            ..Default::default()
+        }
+    }
+
+    /// `campaign` with the group `group` of the Ads report holding `ads`.
+    fn with_ads(campaign: &str, group: &str, ads: Vec<crate::perf::AdPerf>) -> Performance {
+        let mut c = perf(campaign, LiveStatus::Enabled, 100.0);
+        c.ad_groups = vec![crate::perf::AdGroupPerf {
+            name: group.into(),
+            ads,
+            ..Default::default()
+        }];
+        running(vec![c])
+    }
+
+    fn ads_drift(base: &Account, p: &Performance) -> Drift {
+        let base = Base {
+            account: base,
+            live: None,
+            export_status: ExportStatus::Enabled,
+        };
+        drift_since(&base, p, DAILY)
+    }
+
+    fn feed() -> Campaign {
+        let mut c = campaign("Feed", 10_000);
+        c.kind = CampaignKind::DemandGen;
+        c.asset_groups = vec![asset_group("Discover", "https://example.com/app")];
+        c
+    }
+
+    #[test]
+    fn live_ads_on_another_page_than_the_exported_one_are_drift() {
+        let news = "https://example.com/news";
+        let p = with_ads(
+            "Feed",
+            "Discover",
+            vec![
+                live_ad("1", "Demand Gen image ad", news, LiveStatus::Enabled),
+                live_ad("2", "Demand Gen video ad", news, LiveStatus::Enabled),
+                live_ad("3", "Demand Gen image ad", news, LiveStatus::Enabled),
+            ],
+        );
+        let found = ads_drift(&account(vec![feed()]), &p);
+        assert_eq!(found.campaigns, []);
+        let types: Vec<&str> = found.ads.iter().map(|a| a.ad_type.as_str()).collect();
+        assert_eq!(types, ["Demand Gen image ad", "Demand Gen video ad"]);
+        assert_eq!(found.ads[0].campaign, "Feed");
+        assert_eq!(found.ads[0].group, "Discover");
+        assert_eq!(found.ads[0].exported_url, "https://example.com/app");
+        assert_eq!(found.ads[0].live_url, news);
+        assert!(!found.is_empty());
+        assert!(found.lines()[0].starts_with("Feed / Discover: Demand Gen image ad runs on"));
+    }
+
+    #[test]
+    fn ads_on_the_exported_page_or_not_running_are_not_drift() {
+        let p = with_ads(
+            "Feed",
+            "Discover",
+            vec![
+                live_ad(
+                    "1",
+                    "Demand Gen image ad",
+                    "https://example.com/app/",
+                    LiveStatus::Enabled,
+                ),
+                live_ad(
+                    "2",
+                    "Demand Gen image ad",
+                    "https://example.com/news",
+                    LiveStatus::Paused,
+                ),
+                live_ad(
+                    "3",
+                    "Demand Gen image ad",
+                    "https://example.com/news",
+                    LiveStatus::Removed,
+                ),
+                live_ad("4", "Demand Gen image ad", "", LiveStatus::Enabled),
+            ],
+        );
+        let found = ads_drift(&account(vec![feed()]), &p);
+        assert!(found.ads.is_empty(), "{:?}", found.ads);
+        assert!(found.is_empty());
+    }
+
+    #[test]
+    fn a_search_group_whose_live_rsa_is_on_another_page_is_drift() {
+        let mut c = campaign("Search", 10_000);
+        c.ad_groups = vec![search_group("Wine", "https://example.com/wine")];
+        let other = "https://example.com/other";
+        let p = with_ads(
+            "Search",
+            "wine",
+            vec![live_ad(
+                "1",
+                "Responsive search ad",
+                other,
+                LiveStatus::Enabled,
+            )],
+        );
+        let found = ads_drift(&account(vec![c.clone()]), &p);
+        assert_eq!(found.ads.len(), 1, "{:?}", found.ads);
+        assert_eq!(found.ads[0].group, "Wine");
+        assert_eq!(found.ads[0].live_url, other);
+        let on_page = with_ads(
+            "Search",
+            "Wine",
+            vec![live_ad(
+                "1",
+                "Responsive search ad",
+                "https://example.com/wine",
+                LiveStatus::Enabled,
+            )],
+        );
+        assert!(ads_drift(&account(vec![c]), &on_page).ads.is_empty());
+    }
+
+    #[test]
+    fn no_ads_report_and_app_campaigns_have_no_ad_drift() {
+        let none = with_ads("Feed", "Discover", Vec::new());
+        assert!(ads_drift(&account(vec![feed()]), &none).is_empty());
+        let mut app = feed();
+        app.kind = CampaignKind::AppInstalls;
+        let p = with_ads(
+            "Feed",
+            "Discover",
+            vec![live_ad(
+                "1",
+                "App ad",
+                "https://example.com/news",
+                LiveStatus::Enabled,
+            )],
+        );
+        assert!(ads_drift(&account(vec![app]), &p).ads.is_empty());
+    }
+
+    #[test]
+    fn a_workspace_without_ads_in_its_drift_still_loads() {
+        let d: Drift = serde_json::from_str(r#"{"campaigns":[]}"#).unwrap();
+        assert!(d.is_empty());
+        assert!(!serde_json::to_string(&d).unwrap().contains("ads"));
     }
 }

@@ -111,6 +111,7 @@ An invalid `--app` value is exit `2` and prints the `app.*` message from [busine
 | `guardrails.max_account_daily is set and no campaigns report was read, so what the campaigns outside the run spend is unknown: export the Campaigns report (or Campaigns by day) with the budget column into the reports folder` | `optimize`, exit `1`. |
 | `--outside-budget <campaign>: <reason>` | `optimize`, exit `1`. The campaign is not outside the run in the reports, is paused or removed there, is in the run, is in `guardrails.lock_budget`, is paused by `--pause-outside-run`, or is named twice. |
 | `--outside-budget <spec>: <reason>` | `optimize`, exit `2`. The spec has no `=`, an empty name, or an amount that is not greater than 0 with at most 2 decimals. |
+| `--business <file>: <message>` | `optimize --business`, exit `2`. The file cannot be read or is not a valid `business.toml`, and the message is the one `mads generate` gives. No run directory is created. |
 | `--guardrails <file>: <key>: <message>` and `cannot read --guardrails <file>: <reason>` | `optimize --guardrails`, exit `2`. |
 | `--guardrails <file>: no [guardrails] table` | `optimize --guardrails`, exit `2`. The file has no `[guardrails]` table, or the name is misspelled. An empty `[guardrails]` table is valid. |
 

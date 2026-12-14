@@ -1070,6 +1070,132 @@ async fn set_campaign_negatives_blocks_existing_keywords() {
     assert_eq!(ws.lock().await.account.campaigns[0].negatives.len(), 2);
 }
 
+fn kw_pair(text: &str, m: MatchType) -> crate::google::Keyword {
+    crate::google::Keyword {
+        text: text.into(),
+        match_type: m,
+    }
+}
+
+/// A workspace whose `business.toml` asks for two negatives and avoids the word "promo".
+fn shared_with_required() -> SharedWorkspace {
+    let mut input = testutil::input();
+    input.campaign_negatives = vec![
+        kw_pair("gratis", MatchType::Phrase),
+        kw_pair("vaga", MatchType::Exact),
+    ];
+    input.business.avoid = vec!["promo".into()];
+    Arc::new(Mutex::new(Workspace::new(input)))
+}
+
+async fn planned_with_required() -> SharedWorkspace {
+    let ws = shared_with_required();
+    let t = plan_tools(&ws).await;
+    assert!(!t.call("set_brand_kit", brand_kit_args()).await.is_error);
+    let out = t.call("set_account_plan", plan_args()).await;
+    assert!(!out.is_error, "{}", out.content);
+    ws
+}
+
+#[tokio::test]
+async fn set_account_plan_seeds_the_required_negatives() {
+    let ws = planned_with_required().await;
+    let guard = ws.lock().await;
+    assert_eq!(guard.account.campaigns.len(), 2);
+    for c in &guard.account.campaigns {
+        assert_eq!(c.negatives, guard.input.campaign_negatives, "{}", c.name);
+    }
+}
+
+#[tokio::test]
+async fn without_required_negatives_nothing_changes() {
+    let ws = planned().await;
+    assert!(ws.lock().await.account.campaigns[0].negatives.is_empty());
+    let t = campaign_tools(&ws, "vinellu-catalogo").await;
+    let brief = t.call("get_brief", json!({})).await;
+    assert!(brief.content["result"].get("required_negatives").is_none());
+    let business = plan_tools(&ws).await.call("get_business", json!({})).await;
+    assert!(
+        business.content["result"]
+            .get("required_negatives")
+            .is_none()
+    );
+    assert!(
+        business.content["result"]["business"]
+            .get("third_party_terms")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn get_business_and_get_brief_show_the_required_negatives() {
+    let ws = planned_with_required().await;
+    let want = json!([
+        {"text": "gratis", "match_type": "phrase"},
+        {"text": "vaga", "match_type": "exact"},
+    ]);
+    let business = plan_tools(&ws).await.call("get_business", json!({})).await;
+    assert_eq!(business.content["result"]["required_negatives"], want);
+    let t = campaign_tools(&ws, "vinellu-catalogo").await;
+    let brief = t.call("get_brief", json!({})).await;
+    assert_eq!(brief.content["result"]["required_negatives"], want);
+    assert_eq!(brief.content["result"]["campaign_negatives"], want);
+}
+
+#[tokio::test]
+async fn set_campaign_negatives_keeps_the_required_ones_without_duplicates() {
+    let ws = planned_with_required().await;
+    let t = campaign_tools(&ws, "vinellu-catalogo").await;
+    let out = t
+        .call("set_campaign_negatives", json!({"negatives": []}))
+        .await;
+    assert!(!out.is_error, "{}", out.content);
+    assert_eq!(ws.lock().await.account.campaigns[0].negatives.len(), 2);
+    let again = json!({"negatives": [
+        {"text": " Gratis", "match": "phrase"}, {"text": "emprego", "match": "phrase"},
+    ]});
+    let out = t.call("set_campaign_negatives", again).await;
+    assert!(!out.is_error, "{}", out.content);
+    let negatives = ws.lock().await.account.campaigns[0].negatives.clone();
+    let texts: Vec<_> = negatives.iter().map(|n| n.text.trim()).collect();
+    assert_eq!(texts, [" Gratis".trim(), "emprego", "vaga"]);
+}
+
+#[tokio::test]
+async fn upsert_ad_group_names_the_required_negative_that_blocks_a_keyword() {
+    let ws = planned_with_required().await;
+    let t = campaign_tools(&ws, "vinellu-catalogo").await;
+    let mut a = ad_group_args("alamos");
+    a["keywords"]["modifiers"] = json!(["gratis"]);
+    let out = t.call("upsert_ad_group", a).await;
+    assert!(
+        error_codes(&out).contains(&"E09".to_string()),
+        "{}",
+        out.content
+    );
+    let text = out.content.to_string();
+    assert!(text.contains("required negative 'gratis'"), "{text}");
+    assert!(ws.lock().await.account.campaigns[0].ad_groups.is_empty());
+}
+
+#[tokio::test]
+async fn upsert_ad_group_refuses_a_keyword_with_an_avoided_term() {
+    let ws = planned_with_required().await;
+    let t = campaign_tools(&ws, "vinellu-catalogo").await;
+    let mut a = ad_group_args("alamos");
+    a["keywords"]["modifiers"] = json!(["Promo"]);
+    let out = t.call("upsert_ad_group", a).await;
+    assert!(
+        error_codes(&out).contains(&"E50".to_string()),
+        "{}",
+        out.content
+    );
+    assert!(out.content.to_string().contains("avoided term 'promo'"));
+    assert!(ws.lock().await.account.campaigns[0].ad_groups.is_empty());
+    let ok = t.call("upsert_ad_group", ad_group_args("alamos")).await;
+    assert!(!ok.is_error, "{}", ok.content);
+}
+
 #[tokio::test]
 async fn set_assets_validates_urls_and_descriptions() {
     let ws = planned().await;
@@ -1703,6 +1829,36 @@ async fn with_the_app_available_a_plan_without_an_app_campaign_must_say_why() {
     let mut p = image_plan_args();
     p["campaigns"][0]["rationale"] = json!("No app campaign: the goal is sales on the site.");
     assert!(!t.call("set_account_plan", p).await.is_error);
+}
+
+#[tokio::test]
+async fn without_a_logo_an_app_run_asks_no_image_reason() {
+    let mut input = app_input();
+    input.logo = None;
+    let ws: SharedWorkspace = Arc::new(Mutex::new(Workspace::new(input)));
+    let t = MissionTools::new(ws.clone(), MissionKind::Plan, image_settings(), None)
+        .await
+        .unwrap();
+    assert!(!t.call("set_brand_kit", brand_kit_args()).await.is_error);
+    let out = t.call("set_account_plan", plan_args()).await;
+    assert_eq!(error_codes(&out), ["NO_APP_REASON"]);
+    let mut p = plan_args();
+    p["campaigns"][0]["rationale"] = json!("No app campaign: the goal is sales on the site.");
+    let out = t.call("set_account_plan", p).await;
+    assert!(!out.is_error, "{}", out.content);
+}
+
+#[tokio::test]
+async fn with_a_logo_and_an_app_a_search_only_plan_asks_both_reasons() {
+    let ws: SharedWorkspace = Arc::new(Mutex::new(Workspace::new(app_input())));
+    let t = MissionTools::new(ws, MissionKind::Plan, image_settings(), None)
+        .await
+        .unwrap();
+    assert!(!t.call("set_brand_kit", brand_kit_args()).await.is_error);
+    let out = t.call("set_account_plan", plan_args()).await;
+    let mut codes = error_codes(&out);
+    codes.sort();
+    assert_eq!(codes, ["NO_APP_REASON", "NO_IMAGE_REASON"]);
 }
 
 #[tokio::test]

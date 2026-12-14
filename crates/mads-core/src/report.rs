@@ -81,6 +81,7 @@ pub fn render_report(d: &ReportData) -> String {
     url_check(&mut md, d);
     restricted(&mut md, d);
     images(&mut md, d);
+    no_logo_note(&mut md, d);
     usage(&mut md, d);
     import_steps(&mut md, d);
     after_launch(&mut md, d);
@@ -181,6 +182,19 @@ fn restricted(md: &mut String, d: &ReportData) {
 
 fn has_images(d: &ReportData) -> bool {
     d.account.campaigns.iter().any(|c| c.kind.has_images())
+}
+
+/// Without a logo Demand Gen and Performance Max cannot be planned: say so once.
+fn no_logo_note(md: &mut String, d: &ReportData) {
+    let planned = d.account.campaigns.iter().any(|c| {
+        matches!(
+            c.kind,
+            CampaignKind::DemandGen | CampaignKind::PerformanceMax
+        )
+    });
+    if d.input.logo.is_none() && !planned {
+        md.push_str("## Image campaigns\n\nImage campaigns were not planned: `business.toml` has no `[brand] logo`.\n\n");
+    }
 }
 
 fn images(md: &mut String, d: &ReportData) {
@@ -544,6 +558,13 @@ fn import_steps(md: &mut String, d: &ReportData) {
          2. Upload files 1 to 5 of `google-ads/bulk/` in numeric order.\n\
          3. Preview the changes, fix anything Google flags, then apply.\n",
     );
+    let (campaign, rows) = crate::google::bulk_negative_counts(&d.account);
+    if campaign > 0 {
+        let _ = writeln!(
+            md,
+            "\nFile 4 repeats each campaign negative in every ad group of its campaign, because a campaign level row of the web bulk upload is not verified: {campaign} campaign negatives, {rows} rows written."
+        );
+    }
     if has_images(d) {
         md.push_str("\nImage and app campaigns are not in files 1 to 5: the web bulk upload takes no image files.\n");
     }
@@ -936,11 +957,13 @@ mod tests {
                 url: "https://vinellu.com/w/alamos".into(),
                 status: Some(200),
                 ok: true,
+                allow: false,
             },
             UrlResult {
                 url: "https://vinellu.com/gone".into(),
                 status: Some(404),
                 ok: false,
+                allow: false,
             },
         ]);
         let md = render_report(&d);
@@ -1072,6 +1095,21 @@ mod tests {
     }
 
     #[test]
+    fn the_report_says_why_there_are_no_image_campaigns_without_a_logo() {
+        let mut input = testutil::input();
+        input.logo = None;
+        let md = render_report(&data(&input, &account()));
+        let line = "Image campaigns were not planned: `business.toml` has no `[brand] logo`.";
+        assert!(md.contains(line), "{md}");
+        input.logo = Some("logo.png".into());
+        let md = render_report(&data(&input, &account()));
+        assert!(!md.contains(line), "{md}");
+        input.logo = None;
+        let md = render_report(&data(&input, &with_demand_gen(account())));
+        assert!(!md.contains(line), "{md}");
+    }
+
+    #[test]
     fn image_ads_must_get_their_pictures_before_posting() {
         let mut input = testutil::input();
         input.logo = Some("logo.png".into());
@@ -1094,6 +1132,27 @@ mod tests {
         let enabled = render_report(&data(&input, &account()));
         assert!(!enabled.contains("arrive paused"), "{enabled}");
         assert!(enabled.contains("arrive enabled"), "{enabled}");
+    }
+
+    #[test]
+    fn bulk_import_steps_count_campaign_negatives_written_per_group() {
+        let mut a = account();
+        let neg = |t: &str| Keyword {
+            text: t.into(),
+            match_type: MatchType::Phrase,
+        };
+        a.campaigns[0].negatives = vec![neg("jobs"), neg("free")];
+        let mut second = a.campaigns[0].ad_groups[0].clone();
+        second.name = "other".into();
+        a.campaigns[0].ad_groups.push(second);
+        let md = render_report(&data(&testutil::input(), &a));
+        assert!(md.contains("2 campaign negatives, 4 rows written"), "{md}");
+    }
+
+    #[test]
+    fn no_campaign_negative_line_without_campaign_negatives() {
+        let md = render_default();
+        assert!(!md.contains("campaign negatives,"), "{md}");
     }
 
     #[test]

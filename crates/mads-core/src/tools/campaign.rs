@@ -10,10 +10,10 @@ use super::{
 };
 use crate::{
     google::{
-        AdGroup, Assets, BrandKit, Campaign, Cents, Intent, Issue, Keyword, KeywordSpec,
-        MAX_DESCRIPTIONS, MAX_HEADLINES, MIN_SPECIFIC_DESCRIPTIONS, MIN_SPECIFIC_HEADLINES,
-        MatchType, Pin, Rsa, Rules, Sitelink, Snippet, SnippetHeader, expand_keywords, merge_rsa,
-        normalize, variant_themes,
+        AdGroup, Assets, BrandKit, Campaign, CampaignKind, Cents, Intent, Issue, Keyword,
+        KeywordSpec, MAX_DESCRIPTIONS, MAX_HEADLINES, MIN_SPECIFIC_DESCRIPTIONS,
+        MIN_SPECIFIC_HEADLINES, MatchType, Pin, Rsa, Rules, Sitelink, Snippet, SnippetHeader,
+        expand_keywords, merge_rsa, normalize, variant_themes, with_required,
     },
     workspace::Workspace,
 };
@@ -309,6 +309,9 @@ async fn get_brief(t: &MissionTools, slug: &str) -> ToolOutput {
         "assets_set": c.assets.is_some(),
         "rules": rules_summary(&t.settings),
     });
+    if c.kind == CampaignKind::Search && !ws.input.campaign_negatives.is_empty() {
+        result["required_negatives"] = json!(ws.input.campaign_negatives);
+    }
     if ws.input.strategy.is_some() {
         result["strategy"] = super::brief_strategy(&ws.input, c);
     }
@@ -569,6 +572,9 @@ async fn set_campaign_negatives(
     }
     let mut candidate = ws.account.campaigns[ci].clone();
     candidate.negatives = keywords(a.negatives);
+    if candidate.kind == CampaignKind::Search {
+        candidate.negatives = with_required(candidate.negatives, &ws.input.campaign_negatives);
+    }
     let rules = Rules::new(&ws.input, t.settings.max_ad_groups);
     let found = rules.campaign(&candidate, ws.account.brand_kit.as_ref(), false, "campaign");
     let relevant = found

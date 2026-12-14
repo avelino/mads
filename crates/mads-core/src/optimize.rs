@@ -8,8 +8,8 @@ use std::{
 
 use crate::{
     google::{Account, CampaignKind, Cents, ExportLayout, normalize, restore_held_ads},
-    images::EDITOR_DIR,
-    input::{App, ExportStatus, Guardrails, Input},
+    images::{EDITOR_DIR, find_logo},
+    input::{App, Budget, ExportStatus, Guardrails, Input, Strategy},
     perf::{
         AppEvents, Base, Live, LiveStatus, OutsideBudget, Performance, ReportInput, Scope,
         attach_app_events, digest, drift_since, read_table,
@@ -66,10 +66,21 @@ pub struct Prepared {
     pub performance: Performance,
 }
 
+/// A `business.toml` loaded for `--business`: the input of the new run in place of the base run's.
+#[derive(Debug, Clone)]
+pub struct BusinessFile {
+    /// The path as the user gave it, for the report.
+    pub path: String,
+    pub input: Input,
+}
+
 /// What the command line changes in the input the new run copies from the base run. The live
 /// baseline keeps the budgets and apps it runs with.
 #[derive(Debug, Default)]
 pub struct Overrides {
+    /// Replaces the input of the base run. The flags below still win over it, and the baseline and
+    /// the scope stay the base run's.
+    pub business: Option<BusinessFile>,
     /// Replaces the account budget of the new plan.
     pub daily_budget: Option<Cents>,
     /// Replaces the apps App campaigns promote.
@@ -142,7 +153,11 @@ pub fn prepare(
     performance.scope = scope;
     performance.keep_scope();
 
-    let mut input = old.input.clone();
+    let mut input = chosen_input(&old.input, overrides.business.as_ref());
+    performance.business_file = overrides.business.as_ref().map(|b| b.path.clone());
+    if let Some(b) = &overrides.business {
+        performance.business_changes = business_changes(&old.input, &b.input);
+    }
     if let Some(daily) = overrides.daily_budget {
         input.budget.daily = daily;
     }
@@ -194,14 +209,13 @@ pub fn prepare(
         ws.input.export.status = status;
     }
     if let Some(apps) = &overrides.apps {
-        ws.input.apps = keep_goals(apps.clone(), &old.input.apps);
+        ws.input.apps = keep_goals(apps.clone(), &ws.input.apps);
     }
-    ws.input.logo = old.input.logo.as_deref().map(|logo| {
-        Path::new(logo).strip_prefix(base).map_or_else(
-            |_| logo.to_string(),
-            |rel| run.root().join(rel).display().to_string(),
-        )
-    });
+    ws.input.logo = match (&overrides.business, ws.input.logo.as_deref()) {
+        (Some(_), Some(logo)) => Some(copy_business_logo(logo, run.root())?),
+        (_, Some(logo)) => Some(run_logo(logo, base, run.root())?),
+        (_, None) => None,
+    };
     ws.account = account.clone();
     ws.live = Some(Live {
         baseline: account,
@@ -344,6 +358,138 @@ fn check_account_cap(input: &Input, performance: &Performance) -> Result<(), Opt
         cap: money(cap),
         room: money(Cents(cap.0.saturating_sub(outside.0))),
     })
+}
+
+/// The input the new run starts from: the `--business` file, else the base run's. A file with no
+/// `[guardrails]` keeps the limits the base run had, so a newer file does not drop them by silence.
+fn chosen_input(old: &Input, business: Option<&BusinessFile>) -> Input {
+    let Some(b) = business else {
+        return old.clone();
+    };
+    let mut input = b.input.clone();
+    if input.guardrails.is_empty() {
+        input.guardrails = old.guardrails.clone();
+    }
+    input
+}
+
+/// The logo of the new run as an absolute path. A logo inside the base run moves to the same place
+/// in the new run, which `copy_dir` already filled. An older run stored it relative to the folder
+/// it ran in, so one that is gone is looked for by name in the base run's `input/`.
+fn run_logo(logo: &str, base: &Path, run_root: &Path) -> io::Result<String> {
+    let stored = std::path::absolute(logo)?;
+    let shown = |p: PathBuf| std::path::absolute(p).map(|p| p.display().to_string());
+    if let Ok(rel) = stored.strip_prefix(std::path::absolute(base)?) {
+        return shown(run_root.join(rel));
+    }
+    if !Path::new(logo).exists()
+        && let Ok(found) = find_logo(logo, &base.join("input"))
+        && let Some(name) = found.file_name()
+    {
+        return shown(run_root.join("input").join(name));
+    }
+    Ok(stored.display().to_string())
+}
+
+/// The logo of a `--business` file belongs to the new run, like the one `generate` copies.
+fn copy_business_logo(logo: &str, run_root: &Path) -> io::Result<String> {
+    let name = Path::new(logo)
+        .file_name()
+        .unwrap_or_else(|| std::ffi::OsStr::new("logo.png"));
+    let dest = std::path::absolute(run_root.join("input").join(name))?;
+    if std::path::absolute(logo)? != dest {
+        std::fs::copy(logo, &dest)?;
+    }
+    Ok(dest.display().to_string())
+}
+
+/// One line for each top level key of the `--business` file that differs from the base run's input:
+/// the goal, the budget, the strategy, the catalog and the apps.
+pub fn business_changes(old: &Input, new: &Input) -> Vec<String> {
+    let mut lines = Vec::new();
+    if old.business.goal != new.business.goal {
+        lines.push(format!(
+            "goal: \"{}\" became \"{}\"",
+            old.business.goal, new.business.goal
+        ));
+    }
+    lines.extend(budget_change(&old.budget, &new.budget));
+    lines.extend(strategy_change(
+        old.strategy.as_ref(),
+        new.strategy.as_ref(),
+    ));
+    lines.extend(catalog_change(old, new));
+    if app_keys(&old.apps) != app_keys(&new.apps) {
+        let show = |apps: &[App]| match app_keys(apps).as_slice() {
+            [] => "none".to_string(),
+            keys => keys.join(", "),
+        };
+        lines.push(format!(
+            "apps: {} became {}",
+            show(&old.apps),
+            show(&new.apps)
+        ));
+    }
+    lines
+}
+
+fn app_keys(apps: &[App]) -> Vec<String> {
+    apps.iter()
+        .map(|a| format!("{} {}", a.store.key(), a.id))
+        .collect()
+}
+
+fn budget_change(old: &Budget, new: &Budget) -> Option<String> {
+    let money = |c: Option<Cents>| c.map_or_else(|| "none".to_string(), |c| c.format_budget(false));
+    let fields = [
+        ("daily", Some(old.daily), Some(new.daily)),
+        ("max_cpc", old.max_cpc, new.max_cpc),
+        ("target_cpa", old.target_cpa, new.target_cpa),
+        ("target_cpi", old.target_cpi, new.target_cpi),
+        (
+            "target_cpa_in_app",
+            old.target_cpa_in_app,
+            new.target_cpa_in_app,
+        ),
+    ];
+    let changed: Vec<String> = fields
+        .into_iter()
+        .filter(|(_, was, now)| was != now)
+        .map(|(key, was, now)| format!("{key} {} to {}", money(was), money(now)))
+        .collect();
+    (!changed.is_empty()).then(|| format!("budget: {}", changed.join(", ")))
+}
+
+fn strategy_change(old: Option<&Strategy>, new: Option<&Strategy>) -> Option<String> {
+    match (old, new) {
+        (None, None) => None,
+        (None, Some(n)) => Some(format!(
+            "strategy: added {} ({})",
+            n.name,
+            n.intent.as_str()
+        )),
+        (Some(o), None) => Some(format!("strategy: removed {}", o.name)),
+        (Some(o), Some(n)) if o == n => None,
+        (Some(o), Some(n)) if o.name != n.name || o.intent != n.intent => Some(format!(
+            "strategy: {} ({}) became {} ({})",
+            o.name,
+            o.intent.as_str(),
+            n.name,
+            n.intent.as_str()
+        )),
+        (Some(_), Some(n)) => Some(format!(
+            "strategy: {} keeps its name and intent, products, share or notes changed",
+            n.name
+        )),
+    }
+}
+
+fn catalog_change(old: &Input, new: &Input) -> Option<String> {
+    let (was, now) = (old.catalog.len(), new.catalog.len());
+    if was != now {
+        return Some(format!("catalog: {was} rows became {now}"));
+    }
+    (old.catalog != new.catalog).then(|| format!("catalog: {now} rows, some of them changed"))
 }
 
 /// `--app` gives a store and an id and says nothing of what the app optimizes for: an app that
@@ -1357,6 +1503,266 @@ mod tests {
         let p = prepare(&base, &perf, &tmp.path().join("b"), &looser).unwrap();
         let ws = Workspace::load(&p.run_dir.join("workspace.json")).unwrap();
         assert_eq!(ws.input.guardrails, capped(12000));
+    }
+
+    fn business(path: &str, change: impl FnOnce(&mut Input)) -> BusinessFile {
+        let mut input = testutil::input();
+        change(&mut input);
+        BusinessFile {
+            path: path.into(),
+            input,
+        }
+    }
+
+    fn with_business(b: BusinessFile) -> Overrides {
+        Overrides {
+            business: Some(b),
+            ..Overrides::default()
+        }
+    }
+
+    fn new_input(run_dir: &Path) -> Input {
+        Workspace::load(&run_dir.join("workspace.json"))
+            .unwrap()
+            .input
+    }
+
+    fn a_strategy(name: &str, intent: crate::input::StrategyIntent) -> crate::input::Strategy {
+        crate::input::Strategy {
+            name: name.into(),
+            intent,
+            products: Vec::new(),
+            min_share: 50,
+            prose: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_business_file_is_the_input_of_the_new_run_and_the_base_run_stays_as_it_was() {
+        use crate::input::StrategyIntent;
+        let tmp = tempfile::tempdir().unwrap();
+        let base = base_run(tmp.path(), MissionStatus::Finished);
+        let perf = reports(tmp.path(), &[("c.csv", REPORT)]);
+        let file = business("new/business.toml", |i| {
+            i.business.goal = "vendas no site".into();
+            i.strategy = Some(a_strategy("Launch", StrategyIntent::Purchase));
+        });
+        let p = prepare(&base, &perf, &tmp.path().join("b"), &with_business(file)).unwrap();
+        let ws = Workspace::load(&p.run_dir.join("workspace.json")).unwrap();
+        assert_eq!(ws.input.business.goal, "vendas no site");
+        assert_eq!(ws.input.strategy.as_ref().unwrap().name, "Launch");
+        let old = Workspace::load(&base.join("workspace.json")).unwrap();
+        assert_eq!(old.input.business.goal, "cadastros no app");
+        assert!(old.input.strategy.is_none(), "the base run is not touched");
+        assert_eq!(ws.account, old.account, "the baseline is the base run's");
+        assert_eq!(
+            p.performance.business_file.as_deref(),
+            Some("new/business.toml")
+        );
+        let changes = p.performance.business_changes.join("\n");
+        assert!(changes.contains("goal:"), "{changes}");
+        assert!(changes.contains("strategy: added Launch"), "{changes}");
+        assert_eq!(p.performance.business_changes.len(), 2, "{changes}");
+        let live = ws.live.unwrap();
+        assert_eq!(live.performance.business_file, p.performance.business_file);
+    }
+
+    #[test]
+    fn without_a_business_file_the_input_is_the_base_input() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = base_run(tmp.path(), MissionStatus::Finished);
+        let perf = reports(tmp.path(), &[("c.csv", REPORT)]);
+        let p = prepare(&base, &perf, &tmp.path().join("b"), &Overrides::default()).unwrap();
+        let old = Workspace::load(&base.join("workspace.json")).unwrap();
+        assert_eq!(new_input(&p.run_dir), old.input);
+        assert_eq!(p.performance.business_file, None);
+        assert!(p.performance.business_changes.is_empty());
+    }
+
+    #[test]
+    fn the_flags_win_over_the_business_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = base_run(tmp.path(), MissionStatus::Finished);
+        let perf = reports(tmp.path(), &[("c.csv", REPORT)]);
+        let file = business("new/business.toml", |i| {
+            i.budget.daily = Cents(7000);
+            i.budget.target_cpa = Some(Cents(900));
+            i.budget.target_cpi = Some(Cents(90));
+            i.budget.target_cpa_in_app = Some(Cents(19));
+            i.export.status = ExportStatus::Enabled;
+            i.apps = vec![App {
+                optimize_for: crate::input::AppGoal::InAppActions,
+                conversion_action: "Sign up".into(),
+                ..App::installs(AppStore::GooglePlay, "com.example.app")
+            }];
+        });
+        let flags = Overrides {
+            daily_budget: Some(Cents(6000)),
+            target_cpa: Some(Cents(800)),
+            target_cpi: Some(Cents(80)),
+            target_cpa_in_app: Some(Cents(18)),
+            export_status: Some(ExportStatus::Paused),
+            apps: Some(vec![App::installs(AppStore::GooglePlay, "com.example.app")]),
+            ..with_business(file.clone())
+        };
+        let p = prepare(&base, &perf, &tmp.path().join("b"), &flags).unwrap();
+        let got = new_input(&p.run_dir).clone();
+        assert_eq!(got.budget.daily, Cents(6000));
+        assert_eq!(got.budget.target_cpa, Some(Cents(800)));
+        assert_eq!(got.budget.target_cpi, Some(Cents(80)));
+        assert_eq!(got.budget.target_cpa_in_app, Some(Cents(18)));
+        assert_eq!(got.export.status, ExportStatus::Paused);
+        let goal = got.apps[0].optimize_for;
+        assert_eq!(
+            goal,
+            crate::input::AppGoal::InAppActions,
+            "the goal comes from the file's app, not the base run's"
+        );
+        let file_only = prepare(&base, &perf, &tmp.path().join("c"), &with_business(file)).unwrap();
+        let got = new_input(&file_only.run_dir);
+        assert_eq!(got.budget.daily, Cents(7000));
+        assert_eq!(got.budget.target_cpa, Some(Cents(900)));
+        assert_eq!(got.export.status, ExportStatus::Enabled);
+    }
+
+    #[test]
+    fn the_guardrails_flag_wins_over_the_file_and_the_file_over_the_base_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = base_run(tmp.path(), MissionStatus::Finished);
+        let path = base.join("workspace.json");
+        let mut old = Workspace::load(&path).unwrap();
+        old.input.guardrails = capped(9000);
+        old.save(&path).unwrap();
+        let perf = reports(tmp.path(), &[("c.csv", REPORT)]);
+        let from_file =
+            |g: crate::input::Guardrails| business("new/business.toml", move |i| i.guardrails = g);
+        let run = |name: &str, o: &Overrides| {
+            let p = prepare(&base, &perf, &tmp.path().join(name), o).unwrap();
+            new_input(&p.run_dir).guardrails
+        };
+        let file = with_business(from_file(capped(12000)));
+        assert_eq!(
+            run("a", &file),
+            capped(12000),
+            "the file replaces the base run's"
+        );
+        let both = Overrides {
+            guardrails: Some(capped(15000)),
+            ..file
+        };
+        assert_eq!(
+            run("b", &both),
+            capped(15000),
+            "the flag replaces the file's"
+        );
+        let silent = with_business(from_file(Default::default()));
+        assert_eq!(
+            run("c", &silent),
+            capped(9000),
+            "a file with none keeps the base run's"
+        );
+    }
+
+    #[test]
+    fn a_held_rewrite_is_restored_with_the_guardrails_of_the_base_run_not_the_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = base_run(tmp.path(), MissionStatus::Finished);
+        hold_a_rewrite(&base, 1, true);
+        let file = business("new/business.toml", |i| {
+            i.guardrails.rewrite_only_on_findings = false;
+            i.guardrails.max_account_daily = Some(Cents(99_000));
+        });
+        let headlines = next_headlines(tmp.path(), &base, &with_business(file));
+        assert_eq!(headlines, vec!["Velho".to_string()]);
+    }
+
+    #[test]
+    fn the_changes_name_each_top_level_key_that_differs() {
+        use crate::input::StrategyIntent;
+        let old = testutil::input();
+        assert!(business_changes(&old, &old).is_empty());
+        let mut new = old.clone();
+        new.business.goal = "leads".into();
+        new.budget.daily = Cents(6000);
+        new.budget.target_cpa = Some(Cents(450));
+        new.catalog.pop();
+        new.apps = vec![App::installs(AppStore::AppStore, "123")];
+        new.strategy = Some(a_strategy("Launch", StrategyIntent::Discovery));
+        let lines = business_changes(&old, &new);
+        let text = lines.join("\n");
+        for needle in [
+            "goal: \"cadastros no app\" became \"leads\"",
+            "budget: daily 50 to 60, target_cpa none to 4.50",
+            "strategy: added Launch (discovery)",
+            "apps: none became app_store 123",
+        ] {
+            assert!(text.contains(needle), "missing {needle} in\n{text}");
+        }
+        let rows = old.catalog.len();
+        assert!(
+            text.contains(&format!("catalog: {rows} rows became {}", rows - 1)),
+            "{text}"
+        );
+        let mut then = new.clone();
+        then.strategy = Some(a_strategy("Other", StrategyIntent::Consideration));
+        let text = business_changes(&new, &then).join("\n");
+        assert_eq!(
+            text,
+            "strategy: Launch (discovery) became Other (consideration)"
+        );
+    }
+
+    fn put_logo(dir: &Path, name: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join(name), b"png").unwrap();
+    }
+
+    fn set_logo(base: &Path, logo: &str) {
+        let path = base.join("workspace.json");
+        let mut ws = Workspace::load(&path).unwrap();
+        ws.input.logo = Some(logo.into());
+        ws.save(&path).unwrap();
+    }
+
+    #[test]
+    fn a_relative_logo_path_that_only_exists_in_the_base_input_folder_is_copied() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = base_run(tmp.path(), MissionStatus::Finished);
+        put_logo(&base.join("input"), "logo.png");
+        set_logo(&base, "out/elsewhere/input/logo.png");
+        let perf = reports(tmp.path(), &[("c.csv", REPORT)]);
+        let p = prepare(&base, &perf, &tmp.path().join("b"), &Overrides::default()).unwrap();
+        let logo = new_input(&p.run_dir).logo.unwrap();
+        let logo = Path::new(&logo);
+        assert!(logo.is_absolute(), "{}", logo.display());
+        assert_eq!(logo, p.run_dir.join("input/logo.png"));
+        assert!(logo.is_file());
+    }
+
+    #[test]
+    fn an_absolute_logo_inside_the_base_run_moves_to_the_new_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = base_run(tmp.path(), MissionStatus::Finished);
+        put_logo(&base.join("input"), "logo.png");
+        set_logo(&base, &base.join("input/logo.png").display().to_string());
+        let perf = reports(tmp.path(), &[("c.csv", REPORT)]);
+        let p = prepare(&base, &perf, &tmp.path().join("b"), &Overrides::default()).unwrap();
+        let logo = new_input(&p.run_dir).logo.unwrap();
+        assert_eq!(Path::new(&logo), p.run_dir.join("input/logo.png"));
+    }
+
+    #[test]
+    fn the_logo_of_a_business_file_is_copied_into_the_new_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = base_run(tmp.path(), MissionStatus::Finished);
+        put_logo(&tmp.path().join("brand"), "mark.png");
+        let src = tmp.path().join("brand/mark.png").display().to_string();
+        let file = business("new/business.toml", |i| i.logo = Some(src));
+        let perf = reports(tmp.path(), &[("c.csv", REPORT)]);
+        let p = prepare(&base, &perf, &tmp.path().join("b"), &with_business(file)).unwrap();
+        let logo = new_input(&p.run_dir).logo.unwrap();
+        assert_eq!(Path::new(&logo), p.run_dir.join("input/mark.png"));
+        assert!(Path::new(&logo).is_file());
     }
 
     #[test]

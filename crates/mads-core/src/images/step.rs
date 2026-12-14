@@ -49,6 +49,8 @@ pub fn model_prompt(brief_prompt: &str, has_reference: bool, palette: Option<&st
 pub struct ImageStepConfig {
     /// `google-ads/editor/`: the CSV and the `images/` folder live here.
     pub dir: PathBuf,
+    /// The run's `input/` folder, where a logo stored with a relative path is looked for by name.
+    pub input_dir: PathBuf,
     /// Saved after every new image, so an interrupted run keeps what it paid for.
     pub workspace_path: Option<PathBuf>,
     pub model: Option<Arc<dyn ImageModel>>,
@@ -134,17 +136,39 @@ fn plan_jobs(campaigns: &mut [Campaign], input: &Input, dir: &Path) -> (Vec<Job>
     (jobs, reused)
 }
 
-fn copy_logo(input: &Input, dir: &Path) -> Result<(), String> {
-    let (Some(src), Some(rel)) = (input.logo.as_deref(), logo_rel_path(input)) else {
+/// The logo file. A path that exists is used as stored. An older run stored it relative to the
+/// folder it ran in, so a relative path that is gone is looked for by name in the run's input folder.
+pub fn find_logo(stored: &str, input_dir: &Path) -> Result<PathBuf, String> {
+    let path = Path::new(stored);
+    if path.exists() {
+        return Ok(path.to_path_buf());
+    }
+    let named = path
+        .file_name()
+        .filter(|_| path.is_relative())
+        .map(|name| input_dir.join(name));
+    match named {
+        Some(found) if found.exists() => Ok(found),
+        Some(found) => Err(format!(
+            "cannot find the logo: looked at {stored} and {}",
+            found.display()
+        )),
+        None => Err(format!("cannot find the logo: looked at {stored}")),
+    }
+}
+
+fn copy_logo(input: &Input, dir: &Path, input_dir: &Path) -> Result<(), String> {
+    let (Some(stored), Some(rel)) = (input.logo.as_deref(), logo_rel_path(input)) else {
         return Ok(());
     };
+    let src = find_logo(stored, input_dir)?;
     let dest = dir.join(rel);
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    std::fs::copy(src, &dest)
+    std::fs::copy(&src, &dest)
         .map(|_| ())
-        .map_err(|e| format!("cannot copy the logo {src}: {e}"))
+        .map_err(|e| format!("cannot copy the logo {}: {e}", src.display()))
 }
 
 async fn download_references(
@@ -273,7 +297,7 @@ pub async fn run_image_step(
         result.reused = reused;
         (fair_order(jobs), input)
     };
-    if let Err(e) = copy_logo(&input, &cfg.dir) {
+    if let Err(e) = copy_logo(&input, &cfg.dir, &cfg.input_dir) {
         result.notes.push(e);
     }
     if jobs.is_empty() {
@@ -506,6 +530,7 @@ mod tests {
     fn cfg(dir: &Path, model: Arc<dyn ImageModel>) -> ImageStepConfig {
         ImageStepConfig {
             dir: dir.to_path_buf(),
+            input_dir: dir.join("input"),
             workspace_path: None,
             model: Some(model),
             max_new: 10,
@@ -661,6 +686,7 @@ mod design_tests {
         let model = Arc::new(Prompts(StdMutex::new(Vec::new())));
         let cfg = ImageStepConfig {
             dir: dir.path().to_path_buf(),
+            input_dir: dir.path().join("input"),
             workspace_path: None,
             model: Some(model.clone()),
             max_new: 5,
@@ -789,6 +815,7 @@ mod cap_tests {
         let dir = tempfile::tempdir().unwrap();
         let cfg = ImageStepConfig {
             dir: dir.path().to_path_buf(),
+            input_dir: dir.path().join("input"),
             workspace_path: None,
             model: Some(Arc::new(SolidImageModel)),
             max_new: 3,
@@ -807,5 +834,56 @@ mod cap_tests {
             "the big group kept only what it got"
         );
         assert_eq!(groups[0].images.len(), 2);
+    }
+
+    #[test]
+    fn find_logo_returns_a_path_that_exists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let logo = tmp.path().join("logo.png");
+        std::fs::write(&logo, b"png").unwrap();
+        let found = find_logo(&logo.display().to_string(), &tmp.path().join("input")).unwrap();
+        assert_eq!(found, logo);
+    }
+
+    #[test]
+    fn find_logo_looks_for_a_relative_path_by_name_in_the_input_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let input = tmp.path().join("input");
+        std::fs::create_dir_all(&input).unwrap();
+        std::fs::write(input.join("logo.png"), b"png").unwrap();
+        let found = find_logo("out/elsewhere/input/logo.png", &input).unwrap();
+        assert_eq!(found, input.join("logo.png"));
+    }
+
+    #[test]
+    fn find_logo_names_both_places_when_it_finds_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let input = tmp.path().join("input");
+        let err = find_logo("out/elsewhere/input/logo.png", &input).unwrap_err();
+        assert!(err.contains("out/elsewhere/input/logo.png"), "{err}");
+        assert!(
+            err.contains(&input.join("logo.png").display().to_string()),
+            "{err}"
+        );
+        let abs = tmp.path().join("gone.png").display().to_string();
+        let err = find_logo(&abs, &input).unwrap_err();
+        assert!(err.contains(&abs), "{err}");
+    }
+
+    #[test]
+    fn copy_logo_falls_back_to_the_input_folder_for_a_relative_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let input_dir = tmp.path().join("input");
+        std::fs::create_dir_all(&input_dir).unwrap();
+        std::fs::write(input_dir.join("logo.png"), b"png").unwrap();
+        let mut input = crate::testutil::input();
+        input.logo = Some("out/old/input/logo.png".into());
+        let dir = tmp.path().join("editor");
+        copy_logo(&input, &dir, &input_dir).unwrap();
+        assert_eq!(std::fs::read(dir.join("images/logo.png")).unwrap(), b"png");
+        input.logo = Some("out/old/input/other.png".into());
+        let err = copy_logo(&input, &dir, &input_dir).unwrap_err();
+        assert!(err.contains("out/old/input/other.png"), "{err}");
+        assert!(err.contains("other.png"), "{err}");
     }
 }

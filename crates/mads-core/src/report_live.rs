@@ -17,8 +17,29 @@ use crate::{
 
 const LISTED: usize = 10;
 
+/// Where the input of the run came from when `--business` replaced the base run's, and what changed.
+fn business_file(md: &mut String, p: &Performance) {
+    let Some(file) = &p.business_file else {
+        return;
+    };
+    let _ = writeln!(
+        md,
+        "## Business file\n\nThe input of this run came from `{file}`.\n"
+    );
+    if p.business_changes.is_empty() {
+        md.push_str("No top level key changed against the base run.\n\n");
+        return;
+    }
+    md.push_str("Changed against the base run:\n\n");
+    for change in &p.business_changes {
+        let _ = writeln!(md, "- {change}");
+    }
+    md.push('\n');
+}
+
 pub(crate) fn performance(md: &mut String, live: &Live) {
     let p = &live.performance;
+    business_file(md, p);
     md.push_str("## Performance data\n\n");
     if let Some(line) = scope_line(p) {
         let _ = writeln!(md, "{line}\n");
@@ -1796,6 +1817,29 @@ mod tests {
         ] {
             assert!(md.contains(needle), "missing {needle} in\n{md}");
         }
+    }
+
+    #[test]
+    fn the_business_file_section_shows_only_with_the_flag() {
+        let (mut live, _) = fixture();
+        let mut md = String::new();
+        performance(&mut md, &live);
+        assert!(!md.contains("Business file"), "{md}");
+        live.performance.business_file = Some("new/business.toml".into());
+        live.performance.business_changes = vec!["goal: sales to leads".into()];
+        let mut md = String::new();
+        performance(&mut md, &live);
+        for needle in [
+            "## Business file",
+            "came from `new/business.toml`",
+            "- goal: sales to leads",
+        ] {
+            assert!(md.contains(needle), "missing {needle} in\n{md}");
+        }
+        live.performance.business_changes.clear();
+        let mut md = String::new();
+        performance(&mut md, &live);
+        assert!(md.contains("No top level key changed"), "{md}");
     }
 
     #[test]

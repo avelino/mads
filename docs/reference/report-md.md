@@ -22,18 +22,19 @@ Every report has one status line under the title. The status comes from the exit
 | 2 | Title and run line | Always. The title is `mads report: <business name>`. The line holds run id, date, provider and model (`default` when none is set). |
 | 3 | Status line | Always. |
 | 4 | Summary | Always. |
-| 5 | Performance data | `mads optimize` runs only. |
-| 6 | Drift since the last run | `mads optimize` runs with drift to report. It is written right after Performance data. |
-| 7 | Budget and bids | Always. |
-| 8 | Strategy | The run follows a strategy. |
-| 9 | Changes | `mads optimize` runs only. |
-| 10 | Validation | Always. |
-| 11 | URL check | Always. |
-| 12 | Restricted categories | `business.toml` lists a restricted category. |
-| 13 | Images | The account has a campaign that is not Search. |
-| 14 | Usage | Always. |
-| 15 | How to import | Always. |
-| 16 | After launch | Always. |
+| 5 | Business file | `mads optimize --business` runs only. It is written right before Performance data. |
+| 6 | Performance data | `mads optimize` runs only. |
+| 7 | Drift since the last run | `mads optimize` runs with drift to report. It is written right after Performance data. |
+| 8 | Budget and bids | Always. |
+| 9 | Strategy | The run follows a strategy. |
+| 10 | Changes | `mads optimize` runs only. |
+| 11 | Validation | Always. |
+| 12 | URL check | Always. |
+| 13 | Restricted categories | `business.toml` lists a restricted category. |
+| 14 | Images | The account has a campaign that is not Search. |
+| 15 | Usage | Always. |
+| 16 | How to import | Always. |
+| 17 | After launch | Always. |
 
 ## Import notice
 
@@ -52,6 +53,10 @@ One row per campaign.
 | Bidding | `Manual CPC`, `Maximize clicks` or `Maximize conversions`. |
 | Groups | Ad groups plus asset groups. |
 | Keywords | Keywords across all ad groups. |
+
+## Business file
+
+A short section for `mads optimize --business <TOML>`. It says the input of the run came from that path and lists the top level keys that differ from the input of the base run: `goal`, `budget` (daily, max CPC and the targets), `strategy` (added, removed or changed), the number of catalog rows and the apps. When none differs, it says so. A run without `--business` has no such section.
 
 ## Performance data
 

@@ -171,9 +171,17 @@ pub struct OptimizeArgs {
     /// business.toml, or any TOML file with a `[guardrails]` table: the limits the plan may not
     /// cross (a daily cap for the whole account, campaigns that get no budget raise, locked budgets,
     /// locked final URLs and networks). It replaces the guardrails of the base run, which has the ones
-    /// business.toml had when it was generated. Without it they stay.
+    /// business.toml had when it was generated. Without it they stay. It also replaces the
+    /// `[guardrails]` of --business.
     #[arg(long, value_name = "TOML")]
     pub guardrails: Option<PathBuf>,
+    /// A newer business.toml, loaded like `mads generate` loads it (catalog, strategy, logo and apps
+    /// are read relative to the file). It is the input of the new run in place of the one the base
+    /// run kept, while the account of the base run stays the baseline and its scope stays. The
+    /// flags above still win over it. A file with no `[guardrails]` keeps the base run's. A bad file
+    /// exits 2 before a run directory exists.
+    #[arg(long, value_name = "TOML")]
+    pub business: Option<PathBuf>,
     #[command(flatten)]
     pub run: RunArgs,
 }

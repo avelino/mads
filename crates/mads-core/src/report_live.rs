@@ -135,6 +135,11 @@ fn drift(md: &mut String, d: &Drift) {
     for line in d.lines() {
         let _ = writeln!(md, "- {line}");
     }
+    if !d.ads.is_empty() {
+        md.push_str(
+            "\nAn ad listed on another page is the ad that runs. The pauses of this import target it, not the exported one. It may also be an older ad the last import left next to the new one.\n",
+        );
+    }
     md.push('\n');
 }
 
@@ -1948,6 +1953,30 @@ mod tests {
     }
 
     #[test]
+    fn an_ad_on_another_page_is_drift_in_the_report() {
+        let (mut live, _) = fixture();
+        live.performance.drift = Drift {
+            ads: vec![crate::perf::AdDrift {
+                campaign: "Feed".into(),
+                group: "Discover".into(),
+                exported_url: "https://example.com/app".into(),
+                live_url: "https://example.com/news".into(),
+                ad_type: "Demand Gen video ad".into(),
+            }],
+            ..Default::default()
+        };
+        let mut md = String::new();
+        performance(&mut md, &live);
+        for needle in [
+            "## Drift since the last run",
+            "- Feed / Discover: Demand Gen video ad runs on https://example.com/news, the last run exported https://example.com/app",
+            "An ad listed on another page is the ad that runs.",
+        ] {
+            assert!(md.contains(needle), "missing {needle} in\n{md}");
+        }
+    }
+
+    #[test]
     fn drift_and_what_is_paused_outside_the_run_are_in_the_report() {
         let (mut live, new) = fixture();
         let mut md = String::new();
@@ -1962,6 +1991,7 @@ mod tests {
                     now: 150.0,
                 },
             }],
+            ads: Vec::new(),
             account_budget_pct: None,
         };
         live.performance.outside = vec![crate::perf::OutsideCampaign {

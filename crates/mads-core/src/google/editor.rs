@@ -2877,6 +2877,48 @@ mod tests {
     }
 
     #[test]
+    fn a_rewrite_on_the_forced_exported_page_pauses_the_live_ads_of_another_page() {
+        let exported = "https://example.com/app";
+        let live_page = "https://example.com/news";
+        let mut base = feed_live(feed_on(exported));
+        set_live_ads(
+            &mut base,
+            vec![
+                live_ad(
+                    "1001",
+                    "Demand Gen image ad",
+                    live_page,
+                    LiveStatus::Enabled,
+                ),
+                live_ad(
+                    "1002",
+                    "Demand Gen video ad",
+                    live_page,
+                    LiveStatus::Enabled,
+                ),
+            ],
+        );
+        let mut account = feed_account(exported);
+        let unchanged = ad_rows(&account, &base);
+        assert!(paused_of(&unchanged).is_empty(), "{unchanged:?}");
+
+        account.campaigns[0].asset_groups[0].headlines = vec!["Rewritten".into()];
+        let rows = ad_rows(&account, &base);
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        let paused = paused_of(&rows);
+        assert_eq!(paused.len(), 2, "{rows:?}");
+        for row in paused {
+            assert_eq!(cell(row, "Final URL"), live_page);
+        }
+        let new = rows
+            .iter()
+            .find(|r| cell(r, "Status") == "Enabled")
+            .unwrap();
+        assert_eq!(cell(new, "Final URL"), exported);
+        assert_eq!(cell(new, "Headline 1"), "Rewritten");
+    }
+
+    #[test]
     fn a_live_asset_ad_with_the_same_texts_in_another_order_is_the_new_ad() {
         let url = "https://vinellu.com/app";
         let mut g = demand_gen().asset_groups.remove(0);

@@ -82,6 +82,7 @@ Lists what changed in the live account since the base run exported it. The cause
 | `<name>: paused, the last run exported it enabled` | Paused by hand. |
 | `<name>: removed in Google Ads` | Deleted live. |
 | `<name>: enabled, the last run dropped it and exported it paused` | Enabled by hand. |
+| `<campaign> / <group>: <ad type> runs on <live url>, the last run exported <exported url>` | An enabled ad of the group runs on another page than the exported one. |
 | `the daily budgets of the enabled campaigns add up to <n>% of the daily budget of this run` | Total budget gap. |
 
 ## Budget and bids

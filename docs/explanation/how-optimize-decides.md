@@ -131,10 +131,11 @@ After an import the account keeps changing. Google Ads can apply recommendations
 - **Paused.** A campaign the base run exported enabled is paused in the account. A campaign exported paused because of `export.status` is not flagged while it stays paused.
 - **Removed.** A campaign of the base run is removed in the account, whatever status it was exported with.
 - **Enabled again.** A campaign the base run dropped, and so exported paused, is enabled in the account.
+- **Ad on another page.** An enabled ad of a kept ad group or asset group runs on another final URL than the one the base run exported for that group. The Ads report is the source, so without it nothing is checked. App ads have no final URL and are skipped. A group gets one entry per page and ad type, so an image ad and a video ad on the same page count twice. An old ad the last import left next to a new one shows up here too.
 
 mads also adds up the daily budgets of every enabled campaign of the account, in the run or not, and warns when the total is more than 20 percent above the daily budget of the new run.
 
-The plan is told that budgets moved outside mads, so it plans from the live ones. It is also told that a campaign paused or removed there still comes back enabled if it keeps it, so it should keep it only if it is worth the money.
+The plan is told that budgets moved outside mads, so it plans from the live ones. It is also told that a campaign paused or removed there still comes back enabled if it keeps it, so it should keep it only if it is worth the money. For an ad on another page it is told that the live ad is what runs and that any pause must target it, never the exported ad. In a Demand Gen group the pause rows already name the live ads, and they are written only when the plan rewrites the ad. A group forced to its exported page with `guardrails.final_url_set` is no different: a rewrite pauses the live ads, and an unchanged ad leaves them running.
 
 A bid strategy changed outside mads is never overwritten. The import leaves it as it is, and under an automatic strategy the ad group CPCs of the run are not in use.
 

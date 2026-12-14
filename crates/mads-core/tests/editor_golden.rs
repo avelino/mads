@@ -14,7 +14,9 @@ type Row = BTreeMap<String, String>;
 
 fn input() -> Input {
     Input {
+        campaign_negatives: Vec::new(),
         business: Business {
+            third_party_terms: Vec::new(),
             name: "Vinellu".into(),
             url: "https://vinellu.com".into(),
             language: "pt-BR".into(),

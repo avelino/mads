@@ -51,6 +51,8 @@ Businesses that do not sell what people search for (an app, a guide, a review or
 
 Brand terms and competitor names are added as negatives to the other campaigns automatically. Do not add them.
 
+When `get_brief` has `required_negatives`, the advertiser requires them on this campaign. They are already campaign negatives and `set_campaign_negatives` adds them back, so you cannot drop them. Never write a keyword they block: the tools refuse it with `E09`. A keyword that contains a term of the `avoid` list is refused too, with `E50`.
+
 ## Ads
 
 Each ad has 15 headlines and 4 descriptions: the ad group's own texts first, then the brand kit in its order. `rsa_needed` in `get_brief` says how many specific headlines and descriptions each ad group needs to get there. `upsert_ad_group` refuses an ad with fewer with `E34` and says how many are missing: write more specific texts that differ from the kit.
@@ -66,7 +68,7 @@ Each ad has 15 headlines and 4 descriptions: the ad group's own texts first, the
 - `path1` and `path2` (at most 15 characters each) reflect the category and the entity. Leave them empty when unsure.
 - An ad group with several entities lands on a list page. Write about the theme, and never promise one item ("this label", "this model") that the page does not open on.
 - Write all text in the business language. Respect the `avoid` list.
-- Do not put a third-party trademark in ad text unless the entity is the thing being reviewed or sold. The tools warn about it.
+- Do not put a third-party trademark in ad text unless the entity is the thing being reviewed or sold. The tools warn about it. The names in `business.third_party_terms` are products the advertiser may cite: use one only when the ad really refers to that product (`W01` still warns).
 
 ## Bids
 

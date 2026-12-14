@@ -395,6 +395,7 @@ mod tests {
 
     fn input() -> Input {
         Input {
+            campaign_negatives: Vec::new(),
             logo: None,
             formats: Vec::new(),
             design: String::new(),
@@ -404,6 +405,7 @@ mod tests {
             google_ads: Default::default(),
             guardrails: Default::default(),
             business: Business {
+                third_party_terms: Vec::new(),
                 name: "Acme".into(),
                 url: "https://acme.com".into(),
                 language: "en-US".into(),

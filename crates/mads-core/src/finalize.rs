@@ -238,6 +238,7 @@ mod tests {
             })
             .collect();
         Input {
+            campaign_negatives: Vec::new(),
             logo: None,
             formats: Vec::new(),
             design: String::new(),
@@ -247,6 +248,7 @@ mod tests {
             google_ads: Default::default(),
             guardrails: Default::default(),
             business: Business {
+                third_party_terms: Vec::new(),
                 name: "Vinellu".into(),
                 url: "https://vinellu.com".into(),
                 language: "pt-BR".into(),

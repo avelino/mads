@@ -76,6 +76,7 @@ No arguments. Returns the business, the budget and the rules every tool enforces
 | `strategy` | Only with a campaign strategy. `name`, `intent`, `min_share`, `product_ids`, `prose`. |
 | `research` | Only when `business.toml` has research notes. The Markdown text. |
 | `required_formats` | Only when `[campaigns] formats` is set. |
+| `required_negatives` | Only when `[campaigns] negatives` is set. `text` and `match_type` of each negative every Search campaign carries. |
 | `live_account`, `performance` | Only in `mads optimize`. See below. |
 
 The `reason` of `image_campaigns` and `app_campaigns` is one of these.
@@ -242,6 +243,7 @@ No arguments.
 | `built_ad_groups` | `name`, `keywords`, `negatives`, `default_cpc` of each group already saved. |
 | `rsa_needed` | `specific_headlines` and `specific_descriptions`, the fewest specific texts each ad group writes so that the brand kit completes its ad to 15 and 4. A kit of 10 headlines and 3 descriptions gives 5 and 1. Never under 3 and 1. |
 | `campaign_negatives` | The campaign level negatives. |
+| `required_negatives` | Only for a Search campaign, and only when `[campaigns] negatives` is set. They are already in `campaign_negatives`. |
 | `assets_set` | `true` once `set_assets` succeeded. |
 | `group_only` | Only in a `--only-group` run, for a campaign that is in only for some groups: a line that says to skip `set_campaign_negatives` and `set_assets`. |
 | `rules` | As in `get_business`. |
@@ -323,15 +325,15 @@ mads expands the keywords, merges the RSA with the brand kit, validates the ad g
 {"ad_group": "marca-vinellu", "keywords": 8, "negatives": 0, "merged_headlines": 15, "merged_descriptions": 4}
 ```
 
-Codes: `E01`, `E02`, `E03`, `E04`, `E05`, `E07`, `E08`, `E09`, `E11`, `E12`, `E13`, `E14`, `E22`, `E23`, `E26`, `E34`, `E35`, `E36`, `E37`, `E38`, `E39`, `E46`. Warnings `W01`, `W02`, `W03`, `W04`, `W09`, `W15`. In `mads optimize` also `LIVE_DETAIL`, `E28` and `W10`. Only issues on this ad group are reported.
+Codes: `E01`, `E02`, `E03`, `E04`, `E05`, `E07`, `E08`, `E09`, `E11`, `E12`, `E13`, `E14`, `E22`, `E23`, `E26`, `E34`, `E35`, `E36`, `E37`, `E38`, `E39`, `E46`, `E50`. Warnings `W01`, `W02`, `W03`, `W04`, `W09`, `W15`. In `mads optimize` also `LIVE_DETAIL`, `E28` and `W10`. Only issues on this ad group are reported.
 
 ### set_campaign_negatives
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `negatives` | array of `{"text", "match"}` | yes | Replaces the campaign-level list. 0 to 100. |
+| `negatives` | array of `{"text", "match"}` | yes | Replaces the campaign-level list. 0 to 100. The negatives from `[campaigns] negatives` are added back, so the list cannot drop them. |
 
-Result `{"negatives": 8}`. Codes: `E01`, `E02`, `E08`, `E09`, `E13`, `E47`. `E09` fires when a negative blocks a keyword already built in the campaign. `E47` fires in a `--only-group` run for a campaign that is in only for some groups.
+Result `{"negatives": 8}`. Codes: `E01`, `E02`, `E08`, `E09`, `E13`, `E47`, `E49`. `E09` fires when a negative blocks a keyword already built in the campaign. `E49` cannot fire from the tool's own list, because the required negatives are added first. `E47` fires in a `--only-group` run for a campaign that is in only for some groups.
 
 ### set_assets
 

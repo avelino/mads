@@ -1,11 +1,19 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use mads_core::web::Web;
-use reqwest::{Client, redirect::Policy};
+use mads_core::web::{UrlStatus, Web};
+use reqwest::{
+    Client,
+    header::{ACCEPT, ALLOW, USER_AGENT},
+    redirect::Policy,
+};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_REDIRECTS: usize = 5;
+const URL_CHECK_ACCEPT: &str = "text/html,application/xhtml+xml,*/*;q=0.8";
+/// Some pages answer only what looks like a browser. Sent on the URL check alone, never on photo
+/// downloads. Bump the version now and then so the string does not look stale.
+const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 
 /// HTTP access for URL checks.
 pub struct WebClient {
@@ -29,10 +37,18 @@ impl WebClient {
 
 #[async_trait]
 impl Web for WebClient {
-    /// GET, redirects followed, the body is never read.
-    async fn check_url(&self, url: &str) -> Result<u16, String> {
-        match self.client.get(url).send().await {
-            Ok(resp) => Ok(resp.status().as_u16()),
+    /// GET with browser headers, redirects followed, the body is never read.
+    async fn check_url(&self, url: &str) -> Result<UrlStatus, String> {
+        let request = self
+            .client
+            .get(url)
+            .header(ACCEPT, URL_CHECK_ACCEPT)
+            .header(USER_AGENT, BROWSER_UA);
+        match request.send().await {
+            Ok(resp) => Ok(UrlStatus {
+                code: resp.status().as_u16(),
+                allow: resp.headers().contains_key(ALLOW),
+            }),
             Err(e) => Err(e.to_string()),
         }
     }
@@ -74,11 +90,57 @@ mod tests {
 
     use super::*;
 
-    async fn status(server: &MockServer, p: &str) -> Result<u16, String> {
+    async fn check(server: &MockServer, p: &str) -> Result<UrlStatus, String> {
         WebClient::new()
             .unwrap()
             .check_url(&format!("{}{p}", server.uri()))
             .await
+    }
+
+    async fn status(server: &MockServer, p: &str) -> Result<u16, String> {
+        check(server, p).await.map(|s| s.code)
+    }
+
+    #[tokio::test]
+    async fn the_check_sends_the_browser_accept_and_user_agent() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/page"))
+            .and(|req: &wiremock::Request| {
+                req.headers
+                    .get("accept")
+                    .is_some_and(|v| v == URL_CHECK_ACCEPT)
+            })
+            .and(|req: &wiremock::Request| {
+                req.headers
+                    .get("user-agent")
+                    .is_some_and(|v| v == BROWSER_UA)
+            })
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        assert_eq!(status(&server, "/page").await, Ok(200));
+    }
+
+    #[tokio::test]
+    async fn reports_the_allow_header_of_a_405() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/post-only"))
+            .respond_with(ResponseTemplate::new(405).insert_header("allow", "POST"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/bare"))
+            .respond_with(ResponseTemplate::new(405))
+            .mount(&server)
+            .await;
+        let with = UrlStatus {
+            code: 405,
+            allow: true,
+        };
+        assert_eq!(check(&server, "/post-only").await, Ok(with));
+        assert_eq!(check(&server, "/bare").await, Ok(405.into()));
     }
 
     #[tokio::test]

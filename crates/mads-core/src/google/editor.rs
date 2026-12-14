@@ -2877,7 +2877,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rewrite_on_the_forced_exported_page_pauses_the_live_ads_of_another_page() {
+    fn a_rewrite_on_the_forced_exported_page_pauses_the_live_image_ad_of_another_page() {
         let exported = "https://example.com/app";
         let live_page = "https://example.com/news";
         let mut base = feed_live(feed_on(exported));
@@ -2904,12 +2904,17 @@ mod tests {
 
         account.campaigns[0].asset_groups[0].headlines = vec!["Rewritten".into()];
         let rows = ad_rows(&account, &base);
-        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert_eq!(rows.len(), 2, "{rows:?}");
         let paused = paused_of(&rows);
-        assert_eq!(paused.len(), 2, "{rows:?}");
-        for row in paused {
-            assert_eq!(cell(row, "Final URL"), live_page);
-        }
+        assert_eq!(paused.len(), 1, "{rows:?}");
+        assert_eq!(cell(paused[0], "Ad type"), "Demand Gen image ad");
+        assert_eq!(cell(paused[0], "Final URL"), live_page);
+        assert!(
+            paused
+                .iter()
+                .all(|r| cell(r, "Ad type") != "Demand Gen video ad"),
+            "{rows:?}"
+        );
         let new = rows
             .iter()
             .find(|r| cell(r, "Status") == "Enabled")

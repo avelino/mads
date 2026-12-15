@@ -238,7 +238,8 @@ pub struct RunArgs {
 /// Which Google Ads file set `generate`, `optimize` and `export` write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Layout {
-    /// Files 1 to 5 in `google-ads/bulk/` and `editor/account.csv`.
+    /// Files 1 to 5 in `google-ads/bulk/`, `editor/account.csv` and, when an App or Demand Gen ad
+    /// is replaced, `editor/pause-old-ads.csv`.
     Bulk,
     /// The Search automation package in `google-ads/automation/`, saved locally for Google Sheets.
     DriveFolders,

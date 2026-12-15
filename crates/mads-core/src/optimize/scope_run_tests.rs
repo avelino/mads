@@ -7,7 +7,7 @@ use super::*;
 use crate::{
     google::{
         AdGroup, AssetGroup, BidStrategy, BrandKit, Campaign, CampaignKind, Cents, Intent, Keyword,
-        MatchType, Rsa, export_csvs, export_editor_live, read_editor,
+        MatchType, Rsa, export_csvs, export_editor_live, export_editor_pauses, read_editor,
     },
     input::{App, AppStore},
     testutil,
@@ -370,8 +370,15 @@ fn export_with(account: Account, o: &Overrides) -> (Rows, Vec<String>) {
         }
     }
     let live = ws.live.as_ref();
-    let editor = export_editor_live(&ws.input, &ws.account, live).unwrap();
-    let rows = read_editor(&editor.bytes).unwrap();
+    // Both Editor files: the pause of a replaced Demand Gen ad is in the second one.
+    let rows: Rows = [
+        export_editor_live(&ws.input, &ws.account, live),
+        export_editor_pauses(&ws.input, &ws.account, live),
+    ]
+    .into_iter()
+    .flatten()
+    .flat_map(|f| read_editor(&f.bytes).unwrap())
+    .collect();
     let bulk = export_csvs(&ws.input, &ws.account, live)
         .unwrap()
         .into_iter()

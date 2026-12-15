@@ -2,7 +2,7 @@ use crate::{
     events::{Event, EventSink},
     google::{
         Account, CsvFile, ExportError, ExportLayout, Issue, Rules, automation_warnings,
-        export_automation, export_csvs, export_editor_live,
+        export_automation, export_csvs, export_editor_live, export_editor_pauses,
     },
     input::Input,
     perf::Live,
@@ -51,7 +51,7 @@ pub struct ExportOpts {
     pub layout: ExportLayout,
 }
 
-/// Bulk upload files 1 to 5 (in `bulk/`) for Search, then the Editor file for image campaigns.
+/// Bulk upload files 1 to 5 (in `bulk/`) for Search, then the Editor file for image campaigns and, when it replaces App or Demand Gen ads, the file that pauses the old ones.
 fn export_all(
     input: &Input,
     account: &Account,
@@ -59,6 +59,7 @@ fn export_all(
 ) -> Result<Vec<CsvFile>, ExportError> {
     let mut files = export_csvs(input, account, live)?;
     files.extend(export_editor_live(input, account, live));
+    files.extend(export_editor_pauses(input, account, live));
     Ok(files)
 }
 

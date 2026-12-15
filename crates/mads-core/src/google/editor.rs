@@ -28,6 +28,8 @@ use crate::{
 
 /// Path of the file under the platform directory.
 pub const EDITOR_FILE: &str = "editor/account.csv";
+/// The Paused rows of a replaced App or Demand Gen ad, imported after the new ad posts.
+pub const PAUSE_FILE: &str = "editor/pause-old-ads.csv";
 
 const ACTIVE: &str = "Enabled";
 const PAUSED: &str = "Paused";
@@ -239,7 +241,8 @@ pub(crate) enum Dropped<'a> {
     /// page and texts they run on. Empty when the reports have no ad for the group: the paused
     /// row then names the ad of the baseline, unless `kept` has ads. `kept` holds the live Demand
     /// Gen ads the Editor file cannot write (video, carousel): they keep serving with no row.
-    /// Empty for App. An empty `live` with a non-empty `kept` pauses nothing.
+    /// Empty for App. An empty `live` with a non-empty `kept` pauses nothing. The paused rows go
+    /// to `PAUSE_FILE`, not to the Editor file.
     AssetAd {
         campaign: &'a Campaign,
         group: &'a AssetGroup,
@@ -679,6 +682,30 @@ fn is_new_asset_ad(ad: &AdPerf, new: &AssetGroup) -> bool {
         && texts(&ad.descriptions) == own(&new.descriptions)
 }
 
+/// The live Demand Gen video ads in `kept` that were built from one of the `live` ads that the
+/// import pauses: the same headlines and descriptions, in any order, and not empty. Editor matches
+/// the pause by content, so the video ad is likely paused with its image ad.
+pub(crate) fn dependent_videos<'a>(live: &[&AdPerf], kept: &[&'a AdPerf]) -> Vec<&'a AdPerf> {
+    let texts = |v: &[AdText]| {
+        let mut t: Vec<String> = v.iter().map(|t| normalize(&t.text)).collect();
+        t.sort();
+        t
+    };
+    let same_texts = |a: &AdPerf, b: &AdPerf| {
+        texts(&a.headlines) == texts(&b.headlines)
+            && texts(&a.descriptions) == texts(&b.descriptions)
+    };
+    kept.iter()
+        .copied()
+        .filter(|v| {
+            !v.headlines.is_empty()
+                && editor_asset_ad_type(CampaignKind::DemandGen, &v.ad_type)
+                    == "Demand Gen video ad"
+                && live.iter().any(|l| same_texts(l, v))
+        })
+        .collect()
+}
+
 /// A report ad is the ad the baseline exported when its headlines are the same, each with the
 /// same pin, and, if the report lists descriptions, so are they. It must also run on the page the
 /// group exported (`url`), unless the report has no URL for it. The Ads report has no path
@@ -1093,12 +1120,8 @@ impl Ctx<'_> {
                         };
                         self.rsa_row(campaign, group, url, &live_rsa(ad), PAUSED)
                     }
-                    Dropped::AssetAd {
-                        campaign,
-                        group,
-                        live,
-                        kept,
-                    } => return self.asset_ad_pauses(campaign, group, (&live, &kept)),
+                    // Deferred to `PAUSE_FILE`: the new ad has no pictures until Editor attaches them.
+                    Dropped::AssetAd { .. } => return Vec::new(),
                 }]
             })
             .collect();
@@ -1115,6 +1138,26 @@ impl Ctx<'_> {
                 .set("Budget type", "Daily")
         }));
         rows
+    }
+
+    /// The Paused rows of the replaced App and Demand Gen ads, for `PAUSE_FILE`.
+    fn deferred_pauses(&self, new: &Account) -> Vec<Row> {
+        let Some(live) = self.live else {
+            return Vec::new();
+        };
+        dropped_items(live, &self.input.guardrails, new)
+            .into_iter()
+            .filter_map(|d| match d {
+                Dropped::AssetAd {
+                    campaign,
+                    group,
+                    live,
+                    kept,
+                } => Some(self.asset_ad_pauses(campaign, group, (&live, &kept))),
+                _ => None,
+            })
+            .flatten()
+            .collect()
     }
 
     fn in_group(&self, c: &Campaign, group: &str) -> Row {
@@ -1451,12 +1494,34 @@ pub fn export_editor(input: &Input, account: &Account) -> Option<CsvFile> {
 }
 
 /// The Editor file of an account that replaces a live one: campaigns already live keep their
-/// status, and what the live account has that this one dropped is paused.
+/// status, and what the live account has that this one dropped is paused. The pause of a replaced
+/// App or Demand Gen ad is not here: see `export_editor_pauses`.
 pub fn export_editor_live(
     input: &Input,
     account: &Account,
     live: Option<&Live>,
 ) -> Option<CsvFile> {
+    let (cols, main, _) = editor_parts(input, account, live)?;
+    Some(editor_sheet(EDITOR_FILE, &cols, main))
+}
+
+/// The Paused rows of every replaced App or Demand Gen ad, in a second file with the columns of
+/// the Editor file. The old ad stays enabled until the new one posts with its pictures, which
+/// Editor does not take from a CSV. None when there is no such ad to pause.
+pub fn export_editor_pauses(
+    input: &Input,
+    account: &Account,
+    live: Option<&Live>,
+) -> Option<CsvFile> {
+    let (cols, _, deferred) = editor_parts(input, account, live)?;
+    (!deferred.is_empty()).then(|| editor_sheet(PAUSE_FILE, &cols, deferred))
+}
+
+type EditorParts = (Vec<String>, Vec<Row>, Vec<Row>);
+
+/// The header, the rows of `EDITOR_FILE` and the rows of `PAUSE_FILE`. The extra columns are
+/// worked out from both sets, so the two files share one header.
+fn editor_parts(input: &Input, account: &Account, live: Option<&Live>) -> Option<EditorParts> {
     if account.campaigns.is_empty() {
         return None;
     }
@@ -1473,22 +1538,21 @@ pub fn export_editor_live(
     if ctx.has_in_app_goal(account) {
         cols.extend(IN_APP_COLUMNS.map(String::from));
     }
-    let rows: Vec<Row> = account
+    let main: Vec<Row> = account
         .campaigns
         .iter()
         .flat_map(|c| ctx.rows_of(c))
         .chain(ctx.dropped(account))
         .collect();
-    if rows.iter().any(|r| r.0.contains_key(CPC_CAP_COLUMN)) {
+    let deferred = ctx.deferred_pauses(account);
+    let all = || main.iter().chain(&deferred);
+    if all().any(|r| r.0.contains_key(CPC_CAP_COLUMN)) {
         cols.push(CPC_CAP_COLUMN.into());
     }
-    if rows
-        .iter()
-        .any(|r| r.0.keys().any(|k| k.ends_with(" position")))
-    {
+    if all().any(|r| r.0.keys().any(|k| k.ends_with(" position"))) {
         cols.extend(position_columns());
     }
-    Some(editor_sheet(EDITOR_FILE, &cols, rows))
+    Some((cols, main, deferred))
 }
 
 /// UTF-16 LE with a BOM, tab separated, LF. The same writer `editor_columns` feeds.
@@ -2733,10 +2797,15 @@ mod tests {
         account: &Account,
         base: &Live,
     ) -> Vec<BTreeMap<String, String>> {
-        let file = export_editor_live(input, account, Some(base)).unwrap();
-        read_editor(&file.bytes)
-            .unwrap()
+        // Both files: the pause of a replaced App or Demand Gen ad is in the second one.
+        let files = [
+            export_editor_live(input, account, Some(base)),
+            export_editor_pauses(input, account, Some(base)),
+        ];
+        files
             .into_iter()
+            .flatten()
+            .flat_map(|f| read_editor(&f.bytes).unwrap())
             .filter(|r| r.contains_key("Ad type"))
             .collect()
     }
@@ -4536,5 +4605,128 @@ mod tests {
                 .any(|r| cell(r, "Campaign") == "Shop" && cell(r, "Campaign Status") == "Paused"),
             "{rows:?}"
         );
+    }
+
+    fn status_rows(file: &CsvFile) -> Vec<BTreeMap<String, String>> {
+        read_editor(&file.bytes).unwrap()
+    }
+
+    /// `comunidade_base` where the video ad 1002 runs the texts of the image ad 1001.
+    fn video_built_from_the_image_ad() -> Live {
+        let mut base = comunidade_base();
+        let ads = &mut base.performance.campaigns[0].ad_groups[0].ads;
+        ads[1].headlines = ads[0].headlines.clone();
+        ads[1].descriptions = ads[0].descriptions.clone();
+        base
+    }
+
+    #[test]
+    fn a_replaced_demand_gen_ad_is_paused_by_the_second_file() {
+        let base = video_built_from_the_image_ad();
+        let new = feed_account("https://vinellu.com/ofertas");
+        let input = crate::testutil::input();
+        let main = export_editor_live(&input, &new, Some(&base)).unwrap();
+        assert_eq!(main.name, EDITOR_FILE);
+        let in_main = status_rows(&main);
+        assert!(
+            in_main
+                .iter()
+                .all(|r| !(cell(r, "Status") == "Paused" && r.contains_key("Ad type"))),
+            "{in_main:?}"
+        );
+        assert!(in_main.iter().any(|r| cell(r, "Status") == "Enabled"));
+        let later = export_editor_pauses(&input, &new, Some(&base)).unwrap();
+        assert_eq!(later.name, PAUSE_FILE);
+        assert_eq!(header_of(&later), header_of(&main));
+        let rows = status_rows(&later);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(cell(&rows[0], "Status"), "Paused");
+        assert_eq!(cell(&rows[0], "Ad type"), "Demand Gen image ad");
+        assert_eq!(cell(&rows[0], "Headline 1"), "Comunidade H1001");
+    }
+
+    #[test]
+    fn a_replaced_app_ad_is_paused_by_the_second_file() {
+        let mut base = app_base(&["Velho"]);
+        set_live_ads_of(
+            &mut base,
+            "Catalogo",
+            vec![live_ad("1001", "App ad", "", LiveStatus::Enabled)],
+        );
+        let new = app_account(&["Novo"]);
+        let input = crate::testutil::input();
+        let main = export_editor_live(&input, &new, Some(&base)).unwrap();
+        assert!(
+            status_rows(&main)
+                .iter()
+                .all(|r| cell(r, "Status") != "Paused")
+        );
+        let rows = status_rows(&export_editor_pauses(&input, &new, Some(&base)).unwrap());
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(cell(&rows[0], "Ad type"), "App ad for installs");
+        assert_eq!(cell(&rows[0], "Status"), "Paused");
+    }
+
+    #[test]
+    fn search_ad_pauses_stay_in_the_editor_file() {
+        let old = with_ad(&["Velho"], &[]);
+        let new = account_with(old.clone());
+        let mut base = live_of(old);
+        let ads = vec![
+            report_ad(&base, "1", None, LiveStatus::Enabled, (1_000, 100)),
+            report_ad(
+                &base,
+                "2",
+                Some(&["Outro"]),
+                LiveStatus::Enabled,
+                (2_500, 100),
+            ),
+        ];
+        put_ads(&mut base, ads);
+        let input = crate::testutil::input();
+        let main = export_editor_live(&input, &new, Some(&base)).unwrap();
+        let paused: Vec<_> = status_rows(&main)
+            .into_iter()
+            .filter(|r| cell(r, "Status") == "Paused")
+            .collect();
+        assert_eq!(paused.len(), 1, "{paused:?}");
+        assert!(export_editor_pauses(&input, &new, Some(&base)).is_none());
+    }
+
+    #[test]
+    fn a_run_that_replaces_no_asset_ad_writes_no_pause_file() {
+        let input = crate::testutil::input();
+        let base = comunidade_base();
+        let same = feed_account("https://vinellu.com");
+        assert!(export_editor_pauses(&input, &same, Some(&base)).is_none());
+        let new = feed_account("https://vinellu.com/ofertas");
+        assert!(export_editor_pauses(&input, &new, None).is_none());
+    }
+
+    #[test]
+    fn only_a_video_ad_with_the_texts_of_a_paused_image_ad_is_dependent() {
+        for (base, dependent) in [(video_built_from_the_image_ad(), 1), (comunidade_base(), 0)] {
+            let new = feed_account("https://vinellu.com/ofertas");
+            let items = dropped_items(&base, &Guardrails::default(), &new);
+            let found = items
+                .iter()
+                .find_map(|d| match d {
+                    Dropped::AssetAd { live, kept, .. } => Some((live, kept)),
+                    _ => None,
+                })
+                .expect("an asset ad item");
+            assert_eq!(found.1.len(), 1);
+            assert_eq!(dependent_videos(found.0, found.1).len(), dependent);
+        }
+    }
+
+    #[test]
+    fn a_video_ad_with_no_texts_in_the_report_is_never_dependent() {
+        let image = crate::perf::AdPerf::default();
+        let video = crate::perf::AdPerf {
+            ad_type: "Demand Gen video ad".into(),
+            ..Default::default()
+        };
+        assert!(dependent_videos(&[&image], &[&video]).is_empty());
     }
 }

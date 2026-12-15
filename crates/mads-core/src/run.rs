@@ -1683,6 +1683,7 @@ mod image_tests {
         let editor = platform.join("editor");
         std::fs::create_dir_all(&editor).unwrap();
         std::fs::write(editor.join("account.csv"), b"x").unwrap();
+        std::fs::write(editor.join("pause-old-ads.csv"), b"x").unwrap();
         remove_stale_csvs(&platform);
         assert!(
             !editor.exists(),

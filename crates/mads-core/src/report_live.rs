@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 use crate::{
     google::{
         Account, AdGroup, AssetGroup, Campaign, CampaignKind, Cents, Dropped, Keyword,
-        MAX_ENABLED_RSA, Pin, app_ad_hold, dropped_items, gone_keywords, low_texts, normalize,
-        outside_budgets, outside_to_pause, stray_in,
+        MAX_ENABLED_RSA, PAUSE_FILE, Pin, app_ad_hold, dependent_videos, dropped_items,
+        gone_keywords, low_texts, normalize, outside_budgets, outside_to_pause, stray_in,
     },
     input::{Guardrails, page_key},
     perf::{
@@ -165,6 +165,7 @@ fn drift(md: &mut String, d: &Drift) {
 }
 
 /// What the new account changes in the live one. The reasons are in Budget and bids.
+#[cfg(test)]
 pub(crate) fn changes(
     md: &mut String,
     live: &Live,
@@ -172,9 +173,24 @@ pub(crate) fn changes(
     comma: bool,
     guard: &Guardrails,
 ) {
-    md.push_str("## Changes\n\nCompared with the account that ran. Each campaign rationale and CPC reason is in Budget and bids.\n\n");
+    changes_in(md, live, account, comma, guard, true);
+}
+
+/// `deferred`: the Editor-only layout, where the pause of a replaced App or Demand Gen ad is in
+/// `PAUSE_FILE`, to import after the new ad posts. The drive-folders layout pauses no ad.
+pub(crate) fn changes_in(
+    md: &mut String,
+    live: &Live,
+    account: &Account,
+    comma: bool,
+    guard: &Guardrails,
+    deferred: bool,
+) {
+    let replaced = replaced_ads(live, guard, account, deferred);
+    md.push_str("## Changes\n\n");
+    pictures_warning(md, &replaced);
+    md.push_str("Compared with the account that ran. Each campaign rationale and CPC reason is in Budget and bids.\n\n");
     let old = &live.baseline.campaigns;
-    let replaced = replaced_ads(live, guard, account);
     for c in &account.campaigns {
         match old.iter().find(|o| same(&o.name, &c.name)) {
             None => {
@@ -237,6 +253,23 @@ pub(crate) fn changes(
     }
 }
 
+/// The warning at the top of Changes: a replaced App or Demand Gen ad posts with no pictures.
+fn pictures_warning(md: &mut String, replaced: &Replaced) {
+    if !replaced.deferred || replaced.groups.is_empty() {
+        return;
+    }
+    let names: Vec<String> = replaced
+        .groups
+        .iter()
+        .map(|(c, g)| format!("{c} / {g}"))
+        .collect();
+    let _ = writeln!(
+        md,
+        "> **Pictures first.** This run replaces the ad of these App and Demand Gen groups: {}. Google Ads Editor takes no pictures and no logo from a CSV, so each new ad fails to post until you attach them by hand in Editor (or create the ad through the Google Ads API). The old ads stay on until you import `google-ads/{PAUSE_FILE}`, the last step of How to import.\n",
+        names.join(", ")
+    );
+}
+
 /// The enabled Demand Gen video ads of the Ads report that the import does not pause, one line
 /// each. The Editor file writes no new video ad row, and it never pauses a live video ad (a
 /// replaced group lists it as `kept` in `Dropped::AssetAd`), so these keep serving as they are.
@@ -257,6 +290,7 @@ fn demand_gen_video_ads(live: &Live, account: &Account, replaced: &Replaced) -> 
                     let paused = replaced
                         .asset_live
                         .iter()
+                        .chain(&replaced.dependent)
                         .any(|(rc, rg, a)| (rc, rg) == (&key.0, &key.1) && a == ad);
                     if !paused && is_video_ad(ad) {
                         out.push(video_line(g, ad));
@@ -365,10 +399,19 @@ struct Replaced {
     asset: Vec<(String, String, String)>,
     /// The live ads of those groups, as the Editor file pauses them (`Dropped::AssetAd`).
     asset_live: Vec<(String, String, AdPerf)>,
+    /// Deferred pauses: the pause rows are in `PAUSE_FILE`, not in the Editor file.
+    deferred: bool,
+    /// The campaign and group names of each replaced App or Demand Gen ad.
+    groups: Vec<(String, String)>,
+    /// The live video ads built from a live image ad that the import pauses.
+    dependent: Vec<(String, String, AdPerf)>,
 }
 
-fn replaced_ads(live: &Live, guard: &Guardrails, account: &Account) -> Replaced {
-    let mut out = Replaced::default();
+fn replaced_ads(live: &Live, guard: &Guardrails, account: &Account, deferred: bool) -> Replaced {
+    let mut out = Replaced {
+        deferred,
+        ..Replaced::default()
+    };
     for d in dropped_items(live, guard, account) {
         let (campaign, group, state) = match d {
             Dropped::Ad {
@@ -385,7 +428,17 @@ fn replaced_ads(live: &Live, guard: &Guardrails, account: &Account) -> Replaced 
                     out.asset_live
                         .push((key.0.clone(), key.1.clone(), (*ad).clone()));
                 }
-                for line in asset_ad_lines(group, &live, &kept) {
+                out.groups.push((campaign.name.clone(), group.name.clone()));
+                let dependent = if deferred {
+                    dependent_videos(&live, &kept)
+                } else {
+                    Vec::new()
+                };
+                for ad in &dependent {
+                    out.dependent
+                        .push((key.0.clone(), key.1.clone(), (*ad).clone()));
+                }
+                for line in asset_ad_lines(group, (&live, &kept), &dependent, deferred) {
                     out.asset.push((key.0.clone(), key.1.clone(), line));
                 }
                 (campaign, group.name.as_str(), OldAd::Paused)
@@ -432,10 +485,20 @@ fn replaced_ads(live: &Live, guard: &Guardrails, account: &Account) -> Replaced 
 /// One line per live ad the import pauses, by type, page and ad id, so the operator can check the
 /// target, then one per live Demand Gen ad that stays on because the Editor file cannot write its
 /// type. With no live ad in the reports the Paused row repeats the last run's ad.
-fn asset_ad_lines(group: &AssetGroup, live: &[&AdPerf], kept: &[&AdPerf]) -> Vec<String> {
+fn asset_ad_lines(
+    group: &AssetGroup,
+    (live, kept): (&[&AdPerf], &[&AdPerf]),
+    dependent: &[&AdPerf],
+    deferred: bool,
+) -> Vec<String> {
+    let when = if deferred {
+        format!("by the second import (`{PAUSE_FILE}`), after the new ad posts")
+    } else {
+        "by the import".to_string()
+    };
     if live.is_empty() && kept.is_empty() {
         return vec![format!(
-            "{}: the old ad is paused by the import. The Ads report lists no ad for this group, so the Paused row names the ad of the last run ({}) and may miss the live one",
+            "{}: the old ad is paused {when}. The Ads report lists no ad for this group, so the Paused row names the ad of the last run ({}) and may miss the live one",
             group.name, group.final_url
         )];
     }
@@ -459,16 +522,24 @@ fn asset_ad_lines(group: &AssetGroup, live: &[&AdPerf], kept: &[&AdPerf]) -> Vec
     };
     let mut out: Vec<String> = live
         .iter()
-        .map(|ad| line(ad, "is paused by the import"))
+        .map(|ad| line(ad, &format!("is paused {when}")))
         .collect();
     out.extend(kept.iter().map(|ad| {
-        line(
-            ad,
-            "stays on, because the Editor file cannot write that ad type and the import neither replaces nor pauses it",
-        )
+        if dependent.iter().any(|d| std::ptr::eq(*d, *ad)) {
+            line(ad, DEPENDENT_VIDEO)
+        } else {
+            line(
+                ad,
+                "stays on, because the Editor file cannot write that ad type and the import neither replaces nor pauses it",
+            )
+        }
     }));
     out
 }
+
+/// A live video ad with the texts of an image ad that the second import pauses. Editor matches
+/// the pause by content and has no ad id, so the video ad may go with its parent.
+const DEPENDENT_VIDEO: &str = "was built from the image ad above (same headlines and descriptions). Editor matches the pause by content, so the second import likely pauses it with that ad. After that import, check the status of this video ad in Google Ads and enable it there again if it was not meant to stop";
 
 /// The lines of `asset` for a group.
 fn asset_ads_paused(replaced: &Replaced, campaign: &str, group: &str) -> Vec<String> {
@@ -1331,7 +1402,7 @@ mod tests {
         changes(&mut md, &live, &acc, false, &Guardrails::default());
         for needle in [
             "loja: headlines kept 1, removed `B`, new `C`",
-            "loja: the old ad is paused by the import",
+            "loja: the old ad is paused by the second import (`editor/pause-old-ads.csv`), after the new ad posts",
         ] {
             assert!(md.contains(needle), "missing {needle} in\n{md}");
         }
@@ -1421,7 +1492,7 @@ mod tests {
         );
         for needle in [
             "loja: final URL https://example.com/ to https://example.com/app",
-            "loja: the old ad is paused by the import",
+            "loja: the old ad is paused by the second import (`editor/pause-old-ads.csv`), after the new ad posts",
         ] {
             assert!(md.contains(needle), "missing {needle} in\n{md}");
         }
@@ -1480,7 +1551,7 @@ mod tests {
             dg_ad("101", "Demand Gen image ad", Enabled),
             dg_ad("102", "Demand Gen video ad", Enabled),
         ]);
-        let paused = "loja: the live Demand Gen image ad on https://example.com/app (ad id 101) is paused by the import";
+        let paused = "loja: the live Demand Gen image ad on https://example.com/app (ad id 101) is paused by the second import (`editor/pause-old-ads.csv`), after the new ad posts";
         let stays = "loja: the live Demand Gen video ad on https://example.com/app (ad id 102) stays on, because the Editor file cannot write that ad type";
         assert!(md.contains(paused), "{md}");
         assert!(md.contains(stays), "{md}");
@@ -1528,7 +1599,7 @@ mod tests {
         new.asset_groups[0].final_url = "https://example.com/app".into();
         acc.campaigns = vec![new];
         let md = changes_md(&live, &acc);
-        assert!(md.contains("(ad id 102) is paused by the import"), "{md}");
+        assert!(md.contains("(ad id 102) is paused by the second import (`editor/pause-old-ads.csv`), after the new ad posts"), "{md}");
         assert!(!md.contains("stays on, because"), "{md}");
     }
 
@@ -1641,7 +1712,7 @@ mod tests {
         image.ad_type = "Demand Gen image ad".into();
         image.final_url = "https://example.com/comunidade".into();
         let md = feed_with_ads(vec![image]);
-        let line = "loja: the live Demand Gen image ad on https://example.com/comunidade (ad id 1001) is paused by the import";
+        let line = "loja: the live Demand Gen image ad on https://example.com/comunidade (ad id 1001) is paused by the second import (`editor/pause-old-ads.csv`), after the new ad posts";
         assert!(md.contains(line), "{md}");
         assert!(!md.contains("no ad for this group"), "{md}");
         assert!(!md.contains("Its live ads are unknown"), "{md}");
@@ -2252,5 +2323,99 @@ mod tests {
         changes(&mut md, &live, &other, true, &Guardrails::default());
         assert!(md.contains("**Catalogo**: not in the plan. The campaign stays as it is, and the import pauses only its groups in this run's scope: tintos."), "{md}");
         assert!(!md.contains("dropped, paused by the Editor import"), "{md}");
+    }
+
+    /// A live ad of `dg_ad` with the texts `H`/`D`, so another ad can share them.
+    fn dg_ad_with_texts(id: &str, ad_type: &str, texts: &str) -> crate::perf::AdPerf {
+        let text = |t: String| crate::perf::AdText { text: t, pin: None };
+        let mut ad = dg_ad(id, ad_type, crate::perf::LiveStatus::Enabled);
+        ad.final_url = "https://example.com/".into();
+        ad.headlines = vec![text(format!("Head {texts}"))];
+        ad.descriptions = vec![text(format!("Desc {texts}"))];
+        ad
+    }
+
+    #[test]
+    fn a_replaced_ad_warns_about_pictures_right_under_changes() {
+        let md = feed_with_ads(vec![dg_ad_with_texts("101", "Demand Gen image ad", "a")]);
+        let after = md.split("## Changes\n\n").nth(1).unwrap();
+        assert!(after.starts_with("> **Pictures first.**"), "{md}");
+        assert!(
+            after.lines().next().unwrap().contains("Feed / loja"),
+            "{md}"
+        );
+        assert!(
+            after.contains("takes no pictures and no logo from a CSV"),
+            "{md}"
+        );
+        assert!(md.contains("`google-ads/editor/pause-old-ads.csv`"), "{md}");
+    }
+
+    #[test]
+    fn a_replaced_app_group_warns_about_pictures_too() {
+        use crate::{google::CampaignKind::AppInstalls, perf::LiveStatus::Enabled};
+        let (mut live, mut acc) = fixture();
+        live.baseline.campaigns = vec![feed(AppInstalls, "https://example.com/app")];
+        live.performance.campaigns.clear();
+        live_enabled(&mut live, "Feed");
+        live.performance.campaigns[0].ad_groups = vec![AdGroupPerf {
+            name: "loja".into(),
+            ads: vec![dg_ad("102", "App ad", Enabled)],
+            ..Default::default()
+        }];
+        let mut new = feed(AppInstalls, "https://example.com/app");
+        new.asset_groups[0] = asset_group("loja", &["A", "C"]);
+        acc.campaigns = vec![new];
+        let md = changes_md(&live, &acc);
+        assert!(md.contains("**Pictures first.**"), "{md}");
+    }
+
+    #[test]
+    fn a_group_that_keeps_its_ad_has_no_pictures_warning() {
+        let md = dg_with_ads(
+            crate::google::CampaignKind::DemandGen,
+            vec![dg_ad(
+                "101",
+                "Demand Gen image ad",
+                crate::perf::LiveStatus::Enabled,
+            )],
+        );
+        assert!(!md.contains("Pictures first"), "{md}");
+    }
+
+    #[test]
+    fn a_video_ad_with_the_texts_of_the_paused_image_ad_is_called_dependent() {
+        let md = feed_with_ads(vec![
+            dg_ad_with_texts("101", "Demand Gen image ad", "same"),
+            dg_ad_with_texts("102", "Demand Gen video ad", "same"),
+        ]);
+        let image = "(ad id 101) is paused by the second import (`editor/pause-old-ads.csv`), after the new ad posts";
+        assert!(md.contains(image), "{md}");
+        let video = "loja: the live Demand Gen video ad on https://example.com/ (ad id 102) was built from the image ad above";
+        assert!(md.contains(video), "{md}");
+        assert!(md.contains("likely pauses it with that ad"), "{md}");
+        assert!(
+            md.contains("enable it there again if it was not meant to stop"),
+            "{md}"
+        );
+        assert!(!md.contains("stays on"), "{md}");
+        assert!(!md.contains("keeps serving as it is"), "{md}");
+        assert!(
+            !md.contains("Demand Gen video ads left out of the files"),
+            "{md}"
+        );
+    }
+
+    #[test]
+    fn a_video_ad_with_other_texts_still_stays_on() {
+        let md = feed_with_ads(vec![
+            dg_ad_with_texts("101", "Demand Gen image ad", "image"),
+            dg_ad_with_texts("102", "Demand Gen video ad", "video"),
+        ]);
+        assert!(
+            md.contains("(ad id 102) stays on, because the Editor file cannot write that ad type"),
+            "{md}"
+        );
+        assert!(!md.contains("was built from the image ad"), "{md}");
     }
 }

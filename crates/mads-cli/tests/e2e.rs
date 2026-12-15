@@ -1739,6 +1739,49 @@ fn editor_rows(run: &Path) -> Vec<EditorRow> {
     mads_core::google::read_editor(&bytes).unwrap()
 }
 
+/// The rows of `editor/pause-old-ads.csv`, empty when the run has no such file.
+fn pause_rows(run: &Path) -> Vec<EditorRow> {
+    fs::read(run.join("google-ads/editor/pause-old-ads.csv"))
+        .map(|b| mads_core::google::read_editor(&b).unwrap())
+        .unwrap_or_default()
+}
+
+/// The ad of `group` in the Editor file and in the pause file, as `(account.csv, pause file)`.
+fn ad_rows_split(run: &Path, group: &str, ad_type: &str) -> (Vec<EditorRow>, Vec<EditorRow>) {
+    let of = |rows: Vec<EditorRow>| -> Vec<EditorRow> {
+        rows.into_iter()
+            .filter(|r| cell(r, "Ad Group") == group && cell(r, "Ad type") == ad_type)
+            .collect()
+    };
+    (of(editor_rows(run)), of(pause_rows(run)))
+}
+
+/// What the report says of a replaced App or Demand Gen ad: the warning and the last import step.
+fn assert_deferred_pause_in_report(run: &Path) {
+    let report = fs::read_to_string(run.join("report.md")).unwrap();
+    assert!(report.contains("**Pictures first.**"), "{report}");
+    assert!(
+        report.contains("takes no pictures and no logo from a CSV"),
+        "{report}"
+    );
+    let changes = report.split("## Changes").nth(1).unwrap();
+    assert!(
+        changes
+            .lines()
+            .take(4)
+            .any(|l| l.contains("Pictures first")),
+        "{report}"
+    );
+    assert!(
+        report.contains("`google-ads/editor/pause-old-ads.csv`"),
+        "{report}"
+    );
+    assert!(
+        report.contains("Only then get the recent changes"),
+        "{report}"
+    );
+}
+
 /// The base run, then an optimize that rewrites the ad of "alamos" (pins a winner) with the Ads
 /// report given and `extra` flags. Returns the base run and the new one.
 fn optimize_alamos_ad(p: &Project, ads_report: &str, extra: &[&str]) -> (PathBuf, PathBuf) {
@@ -1928,18 +1971,15 @@ fn optimize_replaces_a_demand_gen_ad_and_pauses_the_old_one() {
         .args(["--image-provider", "solid", "--format", "plain"])
         .assert()
         .success();
-    let rows: Vec<EditorRow> = editor_rows(&new_run(&p, &base))
-        .into_iter()
-        .filter(|r| cell(r, "Ad Group") == "tintos" && cell(r, "Ad type") == "Demand Gen image ad")
-        .collect();
-    assert_eq!(rows.len(), 2, "{rows:?}");
-    let old = rows.iter().find(|r| cell(r, "Status") == "Paused").unwrap();
-    assert_eq!(cell(old, "Headline 1"), "Titulo numero 1");
-    let new_ad = rows
-        .iter()
-        .find(|r| cell(r, "Status") == "Enabled")
-        .unwrap();
-    assert_eq!(cell(new_ad, "Headline 1"), "Novo numero 1");
+    let run = new_run(&p, &base);
+    let (account, later) = ad_rows_split(&run, "tintos", "Demand Gen image ad");
+    assert_eq!(account.len(), 1, "{account:?}");
+    assert_eq!(cell(&account[0], "Status"), "Enabled");
+    assert_eq!(cell(&account[0], "Headline 1"), "Novo numero 1");
+    assert_eq!(later.len(), 1, "{later:?}");
+    assert_eq!(cell(&later[0], "Status"), "Paused");
+    assert_eq!(cell(&later[0], "Headline 1"), "Titulo numero 1");
+    assert_deferred_pause_in_report(&run);
 }
 
 fn app_project() -> Project {
@@ -2022,18 +2062,15 @@ fn optimize_replaces_an_app_ad_and_pauses_the_old_one() {
         .args(["--image-provider", "solid", "--format", "plain"])
         .assert()
         .success();
-    let rows: Vec<EditorRow> = editor_rows(&new_run(&p, &base))
-        .into_iter()
-        .filter(|r| cell(r, "Ad Group") == "app" && cell(r, "Ad type") == "App ad for installs")
-        .collect();
-    assert_eq!(rows.len(), 2, "{rows:?}");
-    let old = rows.iter().find(|r| cell(r, "Status") == "Paused").unwrap();
-    assert_eq!(cell(old, "Headline 1"), "Titulo numero 1");
-    let new_ad = rows
-        .iter()
-        .find(|r| cell(r, "Status") == "Enabled")
-        .unwrap();
-    assert_eq!(cell(new_ad, "Headline 1"), "Novo numero 1");
+    let run = new_run(&p, &base);
+    let (account, later) = ad_rows_split(&run, "app", "App ad for installs");
+    assert_eq!(account.len(), 1, "{account:?}");
+    assert_eq!(cell(&account[0], "Status"), "Enabled");
+    assert_eq!(cell(&account[0], "Headline 1"), "Novo numero 1");
+    assert_eq!(later.len(), 1, "{later:?}");
+    assert_eq!(cell(&later[0], "Status"), "Paused");
+    assert_eq!(cell(&later[0], "Headline 1"), "Titulo numero 1");
+    assert_deferred_pause_in_report(&run);
 }
 
 #[test]

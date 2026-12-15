@@ -50,6 +50,7 @@ out/20261001-122850-b51417/
 | `input/<logo file name>` | `generate` | Copy of `[brand] logo`, under its own file name. `workspace.json` points `input.logo` at this copy. |
 | `google-ads/bulk/` | export, bulk layout | Files 1 to 5. Search campaigns only. Absent when the account has no Search campaign. See [Bulk upload format](bulk-upload-format.md). |
 | `google-ads/editor/account.csv` | export, bulk layout | Every campaign of the account. See [Google Ads Editor file](editor-file.md). |
+| `google-ads/editor/pause-old-ads.csv` | optimize, bulk layout | The `Paused` rows of the App and Demand Gen ads the run replaced. Only written when there is such an ad. Import it after the new ad posts with its pictures. See [Google Ads Editor file](editor-file.md#the-pause-file). |
 | `google-ads/editor/images/` | image step | The pictures and the logo. Present when an image or App campaign has pictures. |
 | `google-ads/automation/` | export, `--layout drive-folders` | The ads automation package. See [Ads automation package](automation-package.md). |
 | `transcripts/` | every mission | One file per mission. |

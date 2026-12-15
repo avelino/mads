@@ -3,8 +3,8 @@ use std::{collections::BTreeMap, fmt::Write};
 use crate::{
     events::Totals,
     google::{
-        Account, AdGroup, BULK_DIR, CampaignKind, EDITOR_FILE, ExportLayout, Issue, ProductScope,
-        folder_name, product_share,
+        Account, AdGroup, BULK_DIR, CampaignKind, EDITOR_FILE, ExportLayout, Issue, PAUSE_FILE,
+        ProductScope, folder_name, product_share,
     },
     images::ImageStepResult,
     input::{ExportStatus, Input},
@@ -52,10 +52,17 @@ const EXAMPLES_PER_CODE: usize = 5;
 pub fn render_report(d: &ReportData) -> String {
     let mut md = String::new();
     if d.layout == ExportLayout::Bulk && matches!(d.status, ReportStatus::Success) {
-        let _ = writeln!(
+        let _ = write!(
             md,
-            "> Import only `google-ads/{EDITOR_FILE}` into Google Ads Editor. Do not import the web bulk CSVs (`google-ads/{BULK_DIR}/`) into Editor.\n"
+            "> Import only `google-ads/{EDITOR_FILE}` into Google Ads Editor. Do not import the web bulk CSVs (`google-ads/{BULK_DIR}/`) into Editor."
         );
+        if has_deferred_pauses(d) {
+            let _ = write!(
+                md,
+                " Import `google-ads/{PAUSE_FILE}` later, as the last step of How to import says."
+            );
+        }
+        md.push_str("\n\n");
     }
     let model = d.model.as_deref().unwrap_or("default");
     let _ = writeln!(md, "# mads report: {}", d.input.business.name);
@@ -74,7 +81,15 @@ pub fn render_report(d: &ReportData) -> String {
     strategy(&mut md, d);
     if let Some(live) = &d.live {
         let comma = d.input.export.decimal_comma;
-        crate::report_live::changes(&mut md, live, &d.account, comma, &d.input.guardrails);
+        let deferred = d.layout == ExportLayout::Bulk;
+        crate::report_live::changes_in(
+            &mut md,
+            live,
+            &d.account,
+            comma,
+            &d.input.guardrails,
+            deferred,
+        );
     }
     ad_pins(&mut md, d);
     validation(&mut md, d);
@@ -496,6 +511,15 @@ fn image_setup_step(d: &ReportData) -> &'static str {
     "4. In the script, select `setupImageCampaigns` and click Preview. It reads the `Image Campaigns` and `Image Assets` tabs of `0. Feed` and the pictures in `Images/`, and changes nothing. Read the log: one line per campaign, `created`, `budget updated`, `paused`, `unchanged` or `FAILED` with the Google Ads error. Then click Run. New image campaigns are created paused. A campaign already in the account only gets its budget updated, and one this run dropped is paused.\n"
 }
 
+/// The run replaces an App or Demand Gen ad, so `PAUSE_FILE` exists. One source of truth: the
+/// exporter itself.
+fn has_deferred_pauses(d: &ReportData) -> bool {
+    d.layout == ExportLayout::Bulk
+        && d.live.as_ref().is_some_and(|l| {
+            crate::google::export_editor_pauses(&d.input, &d.account, Some(l)).is_some()
+        })
+}
+
 fn import_steps(md: &mut String, d: &ReportData) {
     if d.layout == ExportLayout::DriveFolders {
         drive_folders_steps(md, d);
@@ -540,6 +564,13 @@ fn import_steps(md: &mut String, d: &ReportData) {
         );
     } else {
         md.push_str("3. Post the changes.\n");
+    }
+    if has_deferred_pauses(d) {
+        let n = if has_images(d) { 6 } else { 4 };
+        let _ = writeln!(
+            md,
+            "{n}. Wait until each new App and Demand Gen ad shows as posted with its pictures, with no error mark in Editor. Only then get the recent changes, Account, Import, From file, pick `google-ads/{PAUSE_FILE}`, and post. Then check that the old ads show Paused in Google Ads."
+        );
     }
     let unverified = d
         .account
@@ -1285,5 +1316,12 @@ mod tests {
     #[test]
     fn a_run_without_a_strategy_has_no_strategy_section() {
         assert!(!render_default().contains("## Strategy"));
+    }
+
+    #[test]
+    fn a_run_that_replaces_no_ad_has_no_pause_file_step() {
+        let md = render_default();
+        assert!(!md.contains("pause-old-ads.csv"), "{md}");
+        assert!(!md.contains("Pictures first"), "{md}");
     }
 }

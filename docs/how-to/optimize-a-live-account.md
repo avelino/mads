@@ -268,7 +268,7 @@ Do not upload the files in `google-ads/bulk/`, on the web or in Editor. They wou
 Two things stay as they are after the import, so check them in the Editor preview.
 
 - A responsive search ad with new texts comes in enabled next to the old one, and the old one stays enabled. With `rewrite_only_on_findings` it comes in only for a finding. After 28 days compare the two in Google Ads and pause the weaker by hand. Mads cannot see when a test began, so it does not end one for you. When the old ad ran texts Google rates Low, the file also carries a `Paused` row for it. Editor has no key for an ad in an import file, so the row names the old ad by its content. Check in the preview that this old ad shows as paused.
-- An App or Demand Gen ad with new texts comes with a `Paused` row for the old ad (on Demand Gen, the live image ads only, a video or carousel ad keeps serving), except an App ad that converts and only has Low texts: it stays as it is and the report lists the texts to swap by hand.
+- An App or Demand Gen ad with new texts comes with a `Paused` row for the old ad in `editor/pause-old-ads.csv`, a second file you import after the new ad posts with its pictures (on Demand Gen, the live image ads only, a video or carousel ad keeps serving, but a video ad built from the image ad, with the same texts, is likely paused with it, so check it), except an App ad that converts and only has Low texts: it stays as it is and the report lists the texts to swap by hand.
 - A negative keyword the new run dropped stays in Google Ads. Remove it by hand.
 
 With `--layout drive-folders`, `optimize` writes the ads automation package instead of the Editor file. See [Use the automation package](use-the-automation-package.md).

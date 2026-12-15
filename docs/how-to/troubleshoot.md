@@ -108,6 +108,8 @@ The campaign and ad group exist in Google Ads, but the group has no ads. The ad 
 
 The attach steps are in [Import into Google Ads Editor](import-into-google-ads-editor.md). Attach the pictures before you post next time.
 
+In an optimize run the old ad stays enabled until you import `editor/pause-old-ads.csv`, so a failed new ad does not leave the group empty. Import that file only after the new ad posts. On Demand Gen, a live video ad built from the image ad (same headlines and descriptions) is likely paused by that import too: check its status in Google Ads and enable it again if it was not meant to stop.
+
 #### Google rejects a row of a bulk CSV
 
 This applies to the five files of `google-ads/bulk/`. `editor/account.csv` always writes money with a dot.

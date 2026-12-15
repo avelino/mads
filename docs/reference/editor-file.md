@@ -63,7 +63,7 @@ Each campaign writes one campaign row, then its location rows, then the rows bel
 |---|---|---|
 | Search | `Search` | Per ad group: an ad group row, one keyword row per keyword, one negative row per effective negative, one `Responsive search ad` row |
 | App installs | `App - Installs` | Per asset group: an ad group row and an `App ad for installs` row |
-| Demand Gen | `Demand Gen` | Per asset group: an ad group row and a `Demand Gen image ad` row. In `mads optimize`, when the plan replaced the ad (texts, page or business name), a `Paused` row for each enabled live image ad the Ads report lists, with the report's page and texts. A live video or carousel ad gets no row and keeps serving, because the file cannot write that ad type, and `report.md` lists it under Changes. The type labels other than image are unverified |
+| Demand Gen | `Demand Gen` | Per asset group: an ad group row and a `Demand Gen image ad` row. In `mads optimize`, when the plan replaced the ad (texts, page or business name), a `Paused` row for each enabled live image ad the Ads report lists, with the report's page and texts. That row is not in `account.csv`: it goes to `editor/pause-old-ads.csv` (see below). A live video or carousel ad gets no row and keeps serving, because the file cannot write that ad type, and `report.md` lists it under Changes. The type labels other than image are unverified |
 | Performance Max | `Performance Max` | One asset group row per asset group |
 
 The Search ad row is built from the ad group's responsive search ad merged with the brand kit when there is one.
@@ -145,7 +145,7 @@ Editor never deletes on import, so a missing row would leave the old entity serv
 | Responsive search ad replaced in a kept ad group, no finding, and the group has room for the new ad (it would hold at most three enabled ads) | The new ad as an `Enabled` ad row and nothing for the old ads. They serve with it for the 28 day test. A thin campaign has no findings, so it always gets this. With `guardrails.rewrite_only_on_findings` it gets nothing instead, like the row below. |
 | Responsive search ad replaced in a kept group that already serves three ads, no finding, or in any group with `guardrails.rewrite_only_on_findings` | Nothing: no new ad row and no `Paused` row. The report says the rewrite was left out. Another serving ad that a `TrailingAd` names still gets its own `Paused` row. |
 | A live ad that trails the best ad of its group and is not the ad the run exported | A `Paused` row for that ad, named by the content the Ads report gave. An ad is the exported one only when its texts, their pins and its final URL are all the same, so a copy of the texts on another page or with other pins is a live ad, and an exported ad that is already paused frees no room. If the plan also rewrote the ad, the new ad comes in when the group has room for it once that ad is paused. |
-| App or Demand Gen ad replaced in a kept ad group | The `Paused` row, with the old headlines and descriptions. Demand Gen also repeats `Final URL` and `Business name`. Every enabled live ad of an App group in the Ads report gets a `Paused` row, and so does every enabled live image ad of a Demand Gen group. A Demand Gen video or carousel ad gets no row, and a group with only those live gets no `Paused` row at all. The file writes no new video ad. |
+| App or Demand Gen ad replaced in a kept ad group | The `Paused` row, in `editor/pause-old-ads.csv`, not in `account.csv`: the old ad stays enabled until you import that file. It has the old headlines and descriptions. Demand Gen also repeats `Final URL` and `Business name`. Every enabled live ad of an App group in the Ads report gets a `Paused` row, and so does every enabled live image ad of a Demand Gen group. A Demand Gen video or carousel ad gets no row, and a group with only those live gets no `Paused` row at all. The file writes no new video ad. |
 | App ad replaced in a kept ad group that converts, when texts rated Low are the only reason | Nothing: no new `App ad for installs` row and no `Paused` row. The ad group row stays. The report lists the Low texts to swap by hand. The same holds when the Assets report shows the live ad was changed in Google Ads since the base run: then the report asks for a fresh base run. |
 | Campaign outside the run | Campaign row with `Campaign Status` `Paused`, only with `--pause-outside-run`, only for the enabled ones the run flagged, never a removed one |
 | Campaign outside the run named by `--outside-budget` | Campaign row with `Budget` (two decimals) and `Budget type` `Daily`, and every other cell empty, so the import changes the budget only. No row when the new account has a campaign of that name. |
@@ -170,6 +170,12 @@ Left alone, with no row:
 - An ad that did not change gets no row. A change of pictures alone gets none either, since pictures are not in the file.
 - A negative keyword the new run dropped stays in the account.
 - Sitelinks, callouts and snippets are validated but not exported.
+
+### The pause file
+
+Editor takes no pictures and no logo from a CSV, so the new App or Demand Gen ad fails to post until you attach them by hand. If the old ad were paused in the same import, the group would be left with no serving ad. `mads optimize` writes those `Paused` rows to `editor/pause-old-ads.csv` instead. It has the same columns as `account.csv` and the same content matching rows. It exists only when a run replaces an App or Demand Gen ad and there is a live ad to pause, in the bulk layout. Import it after the new ad shows as posted with its pictures and no error mark, then check in Google Ads that the old ad is `Paused`. Every other row, including the `Paused` row of a Search ad, stays in `account.csv`.
+
+A live Demand Gen video ad whose headlines and descriptions equal those of the live image ad that is paused is treated as built from it. Editor matches the pause by content, so it is likely paused with that image ad. This is unverified against a real import: check the video ad status in Google Ads after the second import.
 
 ## Next
 

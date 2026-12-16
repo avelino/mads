@@ -39,7 +39,7 @@ crates/
     src/run.rs       orchestration, limits, resume, export
     src/mission.rs   mission prompts and the playbook rules
     src/workspace.rs the run state saved in workspace.json
-    src/perf/        Google Ads report CSVs, the performance digest and the app events CSV
+    src/perf/        Google Ads report CSVs, the performance digest, the account detail and the app events CSV
     src/optimize.rs  prepares a `mads optimize` run from a finished one
     src/post.rs      cross negatives, URL check
     src/finalize.rs  validate, URL check, export

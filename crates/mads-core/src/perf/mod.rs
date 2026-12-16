@@ -1,7 +1,8 @@
-//! Google Ads reports of a live account, read for `mads optimize`.
+//! Google Ads reports of a live account, read for `mads optimize` and `mads gaps`.
 
 mod app_events;
 mod conversions;
+mod detail;
 mod digest;
 mod drift;
 mod model;
@@ -12,6 +13,7 @@ mod target;
 
 pub use app_events::{AppEvents, AppPerf, StoreEvents, attach as attach_app_events};
 pub use conversions::{ConversionActionPerf, NO_ACTION_FOR_STORE};
+pub use detail::{AccountDetail, DETAIL_REPORTS, account_detail};
 pub use digest::{ReportInput, digest};
 pub use drift::{
     AdDrift, Base, CampaignDrift, DRIFT_BUDGET_PCT, DRIFT_SOURCE, Drift, DriftKind, drift_since,

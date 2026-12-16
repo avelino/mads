@@ -1658,3 +1658,89 @@ fn keep_scope_drops_the_report_groups_outside_a_group_only_campaign() {
     assert_eq!(p.campaign("Only groups").unwrap().ad_groups[0].name, "In");
     assert_eq!(p.campaign("Whole").unwrap().ad_groups.len(), 2);
 }
+
+// ---- account detail: every campaign, in the run or not ----
+
+/// Keywords and search terms of "Rotulos antigo", a campaign no run planned.
+const OUTSIDE_KEYWORDS: &str = "Relatório de palavras-chave da rede de pesquisa\n3 de outubro de 2026 - 5 de outubro de 2026\nStatus da palavra-chave,Palavra-chave,Tipo de corresp.,Campanha,Grupo de anúncios,Status,Impr.,Custo,Cliques,Conversões\nAtivado,vinho tinto,Correspondência ampla,Rotulos antigo,Tintos,Qualificado,\"1.000\",\"30,00\",40,\"2,00\"\nAtivado,\"\"\"malbec\"\"\",Correspondência de frase,\"Catálogo: uvas\",Uvas tintas,Qualificado,\"2.296\",\"76,94\",65,\"0,00\"\nTotal: Conta,,,,,,\"3.296\",\"106,94\",105,\"2,00\"\n";
+
+const OUTSIDE_TERMS: &str = "Relatório de termos de pesquisa\n3 de outubro de 2026 - 5 de outubro de 2026\nTermo de pesquisa,Tipo de corresp.,Adicionada/excluída,Campanha,Grupo de anúncios,Cliques,Impr.,Custo,Conversões\nvinho tinto suave,Correspondência ampla,Nenhum,Rotulos antigo,Tintos,12,300,\"9,00\",\"1,00\"\nvinho tinto seco,Correspondência ampla,Adicionada,Rotulos antigo,Tintos,3,80,\"2,10\",\"0,00\"\nvinho barato,Correspondência ampla,Excluída,Rotulos antigo,Tintos,1,20,\"0,50\",\"0,00\"\nmalbec,Correspondência exata,Nenhum,\"Catálogo: uvas\",Uvas tintas,4,74,\"4,74\",\"0,00\"\n";
+
+fn detail_of(files: &[(&str, &str)]) -> AccountDetail {
+    let files: Vec<ReportInput> = files
+        .iter()
+        .map(|(name, body)| (name.to_string(), read_table(body.as_bytes())))
+        .collect();
+    account_detail(&files)
+}
+
+#[test]
+fn account_detail_reads_keywords_and_terms_of_every_campaign() {
+    let d = detail_of(&[
+        ("campanha.csv", CAMPAIGNS),
+        ("palavras.csv", OUTSIDE_KEYWORDS),
+        ("termos.csv", OUTSIDE_TERMS),
+    ]);
+    assert!(d.missing.is_empty(), "{:?}", d.missing);
+    let names: Vec<&str> = d.campaigns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["Catálogo: uvas", "Marca Vinellu", "Rotulos antigo"],
+        "every campaign the reports name, in the order they first appear"
+    );
+    let old = d.campaign("rotulos ANTIGO").unwrap();
+    assert_eq!(old.live_status, Some(LiveStatus::Paused));
+    let g = &old.ad_groups[0];
+    assert_eq!(g.name, "Tintos");
+    assert_eq!(g.keywords.len(), 1);
+    assert_eq!(g.keywords[0].match_type, Some(ReportedMatch::Broad));
+    assert_eq!(g.keywords[0].metrics.clicks, 40);
+    let states: Vec<(&str, TermState)> = g
+        .search_terms
+        .iter()
+        .map(|t| (t.text.as_str(), t.state))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            ("vinho tinto suave", TermState::New),
+            ("vinho tinto seco", TermState::Keyword),
+            ("vinho barato", TermState::Excluded),
+        ],
+        "with no plan to compare, the state comes from the Added/Excluded column"
+    );
+    assert_eq!(g.search_terms[0].match_type, "Correspondência ampla");
+    assert_eq!(g.search_terms[0].metrics.clicks, 12);
+    let uvas = d.campaign("Catálogo: uvas").unwrap();
+    assert_eq!(uvas.ad_groups[0].keywords[0].text, "malbec");
+    assert_eq!(uvas.ad_groups[0].search_terms.len(), 1);
+}
+
+#[test]
+fn account_detail_names_the_reports_it_needs_and_lacks() {
+    let d = detail_of(&[("campanha.csv", CAMPAIGNS)]);
+    assert_eq!(d.missing, [ReportKind::Keywords, ReportKind::SearchTerms]);
+    let d = detail_of(&[("palavras.csv", OUTSIDE_KEYWORDS)]);
+    assert_eq!(d.missing, [ReportKind::SearchTerms]);
+    assert_eq!(
+        d.campaigns.len(),
+        2,
+        "a keywords report alone still names campaigns"
+    );
+}
+
+#[test]
+fn account_detail_skips_files_that_are_not_reports() {
+    let files: Vec<ReportInput> = vec![
+        ("notas.csv".into(), read_table(b"foo,bar\n1,2\n")),
+        (
+            "palavras.csv".into(),
+            read_table(OUTSIDE_KEYWORDS.as_bytes()),
+        ),
+        ("termos.csv".into(), read_table(OUTSIDE_TERMS.as_bytes())),
+    ];
+    let d = account_detail(&files);
+    assert_eq!(d.unknown_files.len(), 1);
+    assert!(d.unknown_files[0].starts_with("notas.csv: "));
+    assert_eq!(d.campaigns.len(), 2);
+}

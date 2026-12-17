@@ -528,6 +528,54 @@ pub(crate) fn paused_in_reports(
     paused && !served
 }
 
+/// The keywords report names `k` in no status at all in this ad group, while the base run exported
+/// it: an earlier import never took it, and an import must not offer it again. A report with no
+/// keyword row for the campaign (filtered to others) proves nothing, so it leaves `k` alone.
+pub(crate) fn unimported_in_reports(
+    live: &Live,
+    campaign: &str,
+    group: &str,
+    k: &super::Keyword,
+) -> bool {
+    if !has_keyword_report(live) || !is_live(live, campaign) {
+        return false;
+    }
+    let m = ReportedMatch::from(k.match_type);
+    let proposed = baseline_campaign(live, campaign)
+        .into_iter()
+        .flat_map(|c| &c.ad_groups)
+        .filter(|g| same_name(&g.name, group))
+        .flat_map(|g| &g.keywords)
+        .any(|b| ReportedMatch::from(b.match_type) == m && same_name(&b.text, &k.text));
+    let Some(perf) = live.performance.campaign(campaign) else {
+        return false;
+    };
+    let rows = |g: &&AdGroupPerf| same_name(&g.name, group);
+    let listed_in_campaign = perf.ad_groups.iter().any(|g| !g.keywords.is_empty());
+    let listed = perf
+        .ad_groups
+        .iter()
+        .filter(rows)
+        .flat_map(|g| &g.keywords)
+        .any(|r| r.match_type == Some(m) && same_name(&r.text, &k.text));
+    proposed && listed_in_campaign && !listed
+}
+
+/// The keywords of the new ad group `g` that `unimported_in_reports` leaves out, once each.
+pub(crate) fn unimported_keywords<'a>(
+    live: &Live,
+    campaign: &str,
+    g: &'a AdGroup,
+) -> Vec<(&'a str, ReportedMatch)> {
+    let mut seen = std::collections::BTreeSet::new();
+    g.keywords
+        .iter()
+        .filter(|k| unimported_in_reports(live, campaign, &g.name, k))
+        .map(|k| (k.text.as_str(), ReportedMatch::from(k.match_type)))
+        .filter(|&(text, m)| seen.insert((normalize(text), m.label())))
+        .collect()
+}
+
 /// Live keywords of a kept ad group that the new plan does not carry with the same text and match
 /// type, once each.
 pub(crate) fn gone_keywords<'a>(
@@ -1266,6 +1314,11 @@ impl Ctx<'_> {
     fn search_group(&self, c: &Campaign, ag: &AdGroup, out: &mut Vec<Row>) {
         out.push(self.group_row(c, &ag.name, group_bid(c, ag)));
         for k in &ag.keywords {
+            let left_out =
+                (self.live).is_some_and(|l| unimported_in_reports(l, &c.name, &ag.name, k));
+            if left_out {
+                continue;
+            }
             let mut row = self.keyword(c, ag, &k.text, criterion(k.match_type, false));
             if self
                 .live
@@ -2425,6 +2478,77 @@ mod tests {
             paused_keywords(&new, &base).is_empty(),
             "merlot is gone live already: a Paused row would make Editor report a post error"
         );
+    }
+
+    /// `Catalogo` / `tintos` of the baseline exported `malbec`, `merlot` and `syrah` as Phrase.
+    fn unimported_setup(plan: &[&str]) -> (Account, Live) {
+        let old = search("Catalogo", &[("tintos", &["malbec", "merlot", "syrah"])]);
+        let new = search("Catalogo", &[("tintos", plan)]);
+        let base = live(vec![old], &[("Catalogo", LiveStatus::Enabled)]);
+        let new = Account {
+            brand_kit: None,
+            campaigns: vec![new],
+        };
+        (new, base)
+    }
+
+    fn phrase(text: &str, status: LiveStatus) -> KeywordPerf {
+        kperf(text, ReportedMatch::Phrase, Some(status))
+    }
+
+    #[test]
+    fn a_keyword_the_report_never_lists_is_left_out_and_listed_ones_are_written() {
+        let (new, mut base) = unimported_setup(&["malbec", "merlot", "syrah"]);
+        with_keyword_report(
+            &mut base,
+            "tintos",
+            vec![
+                phrase("Malbec", LiveStatus::Enabled),
+                phrase("syrah", LiveStatus::Paused),
+            ],
+        );
+        let rows = keyword_status(&new, &base);
+        let found: Vec<(&str, &str)> = rows.iter().map(|r| (r.0.as_str(), r.2.as_str())).collect();
+        assert_eq!(
+            found,
+            [("malbec", "Enabled"), ("syrah", "Paused")],
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_keyword_new_in_the_plan_is_written_even_when_the_report_lacks_it() {
+        let (new, mut base) = unimported_setup(&["malbec", "merlot", "cabernet"]);
+        with_keyword_report(
+            &mut base,
+            "tintos",
+            vec![phrase("malbec", LiveStatus::Enabled)],
+        );
+        let rows = keyword_status(&new, &base);
+        let found: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(found, ["cabernet", "malbec"], "{rows:?}");
+    }
+
+    #[test]
+    fn without_a_keyword_report_every_planned_keyword_is_written() {
+        let (new, base) = unimported_setup(&["malbec", "merlot", "syrah"]);
+        assert_eq!(keyword_status(&new, &base).len(), 3);
+    }
+
+    #[test]
+    fn a_keyword_the_report_lists_as_removed_is_still_written() {
+        let (new, mut base) = unimported_setup(&["malbec", "merlot", "syrah"]);
+        with_keyword_report(
+            &mut base,
+            "tintos",
+            vec![
+                phrase("malbec", LiveStatus::Enabled),
+                phrase("merlot", LiveStatus::Removed),
+            ],
+        );
+        let rows = keyword_status(&new, &base);
+        let found: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(found, ["malbec", "merlot"], "{rows:?}");
     }
 
     #[test]

@@ -12,7 +12,7 @@ pub(crate) use cells::{customer_cell, match_label, store_of, tracking_template};
 pub use images::image_campaign_gaps;
 
 use super::folder_name;
-use crate::google::editor::{money, same_name};
+use crate::google::editor::{money, same_name, unimported_in_reports};
 use crate::google::export::effective_negatives;
 use crate::google::{
     Account, AdGroup, BrandKit, Campaign, CampaignKind, ExportError, Intent, Keyword, MergedRsa,
@@ -468,6 +468,11 @@ impl Plan<'_> {
         let ad = self.rsa(Some(ag));
         ag.keywords
             .iter()
+            .filter(|k| {
+                !self
+                    .live
+                    .is_some_and(|l| unimported_in_reports(l, &c.name, &ag.name, k))
+            })
             .map(|k| FixedRow {
                 action: live::keyword_action(self.live, c, ag, k),
                 group_action: live::ad_group_action(self.live, c, ag),

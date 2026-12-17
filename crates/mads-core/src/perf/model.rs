@@ -429,7 +429,7 @@ pub struct AdGroupPerf {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metrics: Option<Metrics>,
     pub keywords: Vec<KeywordPerf>,
-    /// The most expensive terms, at most `TERMS_PER_GROUP`.
+    /// Most expensive first. `digest` keeps at most `TERMS_PER_GROUP`, `account_detail` all.
     pub search_terms: Vec<TermPerf>,
     pub search_terms_total: usize,
     /// Cost of every term of the group with zero conversions.

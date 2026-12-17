@@ -64,7 +64,19 @@ const FINAL_URL: &[&str] = &["url final", "final url"];
 /// One file of the reports folder: its name and the table, or why it is not a report.
 pub type ReportInput = (String, Result<Table, String>);
 
+/// Every report read against the run's campaigns, with each ad group's search terms cut to the
+/// `TERMS_PER_GROUP` most expensive: the agents see this, so it stays small.
 pub fn digest(files: &[ReportInput], account: &Account) -> Performance {
+    let mut p = digest_whole(files, account);
+    for g in p.campaigns.iter_mut().flat_map(|c| &mut c.ad_groups) {
+        g.search_terms.truncate(TERMS_PER_GROUP);
+    }
+    p
+}
+
+/// `digest` with every search term kept, most expensive first. Nothing after `finish` reads the
+/// terms, so cutting them afterwards gives `digest` the same result as cutting inside it.
+pub(super) fn digest_whole(files: &[ReportInput], account: &Account) -> Performance {
     let mut p = Performance {
         campaigns: account
             .campaigns
@@ -77,6 +89,9 @@ pub fn digest(files: &[ReportInput], account: &Account) -> Performance {
         ..Default::default()
     };
     let mut pass = Pass::default();
+    for (i, c) in account.campaigns.iter().enumerate() {
+        pass.campaign_at.entry(normalize(&c.name)).or_insert(i);
+    }
     for (file, table) in files {
         match table {
             Err(why) => p.unknown_files.push(format!("{file}: {why}")),
@@ -204,6 +219,10 @@ struct Pass {
     /// The ads report rows of those campaigns, by name. Kept apart from `outside`: a campaign
     /// that only the ads report names has no status, and an entry with none counts toward the cap.
     outside_ads: BTreeMap<String, CampaignPerf>,
+    /// `normalize`d campaign name to its place in the account, the first when two share one.
+    campaign_at: BTreeMap<String, usize>,
+    /// Campaign index and `normalize`d ad group name to the group's place in that campaign.
+    group_at: BTreeMap<(usize, String), usize>,
 }
 
 impl Pass {
@@ -264,11 +283,7 @@ fn read(p: &mut Performance, pass: &mut Pass, t: &Table, account: &Account) {
     use super::table::ReportKind::*;
     for row in t.rows() {
         let name = row.text(CAMPAIGN);
-        let Some(ci) = p
-            .campaigns
-            .iter()
-            .position(|c| normalize(&c.name) == normalize(&name))
-        else {
+        let Some(ci) = pass.campaign_at.get(&normalize(&name)).copied() else {
             if !name.is_empty() {
                 pass.outside_row(t.kind, &name, &row);
                 pass.ignored.insert(name);
@@ -300,14 +315,22 @@ fn read(p: &mut Performance, pass: &mut Pass, t: &Table, account: &Account) {
                     }
                 }
             }
-            Keywords => group(c, &row.text(AD_GROUP)).keywords.push(keyword(&row)),
+            Keywords => group_in(&mut pass.group_at, ci, c, &row.text(AD_GROUP))
+                .keywords
+                .push(keyword(&row)),
             SearchTerms => {
                 let g = row.text(AD_GROUP);
                 let term = term(&row, campaign, &g);
-                group(c, &g).search_terms.push(term);
+                group_in(&mut pass.group_at, ci, c, &g)
+                    .search_terms
+                    .push(term);
             }
-            Assets => group(c, &row.text(AD_GROUP)).assets.push(asset(&row)),
-            Ads => group(c, &row.text(AD_GROUP)).ads.push(ad(&row)),
+            Assets => group_in(&mut pass.group_at, ci, c, &row.text(AD_GROUP))
+                .assets
+                .push(asset(&row)),
+            Ads => group_in(&mut pass.group_at, ci, c, &row.text(AD_GROUP))
+                .ads
+                .push(ad(&row)),
             ConversionActions => {
                 pass.actions_read = true;
                 conversions::add_row(c, &row);
@@ -318,12 +341,30 @@ fn read(p: &mut Performance, pass: &mut Pass, t: &Table, account: &Account) {
                 .or_default()
                 .push((Network::of(&row.text(NETWORK)), metrics(&row))),
             AdGroups => {
-                let g = group(c, &row.text(AD_GROUP));
+                let g = group_in(&mut pass.group_at, ci, c, &row.text(AD_GROUP));
                 g.metrics = Some(metrics(&row));
                 g.live_status = live_status(&row.text(GROUP_STATUS));
             }
         }
     }
+}
+
+/// `group` through the index of `Pass`, so a campaign with hundreds of ad groups is not scanned
+/// once per row.
+fn group_in<'a>(
+    at: &mut BTreeMap<(usize, String), usize>,
+    ci: usize,
+    c: &'a mut CampaignPerf,
+    name: &str,
+) -> &'a mut AdGroupPerf {
+    let i = *at.entry((ci, normalize(name))).or_insert_with(|| {
+        c.ad_groups.push(AdGroupPerf {
+            name: name.to_string(),
+            ..Default::default()
+        });
+        c.ad_groups.len() - 1
+    });
+    &mut c.ad_groups[i]
 }
 
 fn group<'a>(c: &'a mut CampaignPerf, name: &str) -> &'a mut AdGroupPerf {
@@ -587,7 +628,7 @@ fn sum_groups(groups: &[AdGroupPerf]) -> Metrics {
     sum
 }
 
-/// Totals, the thin flag, hidden term cost, and the term list cut to the most expensive.
+/// Totals, the thin flag, hidden term cost, and the term list sorted by cost.
 fn finish(c: &mut CampaignPerf, has_totals: bool, days: Option<u32>, mixed_windows: bool) {
     let empty = c.metrics.impressions == 0 && c.metrics.clicks == 0 && c.metrics.cost == 0.0;
     if !has_totals && empty {
@@ -630,6 +671,5 @@ fn finish(c: &mut CampaignPerf, has_totals: bool, days: Option<u32>, mixed_windo
                 .total_cmp(&a.metrics.cost)
                 .then(b.metrics.impressions.cmp(&a.metrics.impressions))
         });
-        g.search_terms.truncate(TERMS_PER_GROUP);
     }
 }

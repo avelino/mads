@@ -2354,6 +2354,7 @@ mod tests {
 
     fn kperf(text: &str, m: ReportedMatch, status: Option<LiveStatus>) -> KeywordPerf {
         KeywordPerf {
+            not_serving: false,
             text: text.into(),
             match_type: Some(m),
             live_status: status,

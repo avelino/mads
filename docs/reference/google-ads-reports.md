@@ -107,7 +107,8 @@ Needed to tell it apart: a keyword column and `Match type`.
 | Match type | `Match type` | `Tipo de corresp.` | `phrase` when it contains `phrase` or `frase`, `exact` for `exact` or `exat`, `broad` for `broad` or `ampla` unless it also contains `modif`. Anything else is unknown. |
 | Campaign | `Campaign` | `Campanha` | The campaign of the run. |
 | Ad group | `Ad group` | `Grupo de anúncios` | The ad group of the keyword. |
-| Keyword status | `Keyword status` | `Status da palavra-chave` | `Enabled`, `Paused` or `Removed`. The plain `Status` column is a serving status and is not read. |
+| Keyword status | `Keyword status` | `Status da palavra-chave` | `Enabled`, `Paused` or `Removed`. |
+| Status | `Status` | `Status` | The serving status, such as `Eligible` or `Campaign paused`. A value with `paus`, `remov`, `encerr` or `ended` means the keyword cannot serve: its campaign or ad group is paused, removed or ended. Only [`mads gaps`](cli.md#mads-gaps) uses it. These values are our best knowledge, not checked against a real export. |
 | Max. CPC | `Max. CPC` | `CPC máx.` | The bid the keyword ran with. |
 | Quality Score | `Quality Score`, `Qual. score` | `Índice de qualidade` | A number. |
 | Status reasons | `Status reasons` | `Motivos do status` | Text, see the signals below. |

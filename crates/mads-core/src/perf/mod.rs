@@ -14,6 +14,7 @@ mod target;
 pub use app_events::{AppEvents, AppPerf, StoreEvents, attach as attach_app_events};
 pub use conversions::{ConversionActionPerf, NO_ACTION_FOR_STORE};
 pub use detail::{AccountDetail, DETAIL_REPORTS, account_detail};
+pub(crate) use digest::match_type;
 pub use digest::{ReportInput, digest};
 pub use drift::{
     AdDrift, Base, CampaignDrift, DRIFT_BUDGET_PCT, DRIFT_SOURCE, Drift, DriftKind, drift_since,

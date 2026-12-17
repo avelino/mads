@@ -926,6 +926,7 @@ mod tests {
         };
         let (new, mut live) = replaced_in_live("H1");
         let keyword = |status| KeywordPerf {
+            not_serving: false,
             text: "acme".into(),
             match_type: Some(ReportedMatch::Phrase),
             live_status: Some(status),
@@ -978,6 +979,7 @@ mod tests {
             quality_score: None,
             first_page_bid: None,
             top_of_page_bid: None,
+            not_serving: false,
             metrics: Default::default(),
         };
         live.performance.reports = vec![ReportFile {

@@ -1093,6 +1093,7 @@ mod tests {
                 name: format!("Grupo de uvas numero {g}"),
                 keywords: (0..30)
                     .map(|i| KeywordPerf {
+                        not_serving: false,
                         text: format!("vinho tinto suave numero {i}"),
                         match_type: Some(ReportedMatch::Phrase),
                         live_status: None,

@@ -24,7 +24,7 @@ Check a `catalog.csv` before `mads generate` reads it, with every column, limit 
 | `name` | yes | 1 to 120 characters, counted as characters. |
 | `url` | yes | Absolute `http` or `https` URL with a host. Unique in the file. |
 | `category` | no | Free text. `query_catalog` filters on it, exact and case-insensitive. |
-| `aliases` | no | Names separated by `\|`. Each part is trimmed and empty parts are dropped. |
+| `aliases` | no | Names separated by `\|`. Each part is trimmed and empty parts are dropped. [`mads gaps`](cli.md#mads-gaps) ties searches and keywords to a product by its name or any alias. Every word of the name must be in the search, so give a name like `Lakeside (North)` an alias without the qualifier, and add plurals and abbreviations people type as aliases. |
 | `third_party` | no | `true` or `false`, case-insensitive. Empty means `false`. |
 | `notes` | no | Free text, at most 500 characters. |
 | `image` | no | Absolute `http` or `https` URL. Empty means no photo. |

@@ -40,6 +40,10 @@ pub enum Command {
     Optimize(OptimizeArgs),
     /// Validate and export a finished run again, without calling any model.
     Export(ExportArgs),
+    /// Find the catalog products people search for that no keyword of the live account reaches,
+    /// from the reports exported there. A model judges what the searches are for unless
+    /// --skip-intent is given. Nothing is created in the account.
+    Gaps(GapsArgs),
     /// List the providers and whether each one is ready.
     Providers,
 }
@@ -93,6 +97,29 @@ pub struct GenerateArgs {
     pub resume: Option<PathBuf>,
     #[command(flatten)]
     pub run: RunArgs,
+}
+
+#[derive(Args)]
+pub struct GapsArgs {
+    /// Path to business.toml. Its catalog holds the products, by name and aliases.
+    pub business: PathBuf,
+    /// Folder with the CSV reports exported from Google Ads: keywords and search terms, both required.
+    #[arg(long)]
+    pub reports: PathBuf,
+    /// Directory where the gaps-<date> folder with gaps.md and gaps.toml is created. The intents
+    /// a model judged are kept in gaps-intent.json here, so a later run judges only new texts.
+    #[arg(long, default_value = "out")]
+    pub out: PathBuf,
+    /// Do not ask a model what the searches and keywords are for. Texts already in
+    /// gaps-intent.json keep their intent, the others count as commercial.
+    #[arg(long)]
+    pub skip_intent: bool,
+    /// Most searches and keywords judged in one run, the most clicked first. The rest count as
+    /// commercial until a later run judges them.
+    #[arg(long, default_value_t = 2000)]
+    pub max_judged: usize,
+    #[command(flatten)]
+    pub agent: AgentArgs,
 }
 
 #[derive(Args)]

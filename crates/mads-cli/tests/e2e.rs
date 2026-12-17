@@ -2313,3 +2313,164 @@ fn optimize_with_a_bad_business_file_exits_2_before_a_run_directory_exists() {
         assert_eq!(run_dirs(&p), vec![base.clone()], "no new run directory");
     }
 }
+
+/// Keywords and search terms of a live account the catalog's Alamos Malbec reaches only through
+/// the brand campaign's broad keyword.
+fn gap_reports(dir: &Path, with_terms: bool) {
+    let reports = dir.join("reports");
+    fs::create_dir_all(&reports).unwrap();
+    fs::write(
+        reports.join("palavras.csv"),
+        "Relatório de palavras-chave da rede de pesquisa\n3 de outubro de 2026 - 30 de outubro de 2026\n\
+         Status da palavra-chave,Palavra-chave,Tipo de corresp.,Campanha,Grupo de anúncios,Status,Impr.,Custo,Cliques,Conversões\n\
+         Ativado,vinellu,Correspondência ampla,Marca,Marca,Qualificado,\"1.000\",\"20,00\",60,\"6,00\"\n\
+         Ativado,\"\"\"luigi bosca\"\"\",Correspondência de frase,Vinhos,Luigi,Qualificado,300,\"9,00\",25,\"2,00\"\n",
+    )
+    .unwrap();
+    if with_terms {
+        fs::write(
+            reports.join("termos.csv"),
+            "Relatório de termos de pesquisa\n3 de outubro de 2026 - 30 de outubro de 2026\n\
+             Termo de pesquisa,Tipo de corresp.,Adicionada/excluída,Campanha,Grupo de anúncios,Cliques,Impr.,Custo,Conversões\n\
+             alamos malbec preço,Correspondência ampla,Nenhum,Marca,Marca,40,900,\"18,00\",\"1,00\"\n\
+             luigi bosca malbec,Correspondência de frase,Nenhum,Vinhos,Luigi,25,300,\"9,00\",\"2,00\"\n",
+        )
+        .unwrap();
+    }
+}
+
+fn gaps_cmd(p: &Project, extra: &[&str]) -> assert_cmd::assert::Assert {
+    p.mads()
+        .args([
+            "gaps",
+            "business.toml",
+            "--reports",
+            "reports",
+            "--out",
+            "out",
+        ])
+        .args(extra)
+        .assert()
+}
+
+fn gaps_dir(p: &Project, out: &assert_cmd::assert::Assert) -> PathBuf {
+    let stdout = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    let last = stdout.lines().last().unwrap_or_default();
+    p.dir.path().join(last.trim())
+}
+
+#[test]
+fn gaps_writes_its_two_files_and_suggests_one_product() {
+    let p = Project::new("https://vinellu.example");
+    gap_reports(p.dir.path(), true);
+    let out = gaps_cmd(&p, &["--skip-intent"]).success();
+    let dir = gaps_dir(&p, &out);
+    let toml = fs::read_to_string(dir.join("gaps.toml")).unwrap();
+    assert!(toml.contains("name = \"Gaps: malbec\""), "{toml}");
+    assert!(toml.contains("approved = false"), "{toml}");
+    assert!(toml.contains("\"alamos malbec preço\""), "{toml}");
+    let md = fs::read_to_string(dir.join("gaps.md")).unwrap();
+    assert!(md.contains("| Alamos Malbec | 40 |"), "{md}");
+    assert!(
+        md.contains("- Not judged, counted as commercial: 3 searches and keywords."),
+        "{md}"
+    );
+    let stderr = String::from_utf8(out.get_output().stderr.clone()).unwrap();
+    assert!(
+        stderr.contains("Products: 2. With open demand: 1. To watch: 0. Covered: 1. To approve in gaps.toml: 1 (suggested campaigns: 1)."),
+        "{stderr}"
+    );
+    assert!(
+        !p.dir.path().join("out/gaps-intent.json").exists(),
+        "no model, no book"
+    );
+}
+
+/// The model judges the three texts tied to products. The price search is commercial, the Luigi
+/// Bosca keyword is navigational, so it covers nothing.
+fn intent_script(p: &Project) -> PathBuf {
+    let labels = json!({"labels": [
+        {"text": "alamos malbec preço", "intent": "commercial"},
+        {"text": "luigi bosca", "intent": "navigational"},
+        {"text": "luigi bosca malbec", "intent": "commercial"},
+    ]});
+    p.script(
+        "intent.json",
+        json!({"gaps:intent-1": [resp(vec![("label_intents", labels), ("finish", json!({}))])]}),
+    )
+}
+
+#[test]
+fn gaps_judges_intent_once_and_reuses_the_book() {
+    let p = Project::new("https://vinellu.example");
+    gap_reports(p.dir.path(), true);
+    let script = intent_script(&p);
+    let out = gaps_cmd(
+        &p,
+        &["--provider", "replay", "--script", script.to_str().unwrap()],
+    )
+    .success();
+    let stderr = String::from_utf8(out.get_output().stderr.clone()).unwrap();
+    assert!(
+        stderr.contains("Judging the intent of 3 searches and keywords with replay: about "),
+        "{stderr}"
+    );
+    let book = fs::read_to_string(p.dir.path().join("out/gaps-intent.json")).unwrap();
+    assert!(book.contains("\"luigi bosca\": \"navigational\""), "{book}");
+    let dir = gaps_dir(&p, &out);
+    assert!(dir.join("transcripts/gaps-intent-1.jsonl").is_file());
+    let toml = fs::read_to_string(dir.join("gaps.toml")).unwrap();
+    assert!(
+        toml.contains("id = \"luigi-bosca\""),
+        "its keyword no longer covers it: {toml}"
+    );
+    let again = gaps_cmd(&p, &[]).success();
+    let stderr = String::from_utf8(again.get_output().stderr.clone()).unwrap();
+    assert!(
+        !stderr.contains("Judging"),
+        "every text is in the book: {stderr}"
+    );
+}
+
+#[test]
+fn gaps_without_a_provider_exits_2_before_writing() {
+    let p = Project::new("https://vinellu.example");
+    gap_reports(p.dir.path(), true);
+    gaps_cmd(&p, &[])
+        .code(2)
+        .stderr(predicates::str::contains("no provider"));
+    assert!(!p.dir.path().join("out").exists());
+}
+
+#[test]
+fn gaps_exits_1_when_no_batch_was_judged() {
+    let p = Project::new("https://vinellu.example");
+    gap_reports(p.dir.path(), true);
+    let script = p.script("empty.json", json!({}));
+    gaps_cmd(
+        &p,
+        &["--provider", "replay", "--script", script.to_str().unwrap()],
+    )
+    .code(1)
+    .stderr(predicates::str::contains("no search was judged"));
+    assert!(!p.dir.path().join("out/gaps-intent.json").exists());
+}
+
+#[test]
+fn gaps_without_the_search_terms_report_exits_2_and_writes_nothing() {
+    let p = Project::new("https://vinellu.example");
+    gap_reports(p.dir.path(), false);
+    p.mads()
+        .args([
+            "gaps",
+            "business.toml",
+            "--reports",
+            "reports",
+            "--out",
+            "out",
+        ])
+        .assert()
+        .code(2)
+        .stderr(predicates::str::contains("missing: SearchTerms"));
+    assert!(!p.dir.path().join("out").exists());
+}

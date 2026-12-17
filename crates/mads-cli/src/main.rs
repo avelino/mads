@@ -33,6 +33,7 @@ async fn main() {
         Command::Generate(args) => commands::generate::run(args, format).await,
         Command::Optimize(args) => commands::optimize::run(args, format).await,
         Command::Export(args) => commands::export::run(args, format).await,
+        Command::Gaps(args) => commands::gaps::run(args, format).await,
         Command::Providers => commands::providers::run(),
     };
     let code = match result {

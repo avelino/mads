@@ -2083,6 +2083,7 @@ mod tests {
     fn the_paused_keywords_follow_the_keywords_report_when_there_is_one() {
         let (mut live, new) = fixture();
         let listed = |text: &str, m: ReportedMatch| KeywordPerf {
+            not_serving: false,
             text: text.into(),
             match_type: Some(m),
             live_status: Some(LiveStatus::Enabled),
@@ -2142,6 +2143,7 @@ mod tests {
                 quality_score: None,
                 first_page_bid: None,
                 top_of_page_bid: None,
+                not_serving: false,
                 metrics: Default::default(),
             }],
             ..Default::default()

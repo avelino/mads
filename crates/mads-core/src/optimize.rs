@@ -544,7 +544,7 @@ fn unfinished(ws: &Workspace) -> Result<(), OptimizeError> {
 }
 
 /// Every `.csv` of the folder, sorted by name. At least one must be a report mads knows.
-fn read_reports(dir: &Path) -> Result<Vec<ReportInput>, OptimizeError> {
+pub fn read_reports(dir: &Path) -> Result<Vec<ReportInput>, OptimizeError> {
     let shown = dir.display().to_string();
     let entries =
         std::fs::read_dir(dir).map_err(|e| OptimizeError::Reports(shown.clone(), e.to_string()))?;

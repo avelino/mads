@@ -15,6 +15,7 @@ A mission sees only its own tools. Any other name returns `UNKNOWN_TOOL`.
 | Campaign (kind `performance_max`, `demand_gen` or `app_installs`) | `get_brief`, `upsert_asset_group`, `set_image_briefs`, `validate`, `finish` |
 | Both campaign kinds in `mads optimize` | the list above plus `get_ad_group_performance`, second in the list |
 | Init | `fetch_page`, `fetch_sitemap`, `search_site`, `write_business`, `write_research`, `write_design`, `add_catalog_items`, `finish` |
+| Gaps intent (`gaps:intent-<n>`) | `label_intents`, `finish` |
 
 A campaign mission reads and changes only its own campaign.
 
@@ -53,6 +54,9 @@ The `E` and `W` codes are in [Validation rules](validation-rules.md). These code
 | `FETCH` | An init page or sitemap could not be read. |
 | `QUERY` | `search_site` got a bad list of names. |
 | `INPUT` | An init draft failed the same checks as `business.toml` and `catalog.csv`, or a research field is out of range. |
+| `EMPTY` | `label_intents` got no label. |
+| `UNKNOWN_TEXT` | `label_intents` got a text that is not in the mission's list. No label of that call is kept. |
+| `UNLABELED` | `finish` of a gaps intent mission ran while a text has no label. The message counts them and names up to 10. |
 
 `NO_IMAGE_REASON` and `NO_APP_REASON` are not asked when `business.toml` sets `[campaigns] formats`.
 
@@ -593,6 +597,22 @@ Result `{"added": 20, "skipped": 0, "total": 20}`.
 No arguments. Fails with `E12` when `write_business` or `write_research` was not called, with the path `business` or `research`. With a strategy it also fails with `E32`, path `strategy.products`, when a product has no catalog item. Result `{"catalog_items": 20}`.
 
 After a successful `finish`, mads writes `business.toml`, `research.md`, `catalog.csv` (when there are items), `DESIGN.md`, `STRATEGY.md` (with a strategy) and `brand/logo.png` (when a logo candidate passes). See [Output files](output-files.md).
+
+## Gaps intent mission
+
+[`mads gaps`](cli.md#mads-gaps) runs one mission per batch of 150 texts. The first message names the business, its description and the texts as a JSON list. The prompt is `crates/mads-core/prompts/gaps-intent.md`.
+
+### label_intents
+
+| Argument | Type | Rule |
+|---|---|---|
+| `labels` | list | At least one. Each has `text`, copied from the list (compared after `normalize`), and `intent`: `commercial`, `navigational` or `informational`. A later label of the same text replaces the earlier one. |
+
+Every text is checked before any label is kept. The result is `labeled` and `left`.
+
+### finish
+
+Takes no argument. It fails with `UNLABELED` while a text of the list has no label.
 
 ## Progress summaries
 

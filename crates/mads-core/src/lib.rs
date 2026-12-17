@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod events;
 pub mod finalize;
+pub mod gaps;
 pub mod google;
 pub mod images;
 pub mod init;

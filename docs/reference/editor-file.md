@@ -127,7 +127,7 @@ Demand Gen ads also set `Final URL` and `Business name`. App ads set neither.
 | Campaign the plan keeps that the account has Enabled or Paused | `Enabled` |
 | Any other status in the account | `export.status` |
 
-A paused live campaign the plan keeps comes back `Enabled`. The plan leaves out what should stay off, so a kept campaign is one worth the money. Ad groups, keywords, ads and asset groups of the plan are `Enabled`, except a keyword the keywords report shows as paused (same ad group, text and match type, and no enabled row for it): it is written `Paused`, so the import does not turn it back on.
+A paused live campaign the plan keeps comes back `Enabled`. The plan leaves out what should stay off, so a kept campaign is one worth the money. Ad groups, keywords, ads and asset groups of the plan are `Enabled`, except a keyword the keywords report shows as paused (same ad group, text and match type, and no enabled row for it): it is written `Paused`, so the import does not turn it back on. A keyword the base run exported that the keywords report does not list at all in that ad group (any status) was never imported: it gets no row in `account.csv`, `bulk/4-keywords.csv` or the drive-folders keyword rows, and `report.md` counts them with a few examples. A keyword new in the plan is written as usual.
 
 ## Rows added by an optimize run
 

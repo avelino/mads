@@ -1,7 +1,7 @@
 use super::{
     Account, AdGroup, BidStrategy, Campaign, Dropped, Keyword, MatchType, SEARCH_NETWORKS,
     dropped_items, held_ads, live_rsa, merge_rsa, merged_or_plain, normalize, paused_in_reports,
-    position_columns,
+    position_columns, unimported_in_reports,
 };
 use crate::input::{Guardrails, Input};
 use crate::perf::Live;
@@ -245,6 +245,9 @@ pub fn export_csvs(
                 &ag.default_cpc.format_cpc(comma),
             ])?;
             for k in &ag.keywords {
+                if live.is_some_and(|l| unimported_in_reports(l, &c.name, &ag.name, k)) {
+                    continue;
+                }
                 let status = if live.is_some_and(|l| paused_in_reports(l, &c.name, &ag.name, k)) {
                     "Paused"
                 } else {
@@ -957,5 +960,44 @@ mod tests {
         };
         assert_eq!(status_of(LiveStatus::Paused), "Paused");
         assert_eq!(status_of(LiveStatus::Enabled), "Enabled");
+    }
+
+    #[test]
+    fn a_plan_keyword_the_report_never_lists_is_not_written_to_the_bulk_file() {
+        use crate::perf::{
+            AdGroupPerf, KeywordPerf, LiveStatus, ReportFile, ReportKind, ReportedMatch,
+        };
+        let (new, mut live) = replaced_in_live("H1");
+        let keyword = |text: &str| KeywordPerf {
+            text: text.into(),
+            match_type: Some(ReportedMatch::Phrase),
+            live_status: Some(LiveStatus::Enabled),
+            status_reasons: String::new(),
+            signals: vec![],
+            max_cpc: None,
+            quality_score: None,
+            first_page_bid: None,
+            top_of_page_bid: None,
+            metrics: Default::default(),
+        };
+        live.performance.reports = vec![ReportFile {
+            file: "keywords.csv".into(),
+            kind: ReportKind::Keywords,
+            rows: 1,
+            window: None,
+        }];
+        live.performance.campaigns[0].ad_groups = vec![AdGroupPerf {
+            name: "g1".into(),
+            keywords: vec![keyword("other")],
+            ..Default::default()
+        }];
+        let rows = |live: &Live| {
+            let files = export_csvs(&input(), &new, Some(live)).unwrap();
+            let mut rdr = csv::Reader::from_reader(file(&files, "bulk/3-keywords.csv").as_bytes());
+            rdr.records().count()
+        };
+        assert_eq!(rows(&live), 0, "acme was exported and never imported");
+        live.performance.reports.clear();
+        assert_eq!(rows(&live), 1, "no keywords report, nothing is left out");
     }
 }

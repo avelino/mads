@@ -608,6 +608,48 @@ fn live_fixed_keywords_are_edited_added_or_paused() {
 }
 
 #[test]
+fn a_keyword_the_report_never_lists_is_not_a_fixed_row_but_a_new_one_is() {
+    use crate::perf::{AdGroupPerf, KeywordPerf, ReportFile, ReportKind, ReportedMatch};
+    let mut live = live();
+    live.performance.reports.push(ReportFile {
+        file: "keywords.csv".into(),
+        kind: ReportKind::Keywords,
+        rows: 1,
+        window: None,
+    });
+    let brand = live
+        .performance
+        .campaigns
+        .iter_mut()
+        .find(|c| c.name == "Brand")
+        .expect("brand");
+    brand.ad_groups = vec![AdGroupPerf {
+        name: "Brand terms".into(),
+        keywords: vec![KeywordPerf {
+            text: "vinellu old".into(),
+            match_type: Some(ReportedMatch::Phrase),
+            live_status: Some(LiveStatus::Enabled),
+            status_reasons: String::new(),
+            signals: vec![],
+            max_cpc: None,
+            quality_score: None,
+            first_page_bid: None,
+            top_of_page_bid: None,
+            metrics: Default::default(),
+        }],
+        ..Default::default()
+    }];
+    let p = package(&input(), &new_plan(), Some(&live)).expect("package");
+    let brand_terms: Vec<&str> = p
+        .fixed
+        .iter()
+        .filter(|f| f.ad_group == "Brand terms" && f.action != StructAction::Pause)
+        .map(|f| f.keyword.as_str())
+        .collect();
+    assert_eq!(brand_terms, ["vinellu app"], "{brand_terms:?}");
+}
+
+#[test]
 fn live_existing_group_keeps_edit_when_its_first_keyword_is_new() {
     // Reorder so the first planned keyword is new: keyword_action is Add, group_action must stay
     // Edit or the structural import tries to add the existing group and its ad.

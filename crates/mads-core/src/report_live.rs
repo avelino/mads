@@ -7,6 +7,7 @@ use crate::{
         Account, AdGroup, AssetGroup, Campaign, CampaignKind, Cents, Dropped, Keyword,
         MAX_ENABLED_RSA, PAUSE_FILE, Pin, app_ad_hold, dependent_videos, dropped_items,
         gone_keywords, low_texts, normalize, outside_budgets, outside_to_pause, stray_in,
+        unimported_keywords,
     },
     input::{Guardrails, page_key},
     perf::{
@@ -640,6 +641,7 @@ fn campaign(
                 let gone = paused_keywords(live, o, x, g);
                 let old_ad = old_ad(replaced, &c.name, &g.name);
                 lines.extend(group(x, g, comma, &gone, old_ad));
+                lines.extend(unimported_line(live, &c.name, g));
                 lines.extend(live_ads_paused(replaced, &c.name, &g.name));
             }
         }
@@ -727,6 +729,33 @@ fn paused_keywords(live: &Live, old: &Campaign, o: &AdGroup, g: &AdGroup) -> Vec
         .into_iter()
         .map(|(text, m)| format!("`{text}` ({})", m.label()).to_lowercase())
         .collect()
+}
+
+/// Keywords the plan carries that an earlier run proposed and the account never took: the export
+/// leaves them out, and the operator can add one back on purpose.
+fn unimported_line(live: &Live, campaign: &str, g: &AdGroup) -> Option<String> {
+    const EXAMPLES: usize = 5;
+    let left = unimported_keywords(live, campaign, g);
+    if left.is_empty() {
+        return None;
+    }
+    let shown: Vec<String> = left
+        .iter()
+        .take(EXAMPLES)
+        .map(|(text, m)| format!("`{text}` ({})", m.label()).to_lowercase())
+        .collect();
+    let more = left.len().saturating_sub(EXAMPLES);
+    let tail = if more > 0 {
+        format!(" and {more} more")
+    } else {
+        String::new()
+    };
+    Some(format!(
+        "{}: {} keywords left out, proposed before and never imported {}{tail}",
+        g.name,
+        left.len(),
+        list(&shown)
+    ))
 }
 
 fn group(o: &AdGroup, g: &AdGroup, comma: bool, gone: &[String], old_ad: OldAd) -> Vec<String> {
@@ -2086,6 +2115,45 @@ mod tests {
             "{md}"
         );
         assert!(!md.contains("`malbec` (phrase)"), "{md}");
+    }
+
+    #[test]
+    fn keywords_proposed_before_and_never_imported_are_named_in_the_report() {
+        let (mut live, mut new) = fixture();
+        let g = live.baseline.campaigns[0].ad_groups[0].clone();
+        new.campaigns[0].ad_groups[0]
+            .keywords
+            .push(kw("malbec", MatchType::Phrase));
+        live.performance.reports.push(ReportFile {
+            file: "palavras.csv".into(),
+            kind: ReportKind::Keywords,
+            rows: 1,
+            window: None,
+        });
+        live.performance.campaigns[0].ad_groups = vec![AdGroupPerf {
+            name: g.name.clone(),
+            keywords: vec![KeywordPerf {
+                text: "outro".into(),
+                match_type: Some(ReportedMatch::Exact),
+                live_status: Some(LiveStatus::Enabled),
+                status_reasons: String::new(),
+                signals: Vec::new(),
+                max_cpc: None,
+                quality_score: None,
+                first_page_bid: None,
+                top_of_page_bid: None,
+                metrics: Default::default(),
+            }],
+            ..Default::default()
+        }];
+        let mut md = String::new();
+        changes(&mut md, &live, &new, false, &Guardrails::default());
+        assert!(
+            md.contains(
+                "tintos: 1 keywords left out, proposed before and never imported `malbec` (phrase)"
+            ),
+            "{md}"
+        );
     }
 
     #[test]

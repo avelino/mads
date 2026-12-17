@@ -1515,6 +1515,65 @@ async fn plan_refuses_image_kinds_without_model_or_logo_and_says_why() {
     }
 }
 
+/// An optimize workspace without an image model whose base run is `image_planned`'s account.
+async fn optimize_without_model() -> (SharedWorkspace, MissionTools) {
+    let base = image_planned().await.lock().await.account.clone();
+    let mut ws = Workspace::new(image_input());
+    ws.live = Some(crate::perf::Live {
+        baseline: base,
+        performance: Default::default(),
+    });
+    let ws: SharedWorkspace = Arc::new(Mutex::new(ws));
+    let t = MissionTools::new(ws.clone(), MissionKind::Plan, ToolSettings::default(), None)
+        .await
+        .unwrap();
+    assert!(!t.call("set_brand_kit", brand_kit_args()).await.is_error);
+    (ws, t)
+}
+
+#[tokio::test]
+async fn optimize_keeps_an_image_campaign_of_the_base_run_without_a_model() {
+    let (ws, t) = optimize_without_model().await;
+    let out = t.call("set_account_plan", image_plan_args()).await;
+    assert!(!out.is_error, "{}", out.content);
+    assert_eq!(ws.lock().await.account.campaigns.len(), 2);
+}
+
+#[tokio::test]
+async fn optimize_get_business_lists_the_image_campaigns_it_keeps_without_a_model() {
+    let (_, t) = optimize_without_model().await;
+    let business = t.call("get_business", json!({})).await;
+    let image = &business.content["result"]["image_campaigns"];
+    assert_eq!(image["available"], false);
+    assert!(!image["keep_existing"].as_array().unwrap().is_empty());
+    assert!(business.content["result"]["app_campaigns"]["keep_existing"].is_null());
+}
+
+#[tokio::test]
+async fn optimize_refuses_a_new_image_campaign_without_a_model() {
+    let (ws, t) = optimize_without_model().await;
+    let mut args = image_plan_args();
+    args["campaigns"].as_array_mut().unwrap().push(
+        json!({"name": "Vinellu - Feed", "kind": "demand_gen", "intent": "generic", "daily_budget": 10.0,
+               "bid_strategy": {"type": "maximize_conversions"}, "rationale": "novo",
+               "ad_groups": [{"name": "feed", "theme": "feed", "entity_ids": ["alamos-malbec"]}]}),
+    );
+    let out = t.call("set_account_plan", args).await;
+    assert!(out.is_error);
+    assert!(error_codes(&out).contains(&"UNSUPPORTED".to_string()));
+    assert!(out.content.to_string().contains("no image model"));
+    assert!(ws.lock().await.account.campaigns.is_empty());
+}
+
+#[tokio::test]
+async fn optimize_refuses_a_base_name_with_another_image_kind_without_a_model() {
+    let (_, t) = optimize_without_model().await;
+    let mut args = image_plan_args();
+    args["campaigns"][1]["kind"] = json!("demand_gen");
+    let out = t.call("set_account_plan", args).await;
+    assert!(error_codes(&out).contains(&"UNSUPPORTED".to_string()));
+}
+
 #[tokio::test]
 async fn plan_refuses_a_bid_that_does_not_fit_the_kind() {
     let ws: SharedWorkspace = Arc::new(Mutex::new(Workspace::new(image_input())));

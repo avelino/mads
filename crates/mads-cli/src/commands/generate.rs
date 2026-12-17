@@ -86,13 +86,22 @@ fn prepare_run_dir(args: &GenerateArgs) -> anyhow::Result<std::path::PathBuf> {
 }
 
 /// Drivers and the image model for `input`, with every provider problem found before a run starts.
-pub(crate) async fn drivers_for(args: &RunArgs, input: &Input) -> anyhow::Result<Drivers> {
+/// `existing` are the image kinds whose campaigns a base run already has (optimize): their pictures
+/// are reused, so `campaigns.formats` asking for them needs no image model.
+pub(crate) async fn drivers_for(
+    args: &RunArgs,
+    input: &Input,
+    existing: &[mads_core::google::CampaignKind],
+) -> anyhow::Result<Drivers> {
     let selection = args.agent.selection();
     let mut drivers = build_drivers(&selection).map_err(|e| usage(e.to_string()))?;
     drivers.image = build_image_model(&args.image_provider, args.image_model.as_deref())
         .map_err(|e| usage(e.to_string()))?;
     if drivers.image.is_none()
-        && let Some(f) = input.formats.iter().find(|f| f.has_images())
+        && let Some(f) = input
+            .formats
+            .iter()
+            .find(|f| f.has_images() && !existing.contains(f))
     {
         return Err(usage(format!(
             "campaigns.formats asks for {} and there is no image model: set OPENAI_API_KEY or GEMINI_API_KEY, or pick one with --image-provider",
@@ -151,7 +160,7 @@ pub async fn run(args: GenerateArgs, format: Format) -> anyhow::Result<i32> {
             "note: business.toml has [app] but [campaigns] formats leaves out \"app_installs\": no App campaign will be planned"
         );
     }
-    let drivers = drivers_for(&args.run, &input).await?;
+    let drivers = drivers_for(&args.run, &input, &[]).await?;
     let run_dir = prepare_run_dir(&args)?;
     if args.resume.is_none() {
         snapshot_logo(&run_dir, &mut input)?;

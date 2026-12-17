@@ -1982,6 +1982,72 @@ fn optimize_replaces_a_demand_gen_ad_and_pauses_the_old_one() {
     assert_deferred_pause_in_report(&run);
 }
 
+#[test]
+fn optimize_reuses_demand_gen_pictures_without_an_image_model() {
+    let p = Project::new(SITE).with_logo();
+    let toml = p.dir.path().join("business.toml");
+    let text = fs::read_to_string(&toml).unwrap();
+    fs::write(
+        &toml,
+        format!("{text}\n[campaigns]\nformats = [\"search\", \"demand_gen\"]\n"),
+    )
+    .unwrap();
+    p.generate(
+        &p.image_script(),
+        &["--skip-url-check", "--image-provider", "solid"],
+    )
+    .success();
+    let base = p.run_dir();
+    let script = p.script(
+        "dg-none.json",
+        json!({
+            "plan": [image_plan()],
+            "campaign:vinellu-marca": [with_detail(brand_campaign(&p.site), "marca")],
+            "campaign:vinellu-feed": [with_detail(feed_campaign(), "tintos")],
+        }),
+    );
+    let dir = p.dir.path().join("perf-dg-none");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("campanha.csv"),
+        "Relatório de campanha\n3 de outubro de 2026 - 5 de outubro de 2026\nStatus da campanha,Campanha,Orçamento,Status,Motivos do status,Custo,Conversões,Impr.,Cliques\nAtivada,Vinellu - Feed,\"30,00\",Qualificado,,\"40,00\",\"0,00\",\"1.200\",35\nAtivada,Vinellu - Marca,\"20,00\",Qualificado,,\"5,00\",\"0,00\",50,3\n",
+    )
+    .unwrap();
+    p.mads()
+        .arg("optimize")
+        .arg(&base)
+        .arg("--reports")
+        .arg(&dir)
+        .args(["--provider", "replay", "--script"])
+        .arg(&script)
+        .args(["--out", "out", "--mission-retries", "0", "--skip-url-check"])
+        .args(["--image-provider", "none", "--format", "plain"])
+        .assert()
+        .success();
+    let run = new_run(&p, &base);
+    let report = fs::read_to_string(run.join("report.md")).unwrap();
+    assert!(
+        report.contains("0 generated in this run, 3 reused"),
+        "{report}"
+    );
+    assert!(!report.contains("E20"), "{report}");
+    let rows = mads_core::google::read_editor(
+        &fs::read(run.join("google-ads/editor/account.csv")).unwrap(),
+    )
+    .expect("a UTF-16 Editor file");
+    assert!(
+        rows.iter()
+            .any(|r| r.get("Campaign Type").is_some_and(|t| t == "Demand Gen")),
+        "{rows:?}"
+    );
+    assert_eq!(
+        fs::read_dir(run.join("google-ads/editor/images/vinellu-feed"))
+            .unwrap()
+            .count(),
+        3
+    );
+}
+
 fn app_project() -> Project {
     let p = Project::new(SITE).with_logo();
     let toml = p.dir.path().join("business.toml");

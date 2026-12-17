@@ -106,7 +106,7 @@ Run flags, shared with `optimize`:
 | `--max-images <MAX_IMAGES>` | | `40` | New pictures allowed in one run. |
 | `--layout <LAYOUT>` | | see below | File set to write. `bulk` or `drive-folders`. |
 
-`--image-provider auto` picks `gemini` when `GEMINI_API_KEY` is set, then `openai` when `OPENAI_API_KEY` is set, else no image model. A named provider without its key exits `2`. A run whose `campaigns.formats` asks for pictures and has no image model exits `2` before the run directory exists.
+`--image-provider auto` picks `gemini` when `GEMINI_API_KEY` is set, then `openai` when `OPENAI_API_KEY` is set, else no image model. A named provider without its key exits `2`. A run whose `campaigns.formats` asks for pictures and has no image model exits `2` before the run directory exists. `mads optimize` exits `2` only for a format whose kind the base run has no campaign of. For a kind it has, the pictures of the base run are reused. A picture that is missing is still noted, and is `E20` at export when it is required.
 
 `--layout` values:
 

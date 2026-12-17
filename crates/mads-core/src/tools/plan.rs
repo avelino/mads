@@ -200,8 +200,16 @@ async fn get_business(t: &MissionTools) -> ToolOutput {
         "budget": budget,
         "catalog_size": ws.input.catalog.len(),
         "catalog_photos": ws.input.catalog.iter().filter(|c| c.image.is_some()).count(),
-        "image_campaigns": image_availability(t, &ws),
-        "app_campaigns": availability(kind_unavailable(t, &ws, CampaignKind::AppInstalls)),
+        "image_campaigns": with_keep_existing(
+            image_availability(t, &ws),
+            &ws,
+            |k| k.has_images() && k != CampaignKind::AppInstalls,
+        ),
+        "app_campaigns": with_keep_existing(
+            availability(kind_unavailable(t, &ws, CampaignKind::AppInstalls, false)),
+            &ws,
+            |k| k == CampaignKind::AppInstalls,
+        ),
         "apps": ws.input.apps.iter().map(|a| json!({"store": a.store, "id": a.id, "store_url": a.store_url()})).collect::<Vec<_>>(),
         "focus": ws.input.focus,
         "rules": rules_summary(&t.settings),
@@ -247,11 +255,18 @@ fn scope_view(scope: &crate::perf::Scope) -> Value {
 
 /// Why image campaigns can or cannot be planned in this run.
 /// Why a campaign of this kind cannot be planned in this run. None: it can.
-fn kind_unavailable(t: &MissionTools, ws: &Workspace, kind: CampaignKind) -> Option<&'static str> {
+/// `reused` is a campaign the base run of an optimize already has: its pictures are copied, so it
+/// needs no image model.
+fn kind_unavailable(
+    t: &MissionTools,
+    ws: &Workspace,
+    kind: CampaignKind,
+    reused: bool,
+) -> Option<&'static str> {
     if !kind.has_images() {
         return None;
     }
-    if !t.settings.image_model {
+    if !t.settings.image_model && !reused {
         return Some("no image model in this run (set --image-provider and its API key)");
     }
     match kind {
@@ -264,9 +279,19 @@ fn kind_unavailable(t: &MissionTools, ws: &Workspace, kind: CampaignKind) -> Opt
     }
 }
 
+/// True when an optimize run's base account has a campaign of this name and kind.
+fn in_base_run(ws: &Workspace, name: &str, kind: CampaignKind) -> bool {
+    ws.live.as_ref().is_some_and(|l| {
+        l.baseline
+            .campaigns
+            .iter()
+            .any(|c| c.kind == kind && normalize(&c.name) == normalize(name))
+    })
+}
+
 /// Why Performance Max and Demand Gen cannot be planned. None: they can.
 fn image_unavailable(t: &MissionTools, ws: &Workspace) -> Option<&'static str> {
-    kind_unavailable(t, ws, CampaignKind::DemandGen)
+    kind_unavailable(t, ws, CampaignKind::DemandGen, false)
 }
 
 fn availability(reason: Option<&str>) -> Value {
@@ -274,6 +299,26 @@ fn availability(reason: Option<&str>) -> Value {
         None => json!({"available": true}),
         Some(reason) => json!({"available": false, "reason": reason}),
     }
+}
+
+/// In an optimize run without an image model, names the base run's campaigns of these kinds: they
+/// stay plannable because their pictures are reused. `keep_existing` is left out when empty.
+fn with_keep_existing(mut v: Value, ws: &Workspace, of_kind: fn(CampaignKind) -> bool) -> Value {
+    if v["available"] == true {
+        return v;
+    }
+    let names: Vec<&str> = ws.live.as_ref().map_or_else(Vec::new, |l| {
+        l.baseline
+            .campaigns
+            .iter()
+            .filter(|c| of_kind(c.kind))
+            .map(|c| c.name.as_str())
+            .collect()
+    });
+    if !names.is_empty() {
+        v["keep_existing"] = json!(names);
+    }
+    v
 }
 
 fn image_availability(t: &MissionTools, ws: &Workspace) -> Value {
@@ -367,7 +412,8 @@ async fn set_account_plan(t: &MissionTools, a: SetAccountPlanArgs) -> ToolOutput
         .into_iter()
         .enumerate()
         .map(|(i, c)| {
-            let unavailable = kind_unavailable(t, ws, c.kind);
+            let reused = in_base_run(ws, &c.name, c.kind);
+            let unavailable = kind_unavailable(t, ws, c.kind, reused);
             build_campaign(ws, &rules, c, i, unavailable, &mut issues)
         })
         .collect();
@@ -385,7 +431,7 @@ async fn set_account_plan(t: &MissionTools, a: SetAccountPlanArgs) -> ToolOutput
         if image_unavailable(t, ws).is_none() {
             check_image_choice(&campaigns, &mut issues);
         }
-        if kind_unavailable(t, ws, CampaignKind::AppInstalls).is_none() {
+        if kind_unavailable(t, ws, CampaignKind::AppInstalls, false).is_none() {
             check_app_choice(&campaigns, &mut issues);
         }
     }

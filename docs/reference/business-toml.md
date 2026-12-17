@@ -206,7 +206,7 @@ Checked when the file loads, with the key `campaigns.formats`:
 | `performance_max`, `demand_gen` or `app_installs` without `[brand]` | `<format> needs [brand] logo`, with the label `Performance Max`, `Demand Gen` or `App - Installs` |
 | `performance_max` with `conversion_tracking = false` | `Performance Max needs business.conversion_tracking = true` |
 
-An unknown format name is a parse error. `mads generate` also exits `2` when an image format or `app_installs` is listed and the run has no image model.
+An unknown format name is a parse error. `mads generate` also exits `2` when an image format or `app_installs` is listed and the run has no image model. `mads optimize` only does so for a format the base run has no campaign of.
 
 ```toml
 [campaigns]

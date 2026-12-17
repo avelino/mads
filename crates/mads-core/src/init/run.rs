@@ -66,7 +66,7 @@ impl InitConfig {
             max_turns: 40,
             mission_timeout: Duration::from_secs(15 * 60),
             mission_retries: 1,
-            max_tokens: 4_000_000,
+            max_tokens: 6_000_000,
             page_limit: 30,
             provider: String::new(),
             model: None,

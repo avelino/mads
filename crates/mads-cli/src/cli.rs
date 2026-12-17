@@ -290,7 +290,7 @@ pub struct AgentArgs {
     #[arg(long, default_value = "15m", value_parser = parse_duration)]
     pub mission_timeout: Duration,
     /// Input plus output tokens allowed in the whole run. 0 disables the limit.
-    #[arg(long, default_value_t = 4_000_000)]
+    #[arg(long, default_value_t = 6_000_000)]
     pub max_tokens: u64,
     /// Extra attempts for a mission that fails.
     #[arg(long, default_value_t = 1)]
@@ -419,7 +419,7 @@ mod tests {
                 g.agent.max_tokens,
                 g.agent.mission_retries
             ),
-            (40, 4_000_000, 1)
+            (40, 6_000_000, 1)
         );
         assert_eq!(g.agent.mission_timeout, Duration::from_secs(900));
     }

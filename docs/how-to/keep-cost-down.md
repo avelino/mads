@@ -14,7 +14,7 @@ mads has no price table. It counts tokens and pictures, and your provider bills 
 
 ### 1. Cap the tokens of the run
 
-`--max-tokens` is one budget for the whole run, input plus output, across every mission. The default is `4000000`. Lower it to the most you accept to spend.
+`--max-tokens` is one budget for the whole run, input plus output, across every mission. The default is `6000000`. Lower it to the most you accept to spend.
 
 ```bash
 mads generate business.toml --provider anthropic --model <model> --max-tokens 1500000

@@ -97,7 +97,7 @@ What the file does.
 - The `mads` wrapper script forwards `GITHUB_ACTIONS` and `GITHUB_STEP_SUMMARY` into the container. `GITHUB_ACTIONS` selects the `github` format (without it mads falls back to `plain`), and `GITHUB_STEP_SUMMARY` is where the report is appended (without it the job summary stays empty). It also runs the container as your runner user, so `out/` is not owned by root.
 - `mads providers` only prints which providers are ready. It exits `0` whatever the statuses say, so it never fails the job.
 - The image tag is `edge`. The `latest` and version tags exist only after a `v*` git tag is pushed. Pin a tag or a digest (`ghcr.io/avelino/mads@sha256:...`) for reproducible runs. [Run in Docker](run-in-docker.md) lists what is published.
-- `--max-tokens 2000000` caps spend. Without the flag the cap is 4000000 tokens. See [Keep cost down](keep-cost-down.md).
+- `--max-tokens 2000000` caps spend. Without the flag the cap is 6000000 tokens. See [Keep cost down](keep-cost-down.md).
 - `if: always()` uploads the run even when the job fails. A failed run still has `report.md`, `workspace.json` and `events.ndjson`, which is what you need to debug it.
 - The two `uses:` lines pin the same action commits as the mads repository's own CI.
 

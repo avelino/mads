@@ -129,7 +129,7 @@ Without `--layout`, `generate` writes `bulk`, and `--resume` writes the layout s
 | `--base-url <BASE_URL>` | `MADS_BASE_URL` | none | Endpoint for `openai-compat`. Required there. |
 | `--max-turns <MAX_TURNS>` | | `40` | Turns allowed per mission. |
 | `--mission-timeout <MISSION_TIMEOUT>` | | `15m` | Time allowed per mission. `90s`, `15m`, `2h` or bare seconds. Zero is rejected. |
-| `--max-tokens <MAX_TOKENS>` | | `4000000` | Input plus output tokens allowed in the whole run. `0` removes the limit. |
+| `--max-tokens <MAX_TOKENS>` | | `6000000` | Input plus output tokens allowed in the whole run. `0` removes the limit. |
 | `--mission-retries <MISSION_RETRIES>` | | `1` | Extra attempts for a mission that fails. |
 
 ## mads optimize

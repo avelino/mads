@@ -8,7 +8,7 @@ Look up every flag that bounds a run, its default, and what happens when a run h
 |---|---|---|---|
 | `--max-turns` | `40` | One mission attempt | `init`, `generate`, `optimize` |
 | `--mission-timeout` | `15m` | One mission attempt | `init`, `generate`, `optimize` |
-| `--max-tokens` | `4000000` | Whole run | `init`, `generate`, `optimize` |
+| `--max-tokens` | `6000000` | Whole run | `init`, `generate`, `optimize` |
 | `--mission-retries` | `1` | One mission | `init`, `generate`, `optimize` |
 | `--parallel` | `4` | Whole run | `generate`, `optimize` |
 | `--max-ad-groups` | `50` | Export check | `generate`, `optimize`, `export` |

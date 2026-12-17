@@ -66,7 +66,7 @@ impl RunConfig {
             parallel: 4,
             max_turns: 40,
             mission_timeout: Duration::from_secs(15 * 60),
-            max_tokens: 4_000_000,
+            max_tokens: 6_000_000,
             mission_retries: 1,
             max_ad_groups: 50,
             skip_url_check: false,

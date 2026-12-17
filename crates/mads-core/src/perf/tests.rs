@@ -1821,3 +1821,14 @@ fn account_detail_tells_when_the_reports_cover_different_periods() {
         "keywords and search terms of different periods do not add up"
     );
 }
+
+#[test]
+fn a_group_named_in_two_reports_is_one_group() {
+    let terms = OUTSIDE_TERMS.replace(",Rotulos antigo,Tintos,", ",ROTULOS ANTIGO,tintos,");
+    let d = detail_of(&[("palavras.csv", OUTSIDE_KEYWORDS), ("termos.csv", &terms)]);
+    let c = d.campaign("Rotulos antigo").unwrap();
+    assert_eq!(c.ad_groups.len(), 1, "names compare through normalize");
+    assert_eq!(c.ad_groups[0].name, "Tintos", "the first spelling stays");
+    assert_eq!(c.ad_groups[0].keywords.len(), 1);
+    assert_eq!(c.ad_groups[0].search_terms.len(), 3);
+}

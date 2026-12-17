@@ -159,7 +159,7 @@ These come from the tool layer. The agent sees them in tool results.
 | `ARGS` | The arguments did not parse. Unknown field, missing field or wrong type. The message is the parser error. |
 | `UNKNOWN_TOOL` | The tool does not exist or is not in this mission's toolset. |
 | `LIMIT` | The mission used its tool call budget, `--max-turns` times 4. |
-| `UNSUPPORTED` | A Search campaign with `maximize_conversions`, a `max_cpc` on anything but a Search `maximize_clicks`, or an image or App campaign the run cannot plan. The reason is one of `no image model in this run`, `no app` or `no logo`. |
+| `UNSUPPORTED` | A Search campaign with `maximize_conversions`, a `max_cpc` on anything but a Search `maximize_clicks`, or an image or App campaign the run cannot plan. The reason is one of `no image model in this run`, `no app` or `no logo`. In `mads optimize`, a campaign with the same name and kind as one of the base run does not need an image model, because its pictures are reused. |
 | `NO_IMAGE_REASON` | Demand Gen and Performance Max can be planned (image model and `[brand] logo`), the plan has no image campaign, and no `rationale` contains `No image campaign: <reason>`. Not asked when `[campaigns] formats` is set. |
 | `NO_APP_REASON` | An App campaign is available, the plan has none, and no `rationale` contains `No app campaign: <reason>`. Not asked when `[campaigns] formats` is set. |
 | `LIVE_DETAIL` | In `mads optimize`, `upsert_ad_group` or `upsert_asset_group` for a group that ran, before this mission called `get_ad_group_performance` with it. |

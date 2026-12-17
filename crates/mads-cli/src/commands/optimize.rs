@@ -82,7 +82,8 @@ pub async fn run(args: OptimizeArgs, format: Format) -> anyhow::Result<i32> {
         .business
         .as_ref()
         .map_or(&base.input, |b| &b.input);
-    let drivers = drivers_for(&args.run, input).await?;
+    let existing: Vec<_> = base.account.campaigns.iter().map(|c| c.kind).collect();
+    let drivers = drivers_for(&args.run, input, &existing).await?;
     let prepared =
         prepare(&args.run_dir, &args.reports, &args.run.out, &overrides).map_err(optimize_error)?;
     if let Some(file) = &args.business {

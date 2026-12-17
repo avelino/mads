@@ -68,7 +68,7 @@ No arguments. Returns the business, the budget and the rules every tool enforces
 | `budget` | `daily`, `currency`, `max_cpc`, `target_cpa`, `target_cpi`. `target_cpa_in_app` only when set. |
 | `catalog_size` | Number of catalog items. |
 | `catalog_photos` | Items that have an `image`. |
-| `image_campaigns` | `available`, and `reason` when `false`. Covers Performance Max and Demand Gen. |
+| `image_campaigns` | `available`, and `reason` when `false`. Covers Performance Max and Demand Gen. In `mads optimize` without an image model it also lists `keep_existing`: the campaigns of the base run that stay plannable because their pictures are reused. `app_campaigns` does the same for App. |
 | `app_campaigns` | `available`, and `reason` when `false`. |
 | `apps` | One entry per app, with `store`, `id` and `store_url`. Empty without an app. |
 | `focus` | The `[focus]` table, or `null`. |

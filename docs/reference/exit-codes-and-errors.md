@@ -47,7 +47,7 @@ The providers and their statuses are in [Providers](providers.md). The `MADS_*_B
 |---|---|
 | `unknown image provider '<name>': use auto, gemini, openai or none` | The `--image-provider` value is not known. |
 | `--image-provider <name> needs <ENV_VAR>` | `gemini` needs `GEMINI_API_KEY`. `openai` needs `OPENAI_API_KEY`. |
-| `campaigns.formats asks for <format> and there is no image model: set OPENAI_API_KEY or GEMINI_API_KEY, or pick one with --image-provider` | An image format is listed and no image model resolved. |
+| `campaigns.formats asks for <format> and there is no image model: set OPENAI_API_KEY or GEMINI_API_KEY, or pick one with --image-provider` | An image format is listed and no image model resolved. `mads optimize` skips it for a kind the base run already has a campaign of. |
 
 ### business.toml and catalog.csv
 

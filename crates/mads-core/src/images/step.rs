@@ -137,16 +137,14 @@ fn plan_jobs(campaigns: &mut [Campaign], input: &Input, dir: &Path) -> (Vec<Job>
 }
 
 /// The logo file. A path that exists is used as stored. An older run stored it relative to the
-/// folder it ran in, so a relative path that is gone is looked for by name in the run's input folder.
+/// folder it ran in, or as the absolute path of a run folder that was deleted later, so a path that
+/// is gone is looked for by name in the run's input folder.
 pub fn find_logo(stored: &str, input_dir: &Path) -> Result<PathBuf, String> {
     let path = Path::new(stored);
     if path.exists() {
         return Ok(path.to_path_buf());
     }
-    let named = path
-        .file_name()
-        .filter(|_| path.is_relative())
-        .map(|name| input_dir.join(name));
+    let named = path.file_name().map(|name| input_dir.join(name));
     match named {
         Some(found) if found.exists() => Ok(found),
         Some(found) => Err(format!(
@@ -868,6 +866,20 @@ mod cap_tests {
         let abs = tmp.path().join("gone.png").display().to_string();
         let err = find_logo(&abs, &input).unwrap_err();
         assert!(err.contains(&abs), "{err}");
+        assert!(
+            err.contains(&input.join("gone.png").display().to_string()),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn find_logo_looks_for_a_missing_absolute_path_by_name_in_the_input_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let input = tmp.path().join("input");
+        std::fs::create_dir_all(&input).unwrap();
+        std::fs::write(input.join("logo.png"), b"png").unwrap();
+        let gone = tmp.path().join("gone/input/logo.png").display().to_string();
+        assert_eq!(find_logo(&gone, &input).unwrap(), input.join("logo.png"));
     }
 
     #[test]

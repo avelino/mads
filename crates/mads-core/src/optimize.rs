@@ -375,7 +375,8 @@ fn chosen_input(old: &Input, business: Option<&BusinessFile>) -> Input {
 
 /// The logo of the new run as an absolute path. A logo inside the base run moves to the same place
 /// in the new run, which `copy_dir` already filled. An older run stored it relative to the folder
-/// it ran in, so one that is gone is looked for by name in the base run's `input/`.
+/// it ran in, or as the absolute path of a run folder deleted since, so one that is gone is looked
+/// for by name in the base run's `input/`.
 fn run_logo(logo: &str, base: &Path, run_root: &Path) -> io::Result<String> {
     let stored = std::path::absolute(logo)?;
     let shown = |p: PathBuf| std::path::absolute(p).map(|p| p.display().to_string());
@@ -1737,6 +1738,42 @@ mod tests {
         assert!(logo.is_absolute(), "{}", logo.display());
         assert_eq!(logo, p.run_dir.join("input/logo.png"));
         assert!(logo.is_file());
+    }
+
+    #[test]
+    fn an_absolute_logo_of_a_deleted_run_folder_is_found_in_the_base_input_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = base_run(tmp.path(), MissionStatus::Finished);
+        put_logo(&base.join("input"), "logo.png");
+        set_logo(
+            &base,
+            &tmp.path()
+                .join("gone-run/input/logo.png")
+                .display()
+                .to_string(),
+        );
+        let perf = reports(tmp.path(), &[("c.csv", REPORT)]);
+        let p = prepare(&base, &perf, &tmp.path().join("b"), &Overrides::default()).unwrap();
+        let logo = new_input(&p.run_dir).logo.unwrap();
+        let logo = Path::new(&logo);
+        assert!(logo.is_absolute(), "{}", logo.display());
+        assert_eq!(logo, p.run_dir.join("input/logo.png"));
+        assert!(logo.is_file());
+    }
+
+    #[test]
+    fn a_logo_missing_everywhere_keeps_its_stored_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = base_run(tmp.path(), MissionStatus::Finished);
+        let gone = tmp
+            .path()
+            .join("gone-run/input/logo.png")
+            .display()
+            .to_string();
+        set_logo(&base, &gone);
+        let perf = reports(tmp.path(), &[("c.csv", REPORT)]);
+        let p = prepare(&base, &perf, &tmp.path().join("b"), &Overrides::default()).unwrap();
+        assert_eq!(new_input(&p.run_dir).logo.unwrap(), gone);
     }
 
     #[test]

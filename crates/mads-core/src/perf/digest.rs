@@ -64,7 +64,19 @@ const FINAL_URL: &[&str] = &["url final", "final url"];
 /// One file of the reports folder: its name and the table, or why it is not a report.
 pub type ReportInput = (String, Result<Table, String>);
 
+/// Every report read against the run's campaigns, with each ad group's search terms cut to the
+/// `TERMS_PER_GROUP` most expensive: the agents see this, so it stays small.
 pub fn digest(files: &[ReportInput], account: &Account) -> Performance {
+    let mut p = digest_whole(files, account);
+    for g in p.campaigns.iter_mut().flat_map(|c| &mut c.ad_groups) {
+        g.search_terms.truncate(TERMS_PER_GROUP);
+    }
+    p
+}
+
+/// `digest` with every search term kept, most expensive first. Nothing after `finish` reads the
+/// terms, so cutting them afterwards gives `digest` the same result as cutting inside it.
+pub(super) fn digest_whole(files: &[ReportInput], account: &Account) -> Performance {
     let mut p = Performance {
         campaigns: account
             .campaigns
@@ -587,7 +599,7 @@ fn sum_groups(groups: &[AdGroupPerf]) -> Metrics {
     sum
 }
 
-/// Totals, the thin flag, hidden term cost, and the term list cut to the most expensive.
+/// Totals, the thin flag, hidden term cost, and the term list sorted by cost.
 fn finish(c: &mut CampaignPerf, has_totals: bool, days: Option<u32>, mixed_windows: bool) {
     let empty = c.metrics.impressions == 0 && c.metrics.clicks == 0 && c.metrics.cost == 0.0;
     if !has_totals && empty {
@@ -630,6 +642,5 @@ fn finish(c: &mut CampaignPerf, has_totals: bool, days: Option<u32>, mixed_windo
                 .total_cmp(&a.metrics.cost)
                 .then(b.metrics.impressions.cmp(&a.metrics.impressions))
         });
-        g.search_terms.truncate(TERMS_PER_GROUP);
     }
 }

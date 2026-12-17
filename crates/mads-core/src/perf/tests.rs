@@ -1682,7 +1682,7 @@ fn account_detail_reads_keywords_and_terms_of_every_campaign() {
         ("termos.csv", OUTSIDE_TERMS),
     ]);
     assert!(d.missing.is_empty(), "{:?}", d.missing);
-    let names: Vec<&str> = d.campaigns.iter().map(|c| c.name.as_str()).collect();
+    let names: Vec<&str> = d.campaigns().iter().map(|c| c.name.as_str()).collect();
     assert_eq!(
         names,
         ["Catálogo: uvas", "Marca Vinellu", "Rotulos antigo"],
@@ -1723,7 +1723,7 @@ fn account_detail_names_the_reports_it_needs_and_lacks() {
     let d = detail_of(&[("palavras.csv", OUTSIDE_KEYWORDS)]);
     assert_eq!(d.missing, [ReportKind::SearchTerms]);
     assert_eq!(
-        d.campaigns.len(),
+        d.campaigns().len(),
         2,
         "a keywords report alone still names campaigns"
     );
@@ -1742,5 +1742,82 @@ fn account_detail_skips_files_that_are_not_reports() {
     let d = account_detail(&files);
     assert_eq!(d.unknown_files.len(), 1);
     assert!(d.unknown_files[0].starts_with("notas.csv: "));
-    assert_eq!(d.campaigns.len(), 2);
+    assert_eq!(d.campaigns().len(), 2);
+}
+
+/// A search terms report of one ad group with `n` terms, the cheapest last.
+fn many_terms(n: usize) -> String {
+    let mut body = String::from(
+        "Relatório de termos de pesquisa\n3 de outubro de 2026 - 5 de outubro de 2026\nTermo de pesquisa,Tipo de corresp.,Adicionada/excluída,Campanha,Grupo de anúncios,Cliques,Impr.,Custo,Conversões\n",
+    );
+    for i in 0..n {
+        let cost = n - i;
+        body.push_str(&format!(
+            "vinho tinto {i},Correspondência ampla,Nenhum,Rotulos antigo,Tintos,1,10,\"{cost},00\",\"0,00\"\n"
+        ));
+    }
+    body
+}
+
+#[test]
+fn account_detail_keeps_every_search_term_of_a_group() {
+    let terms = many_terms(TERMS_PER_GROUP + 15);
+    let d = detail_of(&[("palavras.csv", OUTSIDE_KEYWORDS), ("termos.csv", &terms)]);
+    let g = &d.campaign("Rotulos antigo").unwrap().ad_groups[0];
+    assert_eq!(g.search_terms_total, TERMS_PER_GROUP + 15);
+    assert_eq!(
+        g.search_terms.len(),
+        TERMS_PER_GROUP + 15,
+        "mads gaps sums every term per product, the long tail included"
+    );
+    assert_eq!(
+        g.search_terms[0].text, "vinho tinto 0",
+        "most expensive first"
+    );
+    let last = g.search_terms.last().map(|t| t.text.as_str());
+    assert_eq!(last, Some("vinho tinto 44"));
+    let clicks: u64 = g.search_terms.iter().map(|t| t.metrics.clicks).sum();
+    assert_eq!(clicks, 45);
+}
+
+#[test]
+fn digest_still_cuts_the_terms_account_detail_keeps() {
+    let terms = many_terms(TERMS_PER_GROUP + 15);
+    let files: Vec<ReportInput> = vec![("termos.csv".into(), read_table(terms.as_bytes()))];
+    let account = Account {
+        brand_kit: None,
+        campaigns: vec![campaign("Rotulos antigo", &[("Tintos", Vec::new())])],
+    };
+    let p = digest(&files, &account);
+    let g = &p.campaigns[0].ad_groups[0];
+    assert_eq!(g.search_terms_total, TERMS_PER_GROUP + 15);
+    assert_eq!(
+        g.search_terms.len(),
+        TERMS_PER_GROUP,
+        "the agents see the cut list"
+    );
+    assert_eq!(g.search_terms[0].text, "vinho tinto 0");
+}
+
+#[test]
+fn account_detail_tells_when_the_reports_cover_different_periods() {
+    let d = detail_of(&[
+        ("palavras.csv", OUTSIDE_KEYWORDS),
+        ("termos.csv", OUTSIDE_TERMS),
+    ]);
+    let w = d.window.as_ref().unwrap();
+    assert_eq!(
+        (w.start.as_str(), w.end.as_str(), w.days),
+        ("2026-10-03", "2026-10-05", 3)
+    );
+    assert!(!d.mixed_windows);
+    let later = OUTSIDE_TERMS.replace(
+        "3 de outubro de 2026 - 5 de outubro de 2026",
+        "1 de setembro de 2026 - 30 de setembro de 2026",
+    );
+    let d = detail_of(&[("palavras.csv", OUTSIDE_KEYWORDS), ("termos.csv", &later)]);
+    assert!(
+        d.mixed_windows,
+        "keywords and search terms of different periods do not add up"
+    );
 }

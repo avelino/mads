@@ -68,6 +68,8 @@ out/20261001-122850-b51417/
 
 `export` and `--resume` read `workspace.json`, not `input/`. `input/` is a record.
 
+`gaps` writes no run directory. It writes `gaps.md`, `gaps.toml` and, when a model judged intents, `transcripts/` in a new `gaps-<date>` folder of `--out`, and keeps the judged intents in `--out/gaps-intent.json`. See [mads gaps](cli.md#mads-gaps).
+
 ## Exit codes and the files
 
 | Exit code | `run.json` status | `google-ads/` CSVs and workbooks |

@@ -4854,6 +4854,7 @@ async fn acme_with_other_group_running(scoped: bool) -> SharedWorkspace {
         live.performance.campaigns[0].ad_groups = vec![crate::perf::AdGroupPerf {
             name: "other".into(),
             keywords: vec![crate::perf::KeywordPerf {
+                not_serving: false,
                 text: "acme other".into(),
                 match_type: None,
                 live_status: None,

@@ -34,6 +34,8 @@ const GROUP_STATUS: &[&str] = &[
 /// Exact names: the plain `Status` column of a keywords report is the serving status, such as
 /// Eligible or Limited, not Enabled or Paused.
 const KEYWORD_STATUS: &[&str] = &["status da palavra chave", "keyword status"];
+/// The plain `Status` column of a keywords report, such as `Eligible` or `Campaign paused`.
+const SERVING: &[&str] = &["status"];
 /// An RSA asset has a type, an app ad asset a field type.
 const ASSET_KIND: &[&str] = &[
     "tipo de recurso",
@@ -452,7 +454,7 @@ fn live_status(text: &str) -> Option<LiveStatus> {
     }
 }
 
-fn match_type(text: &str) -> Option<ReportedMatch> {
+pub(crate) fn match_type(text: &str) -> Option<ReportedMatch> {
     let t = fold(text);
     if t.contains("frase") || t.contains("phrase") {
         Some(ReportedMatch::Phrase)
@@ -465,6 +467,15 @@ fn match_type(text: &str) -> Option<ReportedMatch> {
     }
 }
 
+/// `Campanha pausada`, `Campaign paused`, `Grupo de anúncios removido`, `Ended`: the keyword
+/// cannot serve whatever its own status says.
+fn not_serving(text: &str) -> bool {
+    let t = fold(text);
+    ["paus", "remov", "encerr", "ended"]
+        .iter()
+        .any(|w| t.contains(w))
+}
+
 fn keyword(row: &Row) -> KeywordPerf {
     let reasons = row.text(REASONS);
     let quality_score = row.number(QUALITY);
@@ -473,6 +484,7 @@ fn keyword(row: &Row) -> KeywordPerf {
         text: normalize(row.text(KEYWORD).trim_matches(['"', '[', ']'])),
         match_type: match_type(&row.text(MATCH)),
         live_status: live_status(&row.text(KEYWORD_STATUS)),
+        not_serving: not_serving(&row.text(SERVING)),
         signals: signals(&reasons, quality_score),
         status_reasons: reasons,
         max_cpc: row.number(MAX_CPC),

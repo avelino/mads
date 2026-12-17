@@ -13,6 +13,7 @@ mads [OPTIONS] <COMMAND>
 | [`init`](#mads-init) | Reads a website with an agent and drafts `business.toml`, `catalog.csv` and `research.md` for review. | `0`, `1`, `2` |
 | [`generate`](#mads-generate) | Builds the account from `business.toml` and writes a run directory. | `0`, `1`, `2`, `3` |
 | [`optimize`](#mads-optimize) | Starts a new run from a finished one and the Google Ads reports of its live account. | `0`, `1`, `2`, `3` |
+| [`gaps`](#mads-gaps) | Lists the catalog products people search for that no keyword of the live account reaches. A model judges search intent unless `--skip-intent`. | `0`, `1`, `2` |
 | [`export`](#mads-export) | Validates and exports a finished run again, without calling any model. | `0`, `1`, `3` |
 | [`providers`](#mads-providers) | Lists the providers and whether each one is ready. | `0` |
 | `help` | Prints help for the program or a subcommand. | |
@@ -181,6 +182,60 @@ It also takes the [run flags](#mads-generate) and the [agent flags](#agent-flags
 - an `--outside-budget` name is not a campaign outside the run in the reports, is paused or removed there, is a campaign of the run, is in `guardrails.lock_budget`, is paused by `--pause-outside-run`, or is given twice
 
 The base run is read before the flags are checked, so a bad `--daily-budget`, `--target-*` or `--business` file with an unreadable base run exits `1`, not `2`. After the run directory exists, `optimize` prints a summary of the reports to stderr, just before the missions start.
+
+## mads gaps
+
+```text
+mads gaps [OPTIONS] --reports <REPORTS> <BUSINESS>
+```
+
+Reads the Google Ads reports of a live account and lists the catalog products people search for that no keyword reaches. A model judges what each search and keyword is for, unless `--skip-intent` is given. Nothing is created in the account and no run directory is written. It writes `gaps.md` and `gaps.toml` in a new `gaps-<date>` folder of `--out` (UTC date), numbered (`gaps-<date>-2`) when that day already has one. The last line of stdout is the folder path.
+
+| Argument or flag | Default | Description |
+|---|---|---|
+| `<BUSINESS>` | | Path to `business.toml`. It needs a `[catalog]`. Required. |
+| `--reports <REPORTS>` | | Folder with the CSV reports exported from Google Ads. The keywords and the search terms reports are both required. Required. |
+| `--out <OUT>` | `out` | Directory where the `gaps-<date>` folder is created. The judged intents are kept in `gaps-intent.json` here. |
+| `--skip-intent` | off | No model is called. Texts already in `gaps-intent.json` keep their intent, the others count as commercial. |
+| `--max-judged <MAX_JUDGED>` | `2000` | Most texts judged in one run, the most clicked first. The rest count as commercial until a later run judges them. |
+
+It also takes the [agent flags](#agent-flags). A provider is needed only when some text is not judged yet.
+
+### Which product a search is about
+
+A search or a keyword is about a product when it holds every word of the product's `name` or of one of its `aliases`, in any order. Connectors such as `de`, `para`, `to` and `from` are not needed. When names of several products match, the name with the most words wins. Two products with the very same words, such as `A to B` and `B to A`, are told apart by the order of the words in the search. A search that still names several products is split: each gets an equal share of its clicks, impressions, cost and conversions, and it is never a seed.
+
+### What a model judges
+
+The texts tied to a product that `gaps-intent.json` does not know are judged in missions of 150 texts: searches with clicks and the keywords that can serve. Each gets `commercial`, `navigational` (phone, address, support) or `informational` (news, jobs, how-to). Only commercial ones count. A text no model judged counts as commercial. Before the missions start, `gaps` prints a rough token estimate. Every label is saved to `gaps-intent.json` as soon as its batch ends, also when the batch fails, so a later run judges only new texts. When some batches fail, `gaps` warns `<n> batches were not fully judged` and their texts count as commercial. When no batch judged anything, it exits `1` and writes no gaps files. Transcripts go to `transcripts/` in the gaps folder.
+
+### What is covered
+
+A keyword can serve when it is not paused or removed and its campaign and ad group are not either. The campaign and ad group status columns, and the keywords report's plain `Status` (such as `Campaign paused`), are read. A status no column gives counts as enabled. A commercial keyword that can serve and names a product reaches a search of that product by its match type: exact is the same text, phrase is the keyword's words in order, broad (or an unknown match type) is all of its words in any order. Close variants are not modeled.
+
+A product's open demand is its commercial searches that no keyword reaches. Each product gets a path:
+
+- `new_campaign`: its open clicks reach the demand bar.
+- `covered`: a keyword names it and its open clicks are under the bar.
+- `watch`: no keyword names it and its open clicks are under the bar.
+
+The demand bar is the first quartile of clicks per ad group of the keywords report, counting the groups with clicks. Under 8 such groups it is the smallest one. The open CTR is weak when it is 30% or more under the CTR of the search terms that exact and phrase keywords reached, and the open searches have at least the first quartile of impressions per ad group. A weak CTR makes the product `priority = "high"`. It does not change the path.
+
+### gaps.toml
+
+One `[[campaign]]` per catalog `category` with `new_campaign` products, named `Gaps: <category>` (`Gaps: catalog` when the category is empty). A name the account already has gets a number, such as `Gaps: Stations 2`. Each `[[campaign.product]]` has `approved = false`: set it to `true` on the products to build. Nothing reads the approvals yet: building them is the planned `mads generate --alongside` (issue #122). Its `keywords` are up to 20 phrase keywords from its open searches with clicks, leaving out searches split with another product, searches that hold a brand term, and searches excluded in every campaign and ad group that served them. Each `[[campaign.live_negative]]` lists those keywords as exact negatives for a live campaign that served them and does not already exclude them. A campaign paused or removed in the campaigns report, or whose every keyword the keywords report shows stopped, gets none. Nothing exports them. There is no limit on products per campaign.
+
+### gaps.md
+
+It shows how the account was read (period, files that are not a report, the bars, the clicks left out as non-commercial, the texts not judged), each suggested campaign with its 20 products with the most open cost, the covered products whose covered searches have a weak CTR, the products to watch, up to 20 commercial searches no product matches (brand terms left out), and the split searches. Performance Max does not show its searches in the search terms report, so the demand it serves is not counted.
+
+```text
+Products: 2. With open demand: 1. To watch: 0. Covered: 1. To approve in gaps.toml: 1 (suggested campaigns: 1).
+3 searches and keywords were not judged and counted as commercial
+out/gaps-2026-12-17
+```
+
+`gaps` exits `2` when `business.toml` cannot be loaded, it has no catalog, the reports folder cannot be read or holds no report mads knows, the keywords or search terms report is missing, or a provider is needed and missing or not ready. Nothing is written then. It exits `1` when `gaps-intent.json` cannot be read or is not valid (it is never overwritten then), when the model judged nothing, or a file cannot be written.
 
 ## mads export
 

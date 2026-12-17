@@ -1832,3 +1832,18 @@ fn a_group_named_in_two_reports_is_one_group() {
     assert_eq!(c.ad_groups[0].keywords.len(), 1);
     assert_eq!(c.ad_groups[0].search_terms.len(), 3);
 }
+
+#[test]
+fn a_keyword_whose_plain_status_says_paused_cannot_serve() {
+    let pt = "Relatório de palavras-chave da rede de pesquisa\n3 de outubro de 2026 - 5 de outubro de 2026\nStatus da palavra-chave,Palavra-chave,Tipo de corresp.,Campanha,Grupo de anúncios,Status,Impr.,Custo,Cliques,Conversões\nAtivado,vinho tinto,Correspondência ampla,Rotulos antigo,Tintos,Campanha pausada,0,\"0,00\",0,\"0,00\"\nAtivado,malbec,Correspondência ampla,Rotulos antigo,Uvas,Qualificado,10,\"1,00\",1,\"0,00\"\nAtivado,syrah,Correspondência ampla,Rotulos antigo,Velho,Grupo de anúncios removido,0,\"0,00\",0,\"0,00\"\n";
+    let en = "Search keyword report\nOctober 3, 2026 - October 5, 2026\nKeyword status,Keyword,Match type,Campaign,Ad group,Status,Impr.,Cost,Clicks,Conversions\nEnabled,red wine,Broad match,Old labels,Reds,Campaign paused,0,0.00,0,0.00\nEnabled,malbec,Broad match,Old labels,Grapes,Eligible,10,1.00,1,0.00\n";
+    for (body, expected) in [(pt, vec![true, false, true]), (en, vec![true, false])] {
+        let d = detail_of(&[("palavras.csv", body)]);
+        let flags: Vec<bool> = d.campaigns()[0]
+            .ad_groups
+            .iter()
+            .map(|g| g.keywords[0].not_serving)
+            .collect();
+        assert_eq!(flags, expected, "{body}");
+    }
+}

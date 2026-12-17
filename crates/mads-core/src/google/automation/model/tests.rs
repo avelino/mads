@@ -635,6 +635,7 @@ fn a_keyword_the_report_never_lists_is_not_a_fixed_row_but_a_new_one_is() {
             quality_score: None,
             first_page_bid: None,
             top_of_page_bid: None,
+            not_serving: false,
             metrics: Default::default(),
         }],
         ..Default::default()

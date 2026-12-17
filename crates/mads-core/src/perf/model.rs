@@ -487,6 +487,10 @@ pub struct KeywordPerf {
     /// Status of the keyword in Google Ads. Only a keyword report with a status column knows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_status: Option<LiveStatus>,
+    /// The report's plain `Status` says it cannot serve: its campaign or ad group is paused,
+    /// removed or ended. The keywords report rarely has a campaign or ad group status column.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_serving: bool,
     pub status_reasons: String,
     pub signals: Vec<Signal>,
     pub max_cpc: Option<f64>,

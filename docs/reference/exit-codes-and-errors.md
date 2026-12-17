@@ -20,6 +20,7 @@ Which codes each command can return.
 | `mads generate` | `0` `1` `2` `3` | `--resume` with an unreadable `workspace.json` is `1`. |
 | `mads export` | `0` `1` `3` | Every read failure is `1`. Bad flags are `2`, raised by the argument parser. |
 | `mads optimize` | `0` `1` `2` `3` | Provider and flag errors are `2`, and so is a `--only-campaign` or `--only-group` name the base run cannot resolve. Run, report and app events errors are `1`. |
+| `mads gaps` | `0` `1` `2` | Every input and provider error is `2`, the reports folder included. An unreadable `gaps-intent.json`, a model that judged nothing, or a file that cannot be written is `1`. |
 | `mads init` | `0` `1` `2` | `1` when the mission does not finish. No files are written then. |
 | `mads providers` | `0` | Always `0`, whatever the statuses say. |
 
@@ -120,6 +121,21 @@ No run directory is created for any of the `optimize` errors. The report types m
 A file with an unknown header gets `no known report header (...)` followed by the first columns it found. An ads report is a known report.
 
 `warning: the reports cover different dates, export them for the same dates` is not an error. The run goes on.
+
+### mads gaps
+
+Exit `2` with nothing written, unless the row says otherwise. A missing or unready provider gives the same messages as `generate`.
+
+| Message | Cause |
+|---|---|
+| `<business.toml>: <message>` | The file cannot be read or is not valid. The message is the one `mads generate` gives. |
+| `mads gaps needs a catalog: set [catalog] file in business.toml` | No catalog. |
+| `cannot read reports folder <dir>: <reason>` | The folder does not exist or cannot be read. |
+| `no Google Ads report in <dir>: export search terms, keywords or campaigns as CSV (<details>)` | No CSV of the folder is a report mads knows. |
+| `mads gaps needs the keywords and the search terms reports; missing: <kinds>. Export each as CSV from Google Ads into the reports folder` | `<kinds>` is `Keywords`, `SearchTerms` or both. |
+| `cannot read <out>/gaps-intent.json: <reason>` | Exit `1`. The file exists and is not a valid intent book. |
+| `no search was judged: every batch failed (see <folder>/transcripts). Check the provider, or run with --skip-intent` | Exit `1`. The transcripts stay in the new gaps folder, and no gaps files are written. |
+| `warning: <n> batches were not fully judged; their texts count as commercial until the next run` | Exit `0`. Labels from the failed batches are kept. |
 
 ### Writing files
 

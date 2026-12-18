@@ -72,9 +72,14 @@ impl IntentBook {
         }
     }
 
+    /// Writes `<path>.tmp` then renames it over the book, like `Workspace::save`, so a run
+    /// stopped mid-save leaves the previous book whole.
     pub fn save(&self, path: &Path) -> io::Result<()> {
         let text = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
-        std::fs::write(path, text + "\n")
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(".tmp");
+        std::fs::write(&tmp, text + "\n")?;
+        std::fs::rename(&tmp, path)
     }
 }
 

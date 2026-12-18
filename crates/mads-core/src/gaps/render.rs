@@ -188,16 +188,24 @@ fn row(p: &ProductGap, reference: Option<f64>) -> String {
     let m = &p.open;
     format!(
         "| {} | {} | {} | {} | {:.2} | {:.2} | {} | {} | {} |",
-        p.name,
+        cell(&p.name),
         m.clicks,
         m.impressions,
         ctr(m, reference),
         m.cost,
         m.conversions,
         p.covered.clicks,
-        served.join(", "),
+        cell(&served.join(", ")),
         if p.weak_ctr { "high" } else { "normal" }
     )
+}
+
+/// A `|` inside a Markdown table cell ends the cell, so it is escaped, and a backslash first so
+/// that a name ending in one does not cancel the escape. A line break would end the row.
+fn cell(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('|', "\\|")
+        .replace(['\r', '\n'], " ")
 }
 
 fn ctr(m: &Metrics, reference: Option<f64>) -> String {

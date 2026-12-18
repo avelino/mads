@@ -520,6 +520,41 @@ fn a_long_campaign_shows_the_top_products_and_counts_the_rest() {
     );
 }
 
+/// A `|` in a name would end the cell and shift every column after it.
+#[test]
+fn a_pipe_in_a_name_stays_in_its_cell() {
+    let mut g = gaps();
+    for p in &mut g.products {
+        if p.name == "Central Station" {
+            p.name = "Central|Station".into();
+        }
+    }
+    let md = render_md(&g);
+    let row = md
+        .lines()
+        .find(|l| l.starts_with("| Central"))
+        .expect("the product row");
+    assert!(row.starts_with("| Central\\|Station |"), "{row}");
+    assert_eq!(row.replace("\\|", "").matches('|').count(), 10, "{row}");
+}
+
+/// A backslash before the pipe must not cancel its escape, and a line break must not end the row.
+#[test]
+fn a_backslash_or_a_line_break_in_a_name_stays_in_its_cell() {
+    let mut g = gaps();
+    for p in &mut g.products {
+        if p.name == "Central Station" {
+            p.name = "Central\\|Station\nNorth".into();
+        }
+    }
+    let md = render_md(&g);
+    let row = md
+        .lines()
+        .find(|l| l.starts_with("| Central"))
+        .expect("the product row");
+    assert!(row.starts_with("| Central\\\\\\|Station North |"), "{row}");
+}
+
 #[test]
 fn different_report_periods_are_flagged() {
     let later = terms().replace(HEAD, "1 de setembro de 2026 - 30 de setembro de 2026\n");
@@ -631,6 +666,10 @@ fn the_book_reads_back_and_a_missing_file_is_empty() {
     let path = dir.path().join("book.json");
     assert_eq!(IntentBook::load(&path).unwrap(), IntentBook::default());
     book().save(&path).unwrap();
+    assert!(
+        !dir.path().join("book.json.tmp").exists(),
+        "the temporary file is renamed over the book"
+    );
     let back = IntentBook::load(&path).unwrap();
     assert_eq!(
         back.get("Central Station  PHONE"),
@@ -643,6 +682,18 @@ fn the_book_reads_back_and_a_missing_file_is_empty() {
         IntentBook::load(&path).is_err(),
         "never overwrite a broken book"
     );
+}
+
+/// A save that fails before the rename leaves the previous book as it was.
+#[test]
+fn a_failed_save_keeps_the_previous_book() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.json");
+    book().save(&path).unwrap();
+    let before = std::fs::read_to_string(&path).unwrap();
+    std::fs::create_dir(dir.path().join("book.json.tmp")).unwrap();
+    assert!(IntentBook::default().save(&path).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 }
 
 #[test]

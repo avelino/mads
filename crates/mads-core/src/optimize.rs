@@ -57,6 +57,10 @@ pub enum OptimizeError {
     /// A name of `--only-campaign` or `--only-group` the base run cannot resolve. A usage error.
     #[error("{0}")]
     Scope(String),
+    /// `--pause-outside-run` or `--outside-budget` on a run made from a `generate --alongside`
+    /// run: they write rows for live campaigns, which that mode never touches. A usage error.
+    #[error("{0}")]
+    AlongsideFlag(String),
     #[error(transparent)]
     Io(#[from] io::Error),
 }
@@ -172,6 +176,9 @@ pub fn prepare(
             .collect();
     }
     performance.no_new_campaigns = overrides.no_new_campaigns || !performance.scope.is_empty();
+    // A run made with `generate --alongside` keeps its promise in every later run: E51.
+    performance.alongside = old.live.as_ref().is_some_and(|l| l.performance.alongside);
+    refuse_outside_rows_alongside(&performance, overrides)?;
     performance.outside_budget = plan_outside_budgets(
         &overrides.outside_budget,
         &performance,
@@ -328,6 +335,27 @@ fn plan_outside_budgets(
         });
     }
     Ok(planned)
+}
+
+/// The campaigns outside an alongside run are the live account it was built next to: no flag may
+/// write a row for them.
+fn refuse_outside_rows_alongside(
+    performance: &Performance,
+    overrides: &Overrides,
+) -> Result<(), OptimizeError> {
+    if !performance.alongside {
+        return Ok(());
+    }
+    let flag = if overrides.pause_outside_run {
+        "--pause-outside-run"
+    } else if !overrides.outside_budget.is_empty() {
+        "--outside-budget"
+    } else {
+        return Ok(());
+    };
+    Err(OptimizeError::AlongsideFlag(format!(
+        "{flag} changes campaigns outside the run, and the base run was made with mads generate --alongside: it only adds campaigns next to the live account and never writes a row for a live one"
+    )))
 }
 
 /// E41 before the run exists: the budget of the plan plus what the enabled campaigns outside
@@ -1197,6 +1225,47 @@ mod tests {
         );
         let paused = run("b", true);
         assert_eq!(paused.pause_outside_run, ["Antiga"]);
+    }
+
+    /// The base run as `generate --alongside` saves it: live, with the mode on.
+    fn alongside_base(root: &Path) -> PathBuf {
+        let base = base_run(root, MissionStatus::Finished);
+        let path = base.join("workspace.json");
+        let mut old = Workspace::load(&path).unwrap();
+        old.live = Some(Live {
+            baseline: old.account.clone(),
+            performance: Performance {
+                alongside: true,
+                ..Performance::default()
+            },
+        });
+        old.save(&path).unwrap();
+        base
+    }
+
+    #[test]
+    fn an_alongside_base_refuses_the_flags_that_change_live_campaigns() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = alongside_base(tmp.path());
+        let perf = reports(tmp.path(), &[("c.csv", OUTSIDE_REPORT)]);
+        let pause = Overrides {
+            pause_outside_run: true,
+            ..Overrides::default()
+        };
+        let budget = with_outside(&[("antiga", 1500)]);
+        for (flag, overrides) in [("--pause-outside-run", pause), ("--outside-budget", budget)] {
+            let out = tmp.path().join(flag);
+            let err = prepare(&base, &perf, &out, &overrides).err().unwrap();
+            assert!(matches!(err, OptimizeError::AlongsideFlag(_)), "{err}");
+            let text = err.to_string();
+            assert!(
+                text.contains(flag) && text.contains("--alongside"),
+                "{text}"
+            );
+            assert!(!out.exists(), "no run directory for a refused flag");
+        }
+        let p = prepare(&base, &perf, &tmp.path().join("ok"), &Overrides::default()).unwrap();
+        assert!(p.performance.alongside, "the mode is inherited");
     }
 
     fn capped(cents: u64) -> crate::input::Guardrails {

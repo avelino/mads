@@ -19,7 +19,7 @@ use crate::{
     google::{BULK_DIR, ExportLayout},
     images::{EDITOR_DIR, ImageModel, ImageStepConfig, ImageStepResult, run_image_step},
     input::Input,
-    mission::{PLAN_ID, campaign_id, campaign_mission, plan_mission_with},
+    mission::{PLAN_ID, alongside_plan_mission, campaign_id, campaign_mission, plan_mission_with},
     post::cross_negatives_except,
     report::{ReportData, ReportStatus, render_report},
     tools::{MissionKind, MissionTools, SharedWorkspace, ToolHost, ToolSettings},
@@ -306,8 +306,9 @@ impl Runner {
     async fn run_all(self: &Arc<Self>, drivers: &Drivers, parallel: usize) -> bool {
         let (needs_plan, plan) = {
             let ws = self.ws.lock().await;
-            (
-                !is_finished(&ws, PLAN_ID) || ws.account.campaigns.is_empty(),
+            let plan = if ws.live.as_ref().is_some_and(|l| l.performance.plan_fixed) {
+                alongside_plan_mission(&ws.input)
+            } else {
                 plan_mission_with(
                     &ws.input,
                     ws.live.is_some(),
@@ -317,7 +318,11 @@ impl Runner {
                     ws.live
                         .as_ref()
                         .is_some_and(|l| !l.performance.scope.is_empty()),
-                ),
+                )
+            };
+            (
+                !is_finished(&ws, PLAN_ID) || ws.account.campaigns.is_empty(),
+                plan,
             )
         };
         if needs_plan

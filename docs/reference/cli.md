@@ -93,6 +93,10 @@ Builds the account and writes a run directory under `--out`. To use it, see [Rev
 |---|---|---|---|
 | `[BUSINESS]` | | | Path to `business.toml`. Required unless `--resume` is given. |
 | `--resume <RESUME>` | | | Run directory to resume. Only the missions that are not finished run again. The input comes from the run's `workspace.json`, not from a `business.toml`. |
+| `--alongside <ALONGSIDE>` | | | Folder with the Google Ads reports of a live account. With it the run builds only the products approved in `--gaps`, in new Search campaigns, and writes no row for a campaign that already runs. Needs `[BUSINESS]`, `--gaps` and `--daily-budget`. Not with `--resume`. See [Build next to a live account](#build-next-to-a-live-account). |
+| `--gaps <GAPS>` | | | `gaps.toml` written by [`mads gaps`](#mads-gaps), with `approved = true` on the products to build. Only with `--alongside`. |
+| `--daily-budget <DAILY_BUDGET>` | | | Daily budget of the new campaigns of `--alongside`, in the account currency. The live campaigns keep theirs. Only with `--alongside`. |
+| `--status <STATUS>` | | `paused` | Status of the new campaigns of `--alongside`: `paused` or `enabled`. `export.status` of `business.toml` is not read. Only with `--alongside`. |
 
 Run flags, shared with `optimize`:
 
@@ -117,6 +121,20 @@ Run flags, shared with `optimize`:
 | `drive-folders` | The ads automation package in `google-ads/automation/`. See [Ads automation package](automation-package.md). |
 
 Without `--layout`, `generate` writes `bulk`, and `--resume` writes the layout saved in the run's `run.json`.
+
+### Build next to a live account
+
+`--alongside` reads the reports folder like [`mads optimize`](#mads-optimize) and needs its campaigns report, exported with paused and removed campaigns too. Every campaign in the reports is outside the run: no file gets a row for it, and `guardrails.max_account_daily` counts what it spends next to `--daily-budget`.
+
+The campaigns come from `gaps.toml`, not from a model. Each `[[campaign]]` with at least one approved product becomes one Search campaign with its name, `maximize_clicks` with no cap and the campaign negatives of `business.toml`. Each approved product becomes one ad group on its catalog page, with the product's `keywords` in its theme for the campaign agent. Those `keywords` (the real searches no live keyword reaches) are kept as phrase keywords of the group: every `upsert_ad_group` adds the ones the agent did not write, so `--resume` and `mads export` keep them too (they are saved in `workspace.json`). Each campaign gets the 1.00 a campaign needs at least (`E06`), then the rest of `--daily-budget` is split by the number of products, the remainder to the first campaign, so the budgets sum to the flag exactly. `[focus]` is refused, and `[app]` and `[campaigns] formats` are ignored: the run is Search only.
+
+The plan mission only writes the brand kit (`set_account_plan` returns `FIXED`). Then one mission per campaign writes keywords and ads, as in a normal run.
+
+Before the run directory exists, `generate` exits `2` when `gaps.toml` approves no product, approves one the catalog does not have or approves one twice, gives an approved product another url than the catalog (the catalog wins: rerun `mads gaps`), gives it a keyword the keyword rules refuse (`E01`, `E02`, `E08`, `E09` against a required or campaign negative, `E50`) or more than 20 keywords, has two campaign names with the same slug (letters and digits, such as `Gaps: malbec` and `Gaps - malbec`) or a name with no letter or digit, names a campaign the account has (`E51`), approves more than 5 campaigns or more products than `--max-ad-groups`, `--daily-budget` cannot give each campaign 1.00, or `--layout drive-folders` is given (the package cannot carry `maximize_clicks`, `E17`). With `guardrails.max_account_daily` it also exits `2` when `--daily-budget` plus what the enabled live campaigns spend is over the cap (lower `--daily-budget`), when the live campaigns alone reach the cap (raise it), or when a live campaign that is enabled or has no status has no budget in the campaigns report (export it with the Budget column). `--pause-outside-run` and `--outside-budget` are not flags of `generate`: this mode never changes a live campaign.
+
+The report says to import the new campaigns with Google Ads Editor: `maximize_clicks` has no verified web bulk template (`W18`), so `bulk/` has no file for them. When a campaign of such a run is in `bulk/`, the report offers both ways and says to pick one.
+
+The run is a base for `mads optimize` like any other. Its later runs keep `E51`: a plan campaign may not take the name of a live campaign that is not one of the run's own. They also refuse `--pause-outside-run` and `--outside-budget` with exit `2` before a run directory exists: both write rows for live campaigns, and this mode never touches one.
 
 ### Agent flags
 
@@ -181,6 +199,8 @@ It also takes the [run flags](#mads-generate) and the [agent flags](#agent-flags
 - `guardrails.max_account_daily` is set and no campaigns report was read (export the Campaigns report, or Campaigns by day, with the budget column)
 - an `--outside-budget` name is not a campaign outside the run in the reports, is paused or removed there, is a campaign of the run, is in `guardrails.lock_budget`, is paused by `--pause-outside-run`, or is given twice
 
+It exits `2` before it creates a run directory when the base run was made with `mads generate --alongside` (or from one) and `--pause-outside-run` or `--outside-budget` is given.
+
 The base run is read before the flags are checked, so a bad `--daily-budget`, `--target-*` or `--business` file with an unreadable base run exits `1`, not `2`. After the run directory exists, `optimize` prints a summary of the reports to stderr, just before the missions start.
 
 ## mads gaps
@@ -223,7 +243,7 @@ The demand bar is the first quartile of clicks per ad group of the keywords repo
 
 ### gaps.toml
 
-One `[[campaign]]` per catalog `category` with `new_campaign` products, named `Gaps: <category>` (`Gaps: catalog` when the category is empty). A name the account already has gets a number, such as `Gaps: Stations 2`. Each `[[campaign.product]]` has `approved = false`: set it to `true` on the products to build. Nothing reads the approvals yet: building them is the planned `mads generate --alongside` (issue #122). Its `keywords` are up to 20 phrase keywords from its open searches with clicks, leaving out searches split with another product, searches that hold a brand term, and searches excluded in every campaign and ad group that served them. Each `[[campaign.live_negative]]` lists those keywords as exact negatives for a live campaign that served them and does not already exclude them. A campaign paused or removed in the campaigns report, or whose every keyword the keywords report shows stopped, gets none. Nothing exports them. There is no limit on products per campaign.
+One `[[campaign]]` per catalog `category` with `new_campaign` products, named `Gaps: <category>` (`Gaps: catalog` when the category is empty). A name the account already has gets a number, such as `Gaps: Stations 2`. Each `[[campaign.product]]` has `approved = false`: set it to `true` on the products to build. [`mads generate --alongside`](#build-next-to-a-live-account) builds the approved ones. Its `keywords` are up to 20 phrase keywords from its open searches with clicks, leaving out searches split with another product, searches that hold a brand term, and searches excluded in every campaign and ad group that served them. Each `[[campaign.live_negative]]` lists those keywords as exact negatives for a live campaign that served them and does not already exclude them. A campaign paused or removed in the campaigns report, or whose every keyword the keywords report shows stopped, gets none. Nothing exports them. There is no limit on products per campaign.
 
 ### gaps.md
 

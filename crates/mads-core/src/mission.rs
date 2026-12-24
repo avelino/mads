@@ -12,6 +12,7 @@ const PLAN_EXISTING_ONLY: &str = include_str!("../prompts/plan/existing-only.md"
 const PLAN_SCOPE: &str = include_str!("../prompts/plan/scope.md");
 const PLAN_TARGETS: &str = include_str!("../prompts/plan/targets.md");
 const PLAN_FINISH: &str = include_str!("../prompts/plan/finish.md");
+const PLAN_ALONGSIDE: &str = include_str!("../prompts/plan/alongside.md");
 const CAMPAIGN_PROMPT: &str = include_str!("../prompts/campaign.md");
 const IMAGE_CAMPAIGN_PROMPT: &str = include_str!("../prompts/image-campaign.md");
 
@@ -84,6 +85,24 @@ pub fn plan_mission_with(
     }
 }
 
+/// The plan mission of a first `--alongside` run: the campaigns are fixed, so it writes the brand
+/// kit only. Its prompt is `alongside.md` plus the brand kit section of `finish.md`.
+pub fn alongside_plan_mission(input: &Input) -> MissionSpec {
+    let kit = PLAN_FINISH
+        .split("## Rules of thumb")
+        .next()
+        .unwrap_or_default();
+    MissionSpec {
+        id: PLAN_ID.into(),
+        system: format!("{}\n\n{}\n", PLAN_ALONGSIDE.trim_end(), kit.trim_end()),
+        user: format!(
+            "Write the brand kit of the new campaigns of {}. Write every text in {}. Call get_business first.",
+            input.business.name, input.business.language
+        ),
+        web_search: false,
+    }
+}
+
 pub fn campaign_mission(input: &Input, campaign: &Campaign) -> MissionSpec {
     MissionSpec {
         id: campaign_id(&campaign.slug),
@@ -142,6 +161,30 @@ mod tests {
         )];
         input.budget.target_cpa = Some(Cents(4000));
         input
+    }
+
+    #[test]
+    fn the_alongside_plan_writes_the_brand_kit_only() {
+        let m = alongside_plan_mission(&testutil::input());
+        assert_eq!(m.id, "plan");
+        assert!(m.user.contains("get_business") && m.user.contains("pt-BR"));
+        for needle in [
+            "plan_fixed",
+            "FIXED",
+            "set_brand_kit",
+            "finish",
+            "## Brand kit",
+            "8 to 12 headlines",
+        ] {
+            assert!(m.system.contains(needle), "{needle}");
+        }
+        for absent in [
+            "## Rules of thumb",
+            "Call `set_account_plan` once",
+            "A campaign you leave out is paused",
+        ] {
+            assert!(!m.system.contains(absent), "{absent}");
+        }
     }
 
     #[test]

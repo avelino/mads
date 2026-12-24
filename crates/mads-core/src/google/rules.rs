@@ -22,7 +22,7 @@ const NAME: usize = 255;
 const KEYWORD: usize = 80;
 pub(crate) const KEYWORD_WORDS: usize = 10;
 pub(crate) const KEYWORD_FORBIDDEN: &str = "!@%^*(){};~`<>?\\|,[]\"";
-const MIN_CAMPAIGN_BUDGET: Cents = Cents(100);
+pub(crate) const MIN_CAMPAIGN_BUDGET: Cents = Cents(100);
 /// Fewest specific headlines an ad group writes before the brand kit completes its ad.
 pub const MIN_SPECIFIC_HEADLINES: usize = 3;
 /// Fewest specific descriptions an ad group writes before the brand kit completes its ad.
@@ -556,33 +556,45 @@ impl<'a> Rules<'a> {
         );
         for (i, k) in ag.keywords.iter().enumerate() {
             let at = format!("{path}.keywords[{i}]");
-            keyword_text(out, &at, &k.text);
-            self.focus_terms(out, &at, &k.text);
-            if let Some(term) = self.avoided_term(&normalize(&k.text)) {
-                let msg = format!("keyword contains avoided term '{term}'");
-                out.push(Issue::error("E50", at.clone(), msg));
-            }
-            let blocker = self
-                .required_negatives
-                .iter()
-                .chain(campaign_negatives)
-                .chain(&ag.negatives)
-                .find(|n| blocks(n, k));
-            if let Some(n) = blocker {
-                let required = self.required_negatives.iter().any(|r| same_negative(r, n));
-                let msg = if required {
-                    format!(
-                        "required negative '{}' from [campaigns] negatives blocks keyword '{}'",
-                        n.text, k.text
-                    )
-                } else {
-                    format!("negative '{}' blocks keyword '{}'", n.text, k.text)
-                };
-                out.push(Issue::error("E09", at, msg));
-            }
+            self.keyword(out, &at, k, campaign_negatives, &ag.negatives);
         }
         for (i, n) in ag.negatives.iter().enumerate() {
             keyword_text(out, &format!("{path}.negatives[{i}]"), &n.text);
+        }
+    }
+
+    /// One keyword on its own: its text, the focus, avoided terms and the negatives that block it.
+    pub(crate) fn keyword(
+        &self,
+        out: &mut Vec<Issue>,
+        at: &str,
+        k: &Keyword,
+        campaign_negatives: &[Keyword],
+        group_negatives: &[Keyword],
+    ) {
+        keyword_text(out, at, &k.text);
+        self.focus_terms(out, at, &k.text);
+        if let Some(term) = self.avoided_term(&normalize(&k.text)) {
+            let msg = format!("keyword contains avoided term '{term}'");
+            out.push(Issue::error("E50", at, msg));
+        }
+        let blocker = self
+            .required_negatives
+            .iter()
+            .chain(campaign_negatives)
+            .chain(group_negatives)
+            .find(|n| blocks(n, k));
+        if let Some(n) = blocker {
+            let required = self.required_negatives.iter().any(|r| same_negative(r, n));
+            let msg = if required {
+                format!(
+                    "required negative '{}' from [campaigns] negatives blocks keyword '{}'",
+                    n.text, k.text
+                )
+            } else {
+                format!("negative '{}' blocks keyword '{}'", n.text, k.text)
+            };
+            out.push(Issue::error("E09", at, msg));
         }
     }
 

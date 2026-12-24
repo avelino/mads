@@ -19,6 +19,11 @@ struct GapsFile {
     campaign: Vec<SuggestedCampaign>,
 }
 
+/// The campaigns of a `gaps.toml`, as `mads gaps` wrote it or as the advertiser edited it.
+pub fn read_toml(text: &str) -> Result<Vec<SuggestedCampaign>, toml::de::Error> {
+    toml::from_str::<GapsFile>(text).map(|f| f.campaign)
+}
+
 /// The suggested campaigns, each product with `approved = false`.
 pub fn render_toml(gaps: &Gaps) -> Result<String, toml::ser::Error> {
     let body = toml::to_string(&GapsFile {

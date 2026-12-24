@@ -520,11 +520,9 @@ fn has_deferred_pauses(d: &ReportData) -> bool {
         })
 }
 
-fn import_steps(md: &mut String, d: &ReportData) {
-    if d.layout == ExportLayout::DriveFolders {
-        drive_folders_steps(md, d);
-        return;
-    }
+/// The heading of the import steps and the paragraph that says which files to use, up to the
+/// second Editor step.
+fn import_intro(md: &mut String, d: &ReportData, alongside: bool) {
     let last = match d.input.export.status {
         ExportStatus::Paused => "Campaigns arrive paused. Review them before enabling.",
         ExportStatus::Enabled => {
@@ -540,7 +538,18 @@ fn import_steps(md: &mut String, d: &ReportData) {
         .live
         .as_ref()
         .is_some_and(|l| !l.performance.scope.is_empty());
-    if scoped {
+    let new = "Every campaign in these files is new: this run adds them next to the live account (`--alongside`) and writes no row for a campaign the account already has.";
+    if alongside && in_bulk(d) {
+        let _ = writeln!(
+            md,
+            "## How to import\n\n{new} Pick one way, Google Ads Editor (`google-ads/{EDITOR_FILE}`) or the web upload (`google-ads/bulk/`), not both: importing both creates every campaign twice. {last}\n\n{editor}"
+        );
+    } else if alongside {
+        let _ = writeln!(
+            md,
+            "## How to import\n\n{new} Import them with Google Ads Editor: `google-ads/bulk/` has no file for them, since the web bulk upload has no verified Maximize clicks template (W18). {last}\n\n{editor}"
+        );
+    } else if scoped {
         let _ = writeln!(
             md,
             "## How to import\n\nThis run replaces only the part of a live account named at the top of Performance data. Import it with Google Ads Editor only: the files in `google-ads/bulk/` would add every Search campaign a second time. A campaign of the scope arrives enabled, a campaign kept only for some of its groups keeps its status, and what this run dropped from the scope arrives paused. Nothing else in the account has a row.\n\n{editor}"
@@ -556,6 +565,16 @@ fn import_steps(md: &mut String, d: &ReportData) {
             "## How to import\n\nPick one way. The files in `google-ads/bulk/` are for the web upload only: importing them into Editor as well creates every Search campaign twice. {last}\n\n{editor}"
         );
     }
+}
+
+fn import_steps(md: &mut String, d: &ReportData) {
+    if d.layout == ExportLayout::DriveFolders {
+        drive_folders_steps(md, d);
+        return;
+    }
+    // The first `--alongside` run writes only new campaigns, so the web upload works too.
+    let alongside = d.live.as_ref().is_some_and(|l| l.performance.plan_fixed);
+    import_intro(md, d, alongside);
     if has_images(d) {
         md.push_str(
             "3. Account, Import, Image assets from files, select the folder `google-ads/editor/images`, and choose to import image assets to the root folder: the pictures sit in one subfolder per campaign, which the account does not have, and the default skips them.\n\
@@ -580,9 +599,18 @@ fn import_steps(md: &mut String, d: &ReportData) {
     if unverified {
         md.push_str("\n> Performance Max rows follow Google's documented Editor headers and have not gone through a real import yet. Check the import preview.\n");
     }
-    if d.live.is_some() {
-        return;
+    if d.live.is_none() || (alongside && in_bulk(d)) {
+        web_steps(md, d);
     }
+}
+
+/// Some campaign of the run is in `google-ads/bulk/`.
+fn in_bulk(d: &ReportData) -> bool {
+    d.account.campaigns.iter().any(crate::google::in_bulk)
+}
+
+/// The web bulk upload of `google-ads/bulk/`, for a run that writes only new campaigns.
+fn web_steps(md: &mut String, d: &ReportData) {
     md.push_str(
         "\n### Google Ads on the web, Search campaigns only\n\n\
          1. Open Google Ads, then Tools, Bulk actions, Uploads.\n\
@@ -886,6 +914,36 @@ mod tests {
             live.performance.campaigns[0].metrics.conversions = 3.0;
         }
         assert!(!render_report(&d).contains("no conversion tracking"));
+    }
+
+    #[test]
+    fn an_alongside_run_offers_the_web_upload_only_when_bulk_has_its_campaigns() {
+        let mut d = data(&testutil::input(), &account());
+        d.live = Some(Live {
+            baseline: Account::default(),
+            performance: crate::perf::Performance {
+                alongside: true,
+                plan_fixed: true,
+                ..Default::default()
+            },
+        });
+        let md = render_report(&d);
+        assert!(
+            md.contains("Pick one way, Google Ads Editor (`google-ads/editor/account.csv`) or the web upload (`google-ads/bulk/`), not both"),
+            "{md}"
+        );
+        assert!(md.contains("### Google Ads on the web"), "{md}");
+        assert!(!md.contains("Google Ads Editor only"), "{md}");
+        // Maximize clicks has no verified bulk template: bulk/ has no file, Editor is the way.
+        d.account.campaigns[0].bid_strategy = BidStrategy::MaximizeClicks { max_cpc: None };
+        let md = render_report(&d);
+        assert!(
+            md.contains(
+                "Import them with Google Ads Editor: `google-ads/bulk/` has no file for them"
+            ),
+            "{md}"
+        );
+        assert!(!md.contains("### Google Ads on the web"), "{md}");
     }
 
     #[test]

@@ -2,16 +2,19 @@ use std::{path::Path, sync::Arc};
 
 use anyhow::Context;
 use mads_core::{
+    alongside::{AlongsideOptions, alongside_workspace},
     events::EventSink,
-    google::ExportLayout,
-    input::{Input, load_input, parse_input_toml},
+    gaps::read_toml,
+    google::{Cents, ExportLayout},
+    input::{ExportStatus, Input, load_input, parse_input_toml},
+    optimize::read_reports,
     run::{Drivers, RunConfig, RunDir, generate},
     workspace::Workspace,
 };
 use mads_providers::{WebClient, build_drivers, build_image_model, preflight};
 
 use crate::{
-    cli::{CliError, GenerateArgs, Layout, RunArgs, usage},
+    cli::{CliError, GenerateArgs, Layout, RunArgs, StatusArg, usage},
     render::{Format, pump},
 };
 
@@ -147,7 +150,60 @@ pub(crate) async fn execute(
     Ok(result?.exit_code)
 }
 
+/// `--alongside`: the workspace with its campaigns fixed from gaps.toml, checked before a run
+/// directory exists. Every problem is a usage error (exit 2).
+fn alongside_workspace_for(args: &GenerateArgs, reports: &Path) -> anyhow::Result<Workspace> {
+    if args.run.layout == Some(Layout::DriveFolders) {
+        return Err(usage(
+            "--alongside does not work with --layout drive-folders: the package has no Maximize clicks column (E17), so leave --layout out",
+        ));
+    }
+    let input = load_input_for(args)?;
+    let files = read_reports(reports).map_err(|e| usage(e.to_string()))?;
+    let gaps_path = args
+        .gaps
+        .as_deref()
+        .ok_or_else(|| usage("--alongside needs --gaps"))?;
+    let text = std::fs::read_to_string(gaps_path)
+        .map_err(|e| usage(format!("cannot read {}: {e}", gaps_path.display())))?;
+    let gaps = read_toml(&text).map_err(|e| usage(format!("{}: {e}", gaps_path.display())))?;
+    let daily = args
+        .daily_budget
+        .and_then(Cents::from_f64)
+        .ok_or_else(|| usage("--daily-budget must be greater than 0 with at most 2 decimals"))?;
+    let opts = AlongsideOptions {
+        daily_budget: daily,
+        status: args.status.map_or(ExportStatus::Paused, StatusArg::core),
+        max_ad_groups: args.run.max_ad_groups,
+    };
+    alongside_workspace(input, &files, &gaps, &opts).map_err(|e| usage(e.to_string()))
+}
+
+/// `generate --alongside`: the run starts from a saved workspace, so `generate` loads it and runs
+/// the brand kit mission, then one mission per campaign.
+async fn run_alongside(args: GenerateArgs, reports: &Path, format: Format) -> anyhow::Result<i32> {
+    let mut ws = alongside_workspace_for(&args, reports)?;
+    let drivers = drivers_for(&args.run, &ws.input, &[]).await?;
+    let run_dir = prepare_run_dir(&args)?;
+    snapshot_logo(&run_dir, &mut ws.input)?;
+    ws.save(&run_dir.join("workspace.json"))
+        .context("could not write workspace.json")?;
+    let input = ws.input.clone();
+    execute(
+        &args.run,
+        args.run.layout.map(Layout::core),
+        input,
+        drivers,
+        run_dir,
+        format,
+    )
+    .await
+}
+
 pub async fn run(args: GenerateArgs, format: Format) -> anyhow::Result<i32> {
+    if let Some(reports) = args.alongside.clone() {
+        return run_alongside(args, &reports, format).await;
+    }
     // Everything that can be wrong with the inputs fails here, before a run directory exists.
     let mut input = load_input_for(&args)?;
     if !input.apps.is_empty()

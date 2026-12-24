@@ -84,6 +84,26 @@ Every key and limit is in [business.toml reference](business-toml.md) and [catal
 | `--currency must be 3 uppercase letters, such as BRL` | `init` |
 | `<files> already exist: use --force to overwrite` | `init` |
 | `--daily-budget must be greater than 0 with at most 2 decimals` | `optimize`. `--target-cpa`, `--target-cpi` and `--target-cps` print the same message. |
+| `--daily-budget must be greater than 0 with at most 2 decimals` | `generate --alongside`. |
+| `--alongside needs the campaigns report, exported with paused and removed campaigns too: a new campaign named like an old one would change it on import` | `generate --alongside` |
+| `business.toml has [focus]: --alongside builds the products approved in gaps.toml, so remove [focus] or use another business.toml` | `generate --alongside` |
+| `gaps.toml approves no product: set approved = true on the products to build` | `generate --alongside` |
+| `gaps.toml campaign '<campaign>' approves '<id>', which is not in the catalog` | `generate --alongside` |
+| `gaps.toml approves '<id>' more than once: keep it in one campaign` | `generate --alongside` |
+| `gaps.toml campaigns '<first>' and '<second>' make the same campaign slug '<slug>': rename one, each block becomes its own campaign` | `generate --alongside`. The slug keeps ASCII letters and digits, so `Gaps: malbec` and `Gaps - malbec` collide. Every block is checked, approved or not. |
+| `gaps.toml campaign name '<name>' needs letters or digits: it becomes the campaign name` | `generate --alongside` |
+| `--alongside does not work with --layout drive-folders: the package has no Maximize clicks column (E17), so leave --layout out` | `generate --alongside` |
+| `gaps.toml has url <url> for '<id>' and the catalog has <url>: the catalog wins, so rerun mads gaps to write the catalog page in gaps.toml` | `generate --alongside`. Only approved products are checked. |
+| `gaps.toml keyword '<seed>' of '<id>' cannot be a keyword: <code> <message>. Edit or remove it in gaps.toml` | `generate --alongside`. The code is `E01`, `E02`, `E08`, `E09` or `E50`. |
+| `gaps.toml gives '<id>' <n> keywords and a product keeps at most 20: remove some in gaps.toml` | `generate --alongside` |
+| `E51: '<name>' is the name of a campaign the live account has: rename it in gaps.toml (the import matches campaigns by name)` | `generate --alongside` |
+| `gaps.toml approves products in <n> campaigns and an account plan holds at most 5: approve fewer categories` | `generate --alongside` |
+| `gaps.toml approves <n> products and the run is limited to <max> ad groups: approve fewer or raise --max-ad-groups` | `generate --alongside` |
+| `--daily-budget <amount> cannot give each of the <n> campaigns the 1.00 a campaign needs at least` | `generate --alongside` |
+| `the live campaigns spend <outside> a day and guardrails.max_account_daily is <cap>: lower --daily-budget to <room> or less (this run never changes a live campaign)` | `generate --alongside` with the cap set. |
+| `the live campaigns spend <outside> a day and guardrails.max_account_daily is <cap>, which leaves no room for new campaigns: raise guardrails.max_account_daily in business.toml` | `generate --alongside` with the cap set. |
+| `guardrails.max_account_daily is set and these live campaigns, enabled or with no status in the report, have no daily budget in it: <names>: export the campaigns report with the Budget column, so the cap can count what they spend` | `generate --alongside` with the cap set. |
+| `cannot read <gaps.toml>: <reason>` and `<gaps.toml>: <parse error>` | `generate --alongside` |
 | `invalid value '<v>' for '--mission-timeout <MISSION_TIMEOUT>': ...` | Any command with the agent flags. Durations take `90s`, `15m`, `2h` or bare seconds. |
 
 An invalid `--app` value is exit `2` and prints the `app.*` message from [business.toml reference](business-toml.md).
@@ -111,6 +131,7 @@ An invalid `--app` value is exit `2` and prints the `app.*` message from [busine
 | `guardrails.max_account_daily is set and these enabled campaigns outside the run have no daily budget in the reports: <names>: export a campaigns report with the budget column, or pass --pause-outside-run to pause them, or --outside-budget <campaign>=<amount> to give one a budget` | `optimize`, exit `1`. |
 | `guardrails.max_account_daily is set and no campaigns report was read, so what the campaigns outside the run spend is unknown: export the Campaigns report (or Campaigns by day) with the budget column into the reports folder` | `optimize`, exit `1`. |
 | `--outside-budget <campaign>: <reason>` | `optimize`, exit `1`. The campaign is not outside the run in the reports, is paused or removed there, is in the run, is in `guardrails.lock_budget`, is paused by `--pause-outside-run`, or is named twice. |
+| `--pause-outside-run changes campaigns outside the run, and the base run was made with mads generate --alongside: ...` (or `--outside-budget ...`) | `optimize`, exit `2`, before a directory is created. |
 | `--outside-budget <spec>: <reason>` | `optimize`, exit `2`. The spec has no `=`, an empty name, or an amount that is not greater than 0 with at most 2 decimals. |
 | `--business <file>: <message>` | `optimize --business`, exit `2`. The file cannot be read or is not a valid `business.toml`, and the message is the one `mads generate` gives. No run directory is created. |
 | `--guardrails <file>: <key>: <message>` and `cannot read --guardrails <file>: <reason>` | `optimize --guardrails`, exit `2`. |

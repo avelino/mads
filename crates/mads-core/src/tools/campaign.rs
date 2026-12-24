@@ -131,6 +131,54 @@ fn with_kept(
     out
 }
 
+/// The seeds of a group of `mads generate --alongside`: what people searched for its product.
+fn seeds_of(ws: &Workspace, entity_ids: &[String]) -> Vec<String> {
+    let Some(live) = &ws.live else {
+        return Vec::new();
+    };
+    entity_ids
+        .iter()
+        .filter_map(|id| live.performance.seeds.get(id))
+        .flatten()
+        .cloned()
+        .collect()
+}
+
+/// Each seed as a phrase keyword the group does not have yet, after the ones the agent wrote.
+/// Returns how many it added.
+fn with_seeds(keywords: &mut Vec<Keyword>, seeds: &[String]) -> usize {
+    let before = keywords.len();
+    for seed in seeds {
+        let key = normalize(seed);
+        let has = keywords
+            .iter()
+            .any(|k| k.match_type == MatchType::Phrase && normalize(&k.text) == key);
+        if !has {
+            keywords.push(Keyword {
+                text: seed.clone(),
+                match_type: MatchType::Phrase,
+            });
+        }
+    }
+    keywords.len() - before
+}
+
+/// E13 on the keyword count says how many keywords the seeds took, so the agent writes fewer.
+fn note_seeds(issues: &mut [Issue], at: &str, added: usize) {
+    if added == 0 {
+        return;
+    }
+    for i in issues
+        .iter_mut()
+        .filter(|i| i.code == "E13" && i.path == at)
+    {
+        i.message = format!(
+            "{}: {added} of them are the seeds of gaps.toml that mads adds to this group, so write fewer keywords",
+            i.message
+        );
+    }
+}
+
 fn pins(args: Vec<PinArg>) -> Vec<Pin> {
     args.into_iter()
         .map(|p| Pin {
@@ -445,6 +493,7 @@ async fn upsert_ad_group(t: &MissionTools, slug: &str, a: UpsertAdGroupArgs) -> 
     }
     let mut issues = Vec::new();
     let (name, url) = (planned.name.clone(), planned.final_url.clone());
+    let seeds = seeds_of(ws, &planned.entity_ids);
     let kept: Vec<String> = a
         .rsa
         .keep_headlines
@@ -465,6 +514,7 @@ async fn upsert_ad_group(t: &MissionTools, slug: &str, a: UpsertAdGroupArgs) -> 
         .and_then(|live| super::live::ran_rsa(live, &campaign.name, &name));
     let current: Vec<&Rsa> = built.into_iter().chain(ran).collect();
     let mut ad_group = build_ad_group(a, &name, &url, campaign.intent, &current, &mut issues);
+    let added = with_seeds(&mut ad_group.keywords, &seeds);
     issues.extend(super::live::pin_floor(
         ws.live.as_ref(),
         &campaign.name,
@@ -511,6 +561,7 @@ async fn upsert_ad_group(t: &MissionTools, slug: &str, a: UpsertAdGroupArgs) -> 
     let prefix = format!("campaign.ad_groups[{gi}]");
     let found = rules.campaign(&candidate, ws.account.brand_kit.as_ref(), false, "campaign");
     issues.extend(found.into_iter().filter(|i| i.path.starts_with(&prefix)));
+    note_seeds(&mut issues, &format!("{prefix}.keywords"), added);
     let (errors, warnings) = split(issues);
     if !errors.is_empty() {
         return ToolOutput::fail_issues(

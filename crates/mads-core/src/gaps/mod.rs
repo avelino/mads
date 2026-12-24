@@ -34,7 +34,7 @@ use thiserror::Error;
 pub use demand::texts_to_judge;
 pub use intent::{IntentBook, SearchIntent};
 pub use matcher::{Hit, Matcher};
-pub use render::{GAPS_MD, GAPS_TOML, new_folder, render_md, render_toml, write};
+pub use render::{GAPS_MD, GAPS_TOML, new_folder, read_toml, render_md, render_toml, write};
 
 use crate::{
     input::Input,

@@ -47,6 +47,7 @@ The `E` and `W` codes are in [Validation rules](validation-rules.md). These code
 | `NOT_FOUND` | The campaign is gone from the plan, `get_ad_group_performance` ran on a campaign with no live data, or it got a group neither the run nor the reports know. |
 | `LIVE_DETAIL` | In `mads optimize`, `upsert_ad_group` or `upsert_asset_group` got a group that ran before the mission read it with `get_ad_group_performance`. |
 | `UNSUPPORTED` | `set_account_plan` got a Search campaign with `maximize_conversions`, a `max_cpc` on anything but a Search `maximize_clicks`, or an image or App campaign the run cannot build. |
+| `FIXED` | `set_account_plan` in the first run of `mads generate --alongside`: the campaigns come from `gaps.toml`, and `get_business` has `plan_fixed: true`. |
 | `NO_IMAGE_REASON` | Demand Gen and Performance Max can be planned and the plan has none and no rationale contains `No image campaign:`. |
 | `NO_APP_REASON` | The app is available and the plan has no `app_installs` campaign and no rationale contains `No app campaign:`. |
 | `PERSIST` | The workspace could not be saved to disk. |
@@ -126,7 +127,7 @@ The `reason` of `image_campaigns` and `app_campaigns` is one of these.
 | `demand_gen` | `maximize_clicks`, `maximize_conversions` | none |
 | `app_installs` | `maximize_conversions` | `[app]` in `business.toml` |
 
-In a `mads optimize --no-new-campaigns` run, `get_business` has `no_new_campaigns: true`. In a run with `--only-campaign` or `--only-group` it also has `scope`: `campaigns` and `groups` (as `Campaign / Group`). In a `mads optimize` run with `[guardrails]`, `get_business` has a `guardrails` key: `max_account_daily`, `outside_daily` (what the enabled campaigns outside the run spend), `room_for_the_run` (the cap minus `outside_daily`), `no_budget_increase` and `lock_budget` (each name with the `daily_budget` it runs with, and for the table form of `lock_budget` also the `locked_budget` the plan has to give it), `lock_final_urls`, `final_url_allow` (the pages a locked group may move to, only when the lock is on and the list is not empty), `final_url_set` (each entry with its `name`, the `final_url` it forces and the page it `runs_on` now, null for a campaign entry or an unknown group), `lock_networks`, `rewrite_only_on_findings` (only when it is on) and a `rule` line. Keys the table does not set are left out.
+In a `mads optimize --no-new-campaigns` run, `get_business` has `no_new_campaigns: true`. In the first run of `mads generate --alongside` it has `plan_fixed: true`: the campaigns come from `gaps.toml` and the plan mission writes the brand kit only. In a run with `--only-campaign` or `--only-group` it also has `scope`: `campaigns` and `groups` (as `Campaign / Group`). In a `mads optimize` run with `[guardrails]`, `get_business` has a `guardrails` key: `max_account_daily`, `outside_daily` (what the enabled campaigns outside the run spend), `room_for_the_run` (the cap minus `outside_daily`), `no_budget_increase` and `lock_budget` (each name with the `daily_budget` it runs with, and for the table form of `lock_budget` also the `locked_budget` the plan has to give it), `lock_final_urls`, `final_url_allow` (the pages a locked group may move to, only when the lock is on and the list is not empty), `final_url_set` (each entry with its `name`, the `final_url` it forces and the page it `runs_on` now, null for a campaign entry or an unknown group), `lock_networks`, `rewrite_only_on_findings` (only when it is on) and a `rule` line. Keys the table does not set are left out.
 
 In a `mads optimize` run, `live_account.campaigns` lists each campaign as it ran with `name`, `kind`, `intent`, `daily_budget`, `bid_strategy` and `ad_groups` (names). `performance` has these keys.
 
@@ -322,6 +323,8 @@ Creates or replaces one planned ad group.
 | `description_pins` | array | no | `{"text", "position"}`, position 1 or 2, at most 1 position. Same `E48` floor. |
 
 Replacing an ad group replaces its whole RSA. In `mads optimize` use `keep_*` to hold the winners and write only the replacements. A call that fails changes nothing.
+
+In the first run of `mads generate --alongside`, mads then adds each `keywords` entry of the product in `gaps.toml` (listed in the group's theme) as a phrase keyword the group does not have yet, compared by `normalize`. They count toward the 50 keywords of the group: the `E13` message then ends with how many of them mads added from `gaps.toml`, so the agent writes fewer. A group negative that blocks one is `E09`.
 
 mads expands the keywords, merges the RSA with the brand kit, validates the ad group and replaces any ad group with the same name. Result.
 

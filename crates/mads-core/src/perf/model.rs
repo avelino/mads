@@ -81,6 +81,37 @@ impl Live {
         .collect()
     }
 
+    /// E51: in an `--alongside` run, a plan campaign named like a campaign of the live account
+    /// that is not the run's own. The Editor import matches campaigns by name, so it would change
+    /// the live one. Empty without the mode.
+    pub fn alongside_issues(&self, campaigns: &[Campaign]) -> Vec<Issue> {
+        if !self.performance.alongside {
+            return Vec::new();
+        }
+        let own: std::collections::BTreeSet<String> = self
+            .baseline
+            .campaigns
+            .iter()
+            .map(|c| normalize(&c.name))
+            .collect();
+        let known = self.known_campaigns();
+        campaigns
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| {
+                let name = normalize(&c.name);
+                known.contains(&name) && !own.contains(&name)
+            })
+            .map(|(i, c)| {
+                let msg = format!(
+                    "'{}' is the name of a campaign the live account has, and this run only adds campaigns next to it (--alongside): pick another name",
+                    c.name
+                );
+                Issue::error("E51", format!("campaigns[{i}].name"), msg)
+            })
+            .collect()
+    }
+
     /// E47: with `--only-campaign` or `--only-group`, the plan touches nothing outside the scope. A
     /// campaign of the plan must be in it, and a campaign that is in only for some groups keeps its
     /// budget, kind and bid strategy and lists no other group. Empty without a scope.
@@ -281,6 +312,18 @@ pub struct Performance {
     /// change. Empty means all of it.
     #[serde(default, skip_serializing_if = "Scope::is_empty")]
     pub scope: Scope,
+    /// `mads generate --alongside`: the run only adds campaigns next to a live account, so a plan
+    /// campaign may not take the name of one the account has (E51). Later optimize runs inherit it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alongside: bool,
+    /// The first `--alongside` run: its campaigns and ad groups come from `gaps.toml`, so the plan
+    /// mission writes the brand kit only and `set_account_plan` is refused. Not inherited.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plan_fixed: bool,
+    /// The first `--alongside` run: by catalog id, the searches `mads gaps` found for an approved
+    /// product. Every upsert of its ad group keeps each one as a phrase keyword. Not inherited.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub seeds: std::collections::BTreeMap<String, Vec<String>>,
     /// What changed in Google Ads since the base run exported its account.
     #[serde(default, skip_serializing_if = "Drift::is_empty")]
     pub drift: Drift,

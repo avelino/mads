@@ -2474,3 +2474,310 @@ fn gaps_without_the_search_terms_report_exits_2_and_writes_nothing() {
         .stderr(predicates::str::contains("missing: SearchTerms"));
     assert!(!p.dir.path().join("out").exists());
 }
+
+// ---- generate --alongside ----
+
+/// Approves both malbec wines in one new campaign. The live account has "Marca" and "Vinhos".
+const ALONGSIDE_GAPS: &str = r#"[[campaign]]
+name = "Gaps: malbec"
+category = "malbec"
+
+[[campaign.product]]
+id = "alamos-malbec"
+name = "Alamos Malbec"
+url = "https://vinellu.example/w/alamos"
+approved = true
+priority = "high"
+keywords = ["alamos malbec preço"]
+
+[[campaign.product]]
+id = "luigi-bosca"
+name = "Luigi Bosca"
+url = "https://vinellu.example/w/luigi"
+approved = true
+priority = "normal"
+keywords = []
+"#;
+
+fn alongside_project(campaign_name: &str) -> Project {
+    let p = Project::new("https://vinellu.example");
+    gap_reports(p.dir.path(), true);
+    fs::write(
+        p.dir.path().join("reports/campanhas.csv"),
+        "Relatório de campanha\n3 de outubro de 2026 - 30 de outubro de 2026\nStatus da campanha,Campanha,Orçamento,Status,Motivos do status,Custo,Conversões,Impr.,Cliques\nAtivada,Marca,\"20,00\",Qualificado,,\"20,00\",\"6,00\",\"1.000\",60\nAtivada,Vinhos,\"30,00\",Qualificado,,\"9,00\",\"2,00\",300,25\n",
+    )
+    .unwrap();
+    fs::write(
+        p.dir.path().join("gaps.toml"),
+        ALONGSIDE_GAPS.replace("Gaps: malbec", campaign_name),
+    )
+    .unwrap();
+    p
+}
+
+fn alongside_cmd(p: &Project, script: &Path) -> assert_cmd::assert::Assert {
+    p.mads()
+        .args([
+            "generate",
+            "business.toml",
+            "--alongside",
+            "reports",
+            "--gaps",
+            "gaps.toml",
+            "--daily-budget",
+            "30",
+            "--provider",
+            "replay",
+            "--script",
+        ])
+        .arg(script)
+        .args(["--out", "out", "--mission-retries", "0", "--skip-url-check"])
+        .assert()
+}
+
+fn alongside_script(p: &Project) -> PathBuf {
+    let site = p.site.clone();
+    p.script(
+        "alongside.json",
+        json!({
+            "plan": [resp(vec![("set_brand_kit", brand_kit()), ("finish", json!({}))])],
+            "campaign:gaps-malbec": [resp(vec![
+                ("upsert_ad_group", ad_group("Alamos Malbec", &["alamos malbec", "alamos"])),
+                ("upsert_ad_group", ad_group("Luigi Bosca", &["luigi bosca"])),
+                ("set_assets", assets(&site)),
+                ("finish", json!({})),
+            ])],
+        }),
+    )
+}
+
+#[test]
+fn alongside_builds_only_the_approved_products_in_a_new_paused_campaign() {
+    let p = alongside_project("Gaps: malbec");
+    let script = alongside_script(&p);
+    alongside_cmd(&p, &script).code(0);
+    let run = p.run_dir();
+    let rows = mads_core::google::read_editor(
+        &fs::read(run.join("google-ads/editor/account.csv")).unwrap(),
+    )
+    .expect("a UTF-16 Editor file");
+    let campaigns: std::collections::BTreeSet<&str> = rows
+        .iter()
+        .filter_map(|r| r.get("Campaign").map(String::as_str))
+        .collect();
+    assert_eq!(
+        campaigns.into_iter().collect::<Vec<_>>(),
+        ["Gaps: malbec"],
+        "no row for the live campaigns"
+    );
+    let status: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.get("Campaign Type").is_some_and(|t| t == "Search"))
+        .filter_map(|r| r.get("Campaign Status").map(String::as_str))
+        .collect();
+    assert_eq!(status, ["Paused"], "{rows:?}");
+    let ws: Value =
+        serde_json::from_str(&fs::read_to_string(run.join("workspace.json")).unwrap()).unwrap();
+    assert_eq!(ws["live"]["performance"]["alongside"], true);
+    let groups: Vec<&str> = ws["account"]["campaigns"][0]["ad_groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(groups, ["Alamos Malbec", "Luigi Bosca"]);
+    let seed = rows
+        .iter()
+        .find(|r| cell(r, "Keyword") == "alamos malbec preço")
+        .expect("the seed of gaps.toml is a keyword though the agent did not write it");
+    assert_eq!(cell(seed, "Criterion Type"), "Phrase");
+    assert_eq!(cell(seed, "Ad Group"), "Alamos Malbec");
+    // Maximize clicks has no verified bulk template (W18): the Editor file is the only one.
+    assert!(!run.join("google-ads/bulk").exists());
+    let report = fs::read_to_string(run.join("report.md")).unwrap();
+    for said in [
+        "adds them next to the live account",
+        "Import them with Google Ads Editor: `google-ads/bulk/` has no file for them",
+        "Campaigns arrive paused",
+    ] {
+        assert!(report.contains(said), "{said}: {report}");
+    }
+    assert!(!report.contains("### Google Ads on the web"), "{report}");
+
+    // A later optimize of this run keeps E51, and its plan is no longer fixed.
+    let next = mads_core::optimize::prepare(
+        &run,
+        &p.dir.path().join("reports"),
+        &p.dir.path().join("out2"),
+        &mads_core::optimize::Overrides::default(),
+    )
+    .expect("an alongside run is a base for optimize");
+    assert!(next.performance.alongside && !next.performance.plan_fixed);
+}
+
+#[test]
+fn alongside_refuses_a_live_campaign_name_before_writing() {
+    let p = alongside_project("Vinhos");
+    let script = alongside_script(&p);
+    alongside_cmd(&p, &script)
+        .code(2)
+        .stderr(predicates::str::contains("E51: 'Vinhos'"));
+    assert!(!p.dir.path().join("out").exists());
+}
+
+#[test]
+fn alongside_needs_gaps_and_a_daily_budget() {
+    let p = alongside_project("Gaps: malbec");
+    p.mads()
+        .args(["generate", "business.toml", "--alongside", "reports"])
+        .assert()
+        .code(2);
+    p.mads()
+        .args(["generate", "business.toml", "--gaps", "gaps.toml"])
+        .assert()
+        .code(2);
+}
+
+#[test]
+fn alongside_with_status_enabled_writes_the_new_campaign_enabled() {
+    let p = alongside_project("Gaps: malbec");
+    let script = alongside_script(&p);
+    p.mads()
+        .args([
+            "generate",
+            "business.toml",
+            "--alongside",
+            "reports",
+            "--gaps",
+            "gaps.toml",
+            "--daily-budget",
+            "30",
+            "--status",
+            "enabled",
+            "--provider",
+            "replay",
+            "--script",
+        ])
+        .arg(&script)
+        .args(["--out", "out", "--mission-retries", "0", "--skip-url-check"])
+        .assert()
+        .code(0);
+    let rows = editor_rows(&p.run_dir());
+    let campaign = rows
+        .iter()
+        .find(|r| !cell(r, "Campaign Type").is_empty())
+        .expect("a campaign row");
+    assert_eq!(cell(campaign, "Campaign"), "Gaps: malbec");
+    assert_eq!(cell(campaign, "Campaign Status"), "Enabled");
+    let report = fs::read_to_string(p.run_dir().join("report.md")).unwrap();
+    assert!(report.contains("Campaigns arrive enabled"), "{report}");
+}
+
+#[test]
+fn alongside_resumes_a_failed_campaign_mission_from_workspace_json() {
+    let p = alongside_project("Gaps: malbec");
+    let plan_only = p.script(
+        "plan-only.json",
+        json!({"plan": [resp(vec![("set_brand_kit", brand_kit()), ("finish", json!({}))])]}),
+    );
+    alongside_cmd(&p, &plan_only).code(1);
+    let run = p.run_dir();
+    // gaps.toml is gone: --resume reads workspace.json, seeds included.
+    fs::remove_file(p.dir.path().join("gaps.toml")).unwrap();
+    p.mads()
+        .args(["generate", "--resume"])
+        .arg(&run)
+        .args(["--provider", "replay", "--script"])
+        .arg(alongside_script(&p))
+        .args(["--mission-retries", "0", "--skip-url-check"])
+        .assert()
+        .code(0);
+    let rows = editor_rows(&run);
+    assert!(
+        rows.iter().all(|r| cell(r, "Campaign") == "Gaps: malbec"),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|r| cell(r, "Keyword") == "alamos malbec preço"),
+        "the seed survives --resume"
+    );
+    let report = fs::read_to_string(run.join("report.md")).unwrap();
+    assert!(
+        report.contains("adds them next to the live account"),
+        "{report}"
+    );
+}
+
+#[test]
+fn alongside_refuses_a_url_unlike_the_catalog_before_writing() {
+    let p = alongside_project("Gaps: malbec");
+    let moved = fs::read_to_string(p.dir.path().join("gaps.toml"))
+        .unwrap()
+        .replace(
+            "https://vinellu.example/w/luigi",
+            "https://vinellu.example/w/old-luigi",
+        );
+    fs::write(p.dir.path().join("gaps.toml"), moved).unwrap();
+    let script = alongside_script(&p);
+    alongside_cmd(&p, &script)
+        .code(2)
+        .stderr(predicates::str::contains("the catalog wins"))
+        .stderr(predicates::str::contains("rerun mads gaps"));
+    assert!(!p.dir.path().join("out").exists());
+}
+
+#[test]
+fn optimize_of_an_alongside_run_refuses_flags_that_touch_live_campaigns() {
+    let p = alongside_project("Gaps: malbec");
+    let script = alongside_script(&p);
+    alongside_cmd(&p, &script).code(0);
+    let run = p.run_dir();
+    for flag in [
+        vec!["--pause-outside-run"],
+        vec!["--outside-budget", "Marca=10"],
+    ] {
+        p.mads()
+            .arg("optimize")
+            .arg(&run)
+            .args(["--reports", "reports", "--provider", "replay", "--script"])
+            .arg(&script)
+            .args(["--out", "out2"])
+            .args(&flag)
+            .assert()
+            .code(2)
+            .stderr(predicates::str::contains(flag[0]))
+            .stderr(predicates::str::contains("--alongside"));
+        assert!(!p.dir.path().join("out2").exists(), "{flag:?}");
+    }
+}
+
+#[test]
+fn alongside_refuses_the_drive_folders_layout_before_writing() {
+    let p = alongside_project("Gaps: malbec");
+    let script = alongside_script(&p);
+    p.mads()
+        .args([
+            "generate",
+            "business.toml",
+            "--alongside",
+            "reports",
+            "--gaps",
+            "gaps.toml",
+            "--daily-budget",
+            "30",
+            "--layout",
+            "drive-folders",
+            "--provider",
+            "replay",
+            "--script",
+        ])
+        .arg(&script)
+        .args(["--out", "out", "--skip-url-check"])
+        .assert()
+        .code(2)
+        .stderr(predicates::str::contains(
+            "--alongside does not work with --layout drive-folders",
+        ));
+    assert!(!p.dir.path().join("out").exists());
+}

@@ -4563,6 +4563,89 @@ async fn e45_mode_lets_the_budgets_sum_below_the_daily_budget() {
     assert_eq!(error_codes(&out), ["E06"], "{}", out.content);
 }
 
+// ---- generate --alongside (E51, FIXED) ----
+
+async fn acme_alongside(alongside: bool, plan_fixed: bool) -> SharedWorkspace {
+    let ws = acme_live(Default::default()).await;
+    {
+        let mut guard = ws.lock().await;
+        let p = &mut guard.live.as_mut().unwrap().performance;
+        p.alongside = alongside;
+        p.plan_fixed = plan_fixed;
+    }
+    ws
+}
+
+fn alongside_plan_with_legacy() -> Value {
+    let mut plan = acme_plan(20.0, 20.0);
+    plan["campaigns"].as_array_mut().unwrap().push(json!(
+        {"name": "acme - legacy", "intent": "generic", "daily_budget": 10.0,
+         "bid_strategy": {"type": "manual_cpc"}, "rationale": "takes it over",
+         "ad_groups": [{"name": "generic", "theme": "acme generic", "entity_ids": []}]}
+    ));
+    plan
+}
+
+#[tokio::test]
+async fn e51_refuses_the_name_of_a_live_campaign_outside_the_run() {
+    let ws = acme_alongside(true, false).await;
+    let before = ws.lock().await.account.clone();
+    let out = plan_tools(&ws)
+        .await
+        .call("set_account_plan", alongside_plan_with_legacy())
+        .await;
+    assert_eq!(error_codes(&out), ["E51"], "{}", out.content);
+    assert!(
+        out.content.to_string().contains("acme - legacy"),
+        "{}",
+        out.content
+    );
+    assert_eq!(
+        ws.lock().await.account,
+        before,
+        "a refused call changes nothing"
+    );
+}
+
+#[tokio::test]
+async fn e51_lets_the_run_keep_its_own_campaigns_and_is_off_without_the_mode() {
+    let own = acme_alongside(true, false).await;
+    let out = plan_tools(&own)
+        .await
+        .call("set_account_plan", acme_plan(30.0, 20.0))
+        .await;
+    assert!(!out.is_error, "the run's own campaigns: {}", out.content);
+    let off = acme_alongside(false, false).await;
+    let out = plan_tools(&off)
+        .await
+        .call("set_account_plan", alongside_plan_with_legacy())
+        .await;
+    assert!(
+        !out.is_error,
+        "a takeover without the mode: {}",
+        out.content
+    );
+}
+
+#[tokio::test]
+async fn a_fixed_plan_refuses_set_account_plan_and_says_so_in_get_business() {
+    let ws = acme_alongside(true, true).await;
+    let before = ws.lock().await.account.clone();
+    let t = plan_tools(&ws).await;
+    let out = t.call("set_account_plan", acme_plan(30.0, 20.0)).await;
+    assert_eq!(error_codes(&out), ["FIXED"], "{}", out.content);
+    assert_eq!(
+        ws.lock().await.account,
+        before,
+        "a refused call changes nothing"
+    );
+    let out = t.call("get_business", json!({})).await;
+    assert_eq!(out.content["result"]["plan_fixed"], true);
+    let off = acme_alongside(true, false).await;
+    let out = plan_tools(&off).await.call("get_business", json!({})).await;
+    assert!(out.content["result"].get("plan_fixed").is_none());
+}
+
 #[tokio::test]
 async fn get_business_shows_the_mode_only_when_on() {
     let on = acme_existing_only(true).await;

@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod alongside;
 pub mod events;
 pub mod finalize;
 pub mod gaps;

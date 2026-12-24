@@ -104,10 +104,11 @@ pub async fn run(args: OptimizeArgs, format: Format) -> anyhow::Result<i32> {
     .await
 }
 
-/// A name that resolves to nothing, or to two things, is a usage error like a bad flag value.
+/// A name that resolves to nothing, or to two things, is a usage error like a bad flag value, and
+/// so is a flag an alongside base run refuses.
 fn optimize_error(e: OptimizeError) -> CliError {
     CliError {
-        code: if matches!(e, OptimizeError::Scope(_)) {
+        code: if matches!(e, OptimizeError::Scope(_) | OptimizeError::AlongsideFlag(_)) {
             2
         } else {
             1

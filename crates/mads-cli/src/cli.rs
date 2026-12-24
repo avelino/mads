@@ -95,6 +95,21 @@ pub struct GenerateArgs {
     /// Run directory to resume: only the missions that are not finished run again.
     #[arg(long)]
     pub resume: Option<PathBuf>,
+    /// Folder with the Google Ads reports of a live account: campaigns (with paused and removed
+    /// ones), keywords and search terms. With it the run builds only the products approved in
+    /// --gaps, in new Search campaigns next to the live ones, and changes nothing that runs.
+    #[arg(long, requires_all = ["business", "gaps", "daily_budget"], conflicts_with = "resume")]
+    pub alongside: Option<PathBuf>,
+    /// gaps.toml written by `mads gaps`, with approved = true on the products to build.
+    #[arg(long, requires = "alongside")]
+    pub gaps: Option<PathBuf>,
+    /// Daily budget of the new campaigns of --alongside, in the account currency. The live
+    /// campaigns keep theirs.
+    #[arg(long, requires = "alongside")]
+    pub daily_budget: Option<f64>,
+    /// Status of the campaigns of --alongside: paused (default) or enabled.
+    #[arg(long, value_enum, requires = "alongside")]
+    pub status: Option<StatusArg>,
     #[command(flatten)]
     pub run: RunArgs,
 }

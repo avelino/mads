@@ -23,6 +23,7 @@ pub use export::*;
 pub use issue::*;
 pub use model::*;
 pub use rsa::*;
+pub(crate) use rules::MIN_CAMPAIGN_BUDGET;
 pub(crate) use rules::{
     KEYWORD_FORBIDDEN, KEYWORD_WORDS, ProductScope, blocks, is_product_campaign, product_share,
     with_required,

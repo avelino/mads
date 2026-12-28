@@ -76,6 +76,7 @@ pub fn render_report(d: &ReportData) -> String {
     summary(&mut md, d);
     if let Some(live) = &d.live {
         crate::report_live::performance(&mut md, live);
+        crate::report_alongside::sections(&mut md, live, d.input.export.decimal_comma);
     }
     bids(&mut md, d);
     strategy(&mut md, d);

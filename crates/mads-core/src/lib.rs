@@ -13,6 +13,7 @@ pub mod optimize;
 pub mod perf;
 pub mod post;
 pub mod report;
+mod report_alongside;
 mod report_live;
 pub mod run;
 #[cfg(test)]

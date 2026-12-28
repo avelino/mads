@@ -207,7 +207,7 @@ fn row(p: &ProductGap, reference: Option<f64>) -> String {
 
 /// A `|` inside a Markdown table cell ends the cell, so it is escaped, and a backslash first so
 /// that a name ending in one does not cancel the escape. A line break would end the row.
-fn cell(text: &str) -> String {
+pub(crate) fn cell(text: &str) -> String {
     text.replace('\\', "\\\\")
         .replace('|', "\\|")
         .replace(['\r', '\n'], " ")

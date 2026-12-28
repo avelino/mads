@@ -1,5 +1,6 @@
 //! Google Ads reports of a live account, read for `mads optimize` and `mads gaps`.
 
+mod alongside;
 mod app_events;
 mod conversions;
 mod detail;
@@ -11,6 +12,7 @@ mod outside;
 mod table;
 mod target;
 
+pub use alongside::{Demand, LiveKeyword, ProductDemand};
 pub use app_events::{AppEvents, AppPerf, StoreEvents, attach as attach_app_events};
 pub use conversions::{ConversionActionPerf, NO_ACTION_FOR_STORE};
 pub use detail::{AccountDetail, DETAIL_REPORTS, account_detail};

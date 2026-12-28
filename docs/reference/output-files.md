@@ -44,7 +44,7 @@ out/20261001-122850-b51417/
 | `run.json` | every run, `--resume`, `export` | Status, provider, model, layout, exit code, totals. Replaced each time. |
 | `workspace.json` | every tool call that changes state | The whole state of the run. |
 | `events.ndjson` | every command that starts a run | One JSON line per event. Appended to, never replaced. |
-| `report.md` | every run, `--resume`, `export` | The run report. Replaced each time. Sections are in [report.md](report-md.md). |
+| `report.md` | every run, `--resume`, `export` | The run report. Replaced each time. Sections are in [report.md](report-md.md), the `--alongside` ones (searches before and now, checklist before enabling, negatives suggested for the live campaigns) included. |
 | `input/business.toml` | `generate` | Copy of the file you passed. |
 | `input/<catalog file name>` | `generate` | Copy of the catalog, under the file name from `catalog.file`. `data/wines.csv` becomes `input/wines.csv`. |
 | `input/<logo file name>` | `generate` | Copy of `[brand] logo`, under its own file name. `workspace.json` points `input.logo` at this copy. |
@@ -161,7 +161,7 @@ The state of the run. Every write goes to `workspace.json.tmp` first and is then
 | `input` | The parsed input: `business`, `budget`, `export`, `catalog`, `research`, `logo`, `formats`, `design`, `focus`, `strategy`, `apps` and `google_ads`. Unset ones are empty, null or `[]`. `--resume` and `export` read this. |
 | `account` | The brand kit and the campaigns, with their planned ad groups, ad groups, asset groups, negatives and assets. |
 | `missions` | One entry per mission id. `status` is `pending`, `running`, `finished` or `{"failed": {"reason": "..."}}`. Also `attempts` and `usage`. |
-| `live` | Only in a `mads optimize` run. `baseline` is the account of the run it started from. `performance` is the digest of the reports. Absent otherwise. |
+| `live` | Only in a `mads optimize` run and in a run of `mads generate --alongside` (whose `baseline` is empty). `baseline` is the account of the run it started from. `performance` is the digest of the reports. In the alongside mode it also holds `seeds` and `exact_seeds` (first run), `live_keywords` (E52), `own_campaigns` (the run's campaign names: the base run's list plus the campaigns of its account, inherited so a scoped optimize does not take the others for live ones, and a campaign an optimize added stays the run's; a renamed campaign keeps its old name in the list, so if the old one still runs in Google Ads, E52 does not check against it), `demand_before`, `demand_now` (later optimize runs) and `live_negatives` (first run): report sections and checks, never exported. Absent otherwise. |
 
 Money in `account` is in cents (`5000` for 50.00). Enums are snake_case strings.
 

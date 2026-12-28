@@ -92,6 +92,9 @@ pub async fn run(args: OptimizeArgs, format: Format) -> anyhow::Result<i32> {
         snapshot(&run, file)?;
     }
     eprintln!("{}", summary(&prepared.performance));
+    if let Some(w) = mads_core::alongside::unchecked_warning(&prepared.performance) {
+        eprintln!("{w}");
+    }
     let ws = Workspace::load(&prepared.run_dir.join("workspace.json"))?;
     execute(
         &args.run,

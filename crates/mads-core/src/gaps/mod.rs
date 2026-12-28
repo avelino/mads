@@ -33,12 +33,13 @@ use thiserror::Error;
 
 pub use demand::texts_to_judge;
 pub use intent::{IntentBook, SearchIntent};
-pub use matcher::{Hit, Matcher};
+pub use matcher::{Hit, Matcher, name_words, text_words};
+pub(crate) use render::cell;
 pub use render::{GAPS_MD, GAPS_TOML, new_folder, read_toml, render_md, render_toml, write};
 
 use crate::{
-    input::Input,
-    perf::{AccountDetail, Metrics, ReportKind, ReportedMatch, Window},
+    input::{CatalogItem, Input},
+    perf::{AccountDetail, KeywordPerf, Metrics, ReportKind, ReportedMatch, Window},
 };
 
 /// Below this many ad groups with clicks, a quartile is noise: the smallest group is the bar.
@@ -215,6 +216,27 @@ pub enum Priority {
 pub struct LiveNegative {
     pub campaign: String,
     pub keywords: Vec<String>,
+}
+
+/// Every search term of `detail` summed per catalog product, by catalog index. A search that names
+/// several products gives each an equal share, as in `find_gaps`. Intent is not read.
+pub fn demand_by_product(detail: &AccountDetail, catalog: &[CatalogItem]) -> Vec<Metrics> {
+    let matcher = Matcher::new(catalog);
+    let tied = demand::tie_terms(detail, &matcher, &IntentBook::default(), &[]);
+    let mut out = vec![Metrics::default(); catalog.len()];
+    for (sum, terms) in out.iter_mut().zip(&tied.by_product) {
+        for t in terms {
+            sum.add(&t.metrics);
+        }
+    }
+    out
+}
+
+/// The keywords that can serve, as `mads gaps` reads its owners, with their campaign.
+pub fn serving_keywords(detail: &AccountDetail) -> Vec<(&str, &KeywordPerf)> {
+    demand::serving_keywords(detail)
+        .map(|(c, _, k)| (c.name.as_str(), k))
+        .collect()
 }
 
 /// The reports and the catalog `mads gaps` cannot work without.

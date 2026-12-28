@@ -19,7 +19,9 @@ use crate::{
     google::{BULK_DIR, ExportLayout},
     images::{EDITOR_DIR, ImageModel, ImageStepConfig, ImageStepResult, run_image_step},
     input::Input,
-    mission::{PLAN_ID, alongside_plan_mission, campaign_id, campaign_mission, plan_mission_with},
+    mission::{
+        PLAN_ID, alongside_plan_mission, campaign_id, campaign_mission_with, plan_mission_with,
+    },
     post::cross_negatives_except,
     report::{ReportData, ReportStatus, render_report},
     tools::{MissionKind, MissionTools, SharedWorkspace, ToolHost, ToolSettings},
@@ -334,13 +336,14 @@ impl Runner {
         }
         let pending: Vec<(MissionSpec, MissionKind)> = {
             let ws = self.ws.lock().await;
+            let alongside = ws.live.as_ref().is_some_and(|l| l.performance.alongside);
             ws.account
                 .campaigns
                 .iter()
                 .filter(|c| !is_finished(&ws, &campaign_id(&c.slug)))
                 .map(|c| {
                     (
-                        campaign_mission(&ws.input, c),
+                        campaign_mission_with(&ws.input, c, alongside),
                         MissionKind::Campaign {
                             slug: c.slug.clone(),
                         },

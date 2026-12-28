@@ -1847,3 +1847,109 @@ fn a_keyword_whose_plain_status_says_paused_cannot_serve() {
         assert_eq!(flags, expected, "{body}");
     }
 }
+
+// ---- E52: a keyword that already serves in a live campaign of an --alongside run ----
+
+/// A live account where "Routes" serves "central station tickets" as phrase.
+fn alongside_live(alongside: bool, baseline: Account) -> Live {
+    Live {
+        baseline,
+        performance: Performance {
+            alongside,
+            live_keywords: vec![LiveKeyword {
+                campaign: "Routes".into(),
+                text: "central station tickets".into(),
+                match_type: MatchType::Phrase,
+            }],
+            ..Performance::default()
+        },
+    }
+}
+
+#[test]
+fn e52_refuses_a_new_keyword_that_serves_in_a_live_campaign() {
+    let own_base = || Account {
+        brand_kit: None,
+        campaigns: vec![campaign(
+            "Gaps: Stations",
+            &[(
+                "Central Station",
+                vec![kw("central station tickets", MatchType::Phrase)],
+            )],
+        )],
+    };
+    // (keyword, match type, campaign of the plan, mode on, base run, E52 expected)
+    let cases = [
+        (
+            "Central  Station Tickets",
+            MatchType::Phrase,
+            "Gaps: Stations",
+            true,
+            Account::default(),
+            true,
+        ),
+        (
+            "central station tickets",
+            MatchType::Exact,
+            "Gaps: Stations",
+            true,
+            Account::default(),
+            false,
+        ),
+        (
+            "central station bus",
+            MatchType::Phrase,
+            "Gaps: Stations",
+            true,
+            Account::default(),
+            false,
+        ),
+        (
+            "central station tickets",
+            MatchType::Phrase,
+            "Gaps: Stations",
+            false,
+            Account::default(),
+            false,
+        ),
+        (
+            "central station tickets",
+            MatchType::Phrase,
+            "Routes",
+            true,
+            Account::default(),
+            false,
+        ),
+        (
+            "central station tickets",
+            MatchType::Phrase,
+            "Gaps: Stations",
+            true,
+            own_base(),
+            false,
+        ),
+    ];
+    for (text, m, name, on, base, expected) in cases {
+        let live = alongside_live(on, base);
+        let plan = [campaign(
+            name,
+            &[(
+                "Central Station",
+                vec![kw("central station", MatchType::Exact), kw(text, m)],
+            )],
+        )];
+        let issues = live.live_keyword_issues(&plan);
+        let codes: Vec<&str> = issues.iter().map(|i| i.code.as_str()).collect();
+        if expected {
+            assert_eq!(codes, ["E52"], "{text} {m:?} {name}");
+            assert_eq!(issues[0].path, "campaigns[0].ad_groups[0].keywords[1]");
+            assert!(
+                issues[0].message.contains("'Routes'") && issues[0].message.contains("phrase"),
+                "{}",
+                issues[0].message
+            );
+        } else {
+            assert!(codes.is_empty(), "{text} {m:?} {name} on={on}: {issues:?}");
+        }
+    }
+}

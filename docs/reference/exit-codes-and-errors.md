@@ -94,9 +94,10 @@ Every key and limit is in [business.toml reference](business-toml.md) and [catal
 | `gaps.toml campaign name '<name>' needs letters or digits: it becomes the campaign name` | `generate --alongside` |
 | `--alongside does not work with --layout drive-folders: the package has no Maximize clicks column (E17), so leave --layout out` | `generate --alongside` |
 | `gaps.toml has url <url> for '<id>' and the catalog has <url>: the catalog wins, so rerun mads gaps to write the catalog page in gaps.toml` | `generate --alongside`. Only approved products are checked. |
-| `gaps.toml keyword '<seed>' of '<id>' cannot be a keyword: <code> <message>. Edit or remove it in gaps.toml` | `generate --alongside`. The code is `E01`, `E02`, `E08`, `E09` or `E50`. |
+| `gaps.toml keyword '<seed>' of '<id>' cannot be a keyword: <code> <message>. Edit or remove it in gaps.toml` | `generate --alongside`. The code is `E01`, `E02`, `E08`, `E09` or `E50`, checked as phrase and, for an exact twin, as exact. |
 | `gaps.toml gives '<id>' <n> keywords and a product keeps at most 20: remove some in gaps.toml` | `generate --alongside` |
 | `E51: '<name>' is the name of a campaign the live account has: rename it in gaps.toml (the import matches campaigns by name)` | `generate --alongside` |
+| `E52: phrase seed '<kw>' of '<id>' in gaps.toml is already a phrase keyword of the live campaign '<campaign>': remove it from gaps.toml, since this run adds no keyword the live account serves with the same match type` | `generate --alongside`. Only phrase seeds: an exact twin the live account serves is skipped for the next seed by clicks. |
 | `gaps.toml approves products in <n> campaigns and an account plan holds at most 5: approve fewer categories` | `generate --alongside` |
 | `gaps.toml approves <n> products and the run is limited to <max> ad groups: approve fewer or raise --max-ad-groups` | `generate --alongside` |
 | `--daily-budget <amount> cannot give each of the <n> campaigns the 1.00 a campaign needs at least` | `generate --alongside` |

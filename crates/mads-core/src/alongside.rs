@@ -12,7 +12,7 @@ use crate::{
     },
     google::{
         Account, BidStrategy, Campaign, CampaignKind, Intent, Keyword, MIN_CAMPAIGN_BUDGET,
-        MatchType, PlannedAdGroup, Rules, normalize,
+        MatchType, PlannedAdGroup, Rules, fold_accents, normalize,
     },
     input::{CatalogItem, ExportStatus, Input, page_key, slugify},
     money::Cents,
@@ -104,11 +104,14 @@ pub enum AlongsideError {
     )]
     TooManyCampaigns(usize),
     #[error(
-        "gaps.toml approves {count} products and the run is limited to {max} ad groups: approve fewer or raise --max-ad-groups"
+        "gaps.toml approves {} and the run is limited to {}: approve fewer or raise --max-ad-groups",
+        counted(*count, "product", "products"),
+        counted(*max, "ad group", "ad groups")
     )]
     TooManyGroups { count: usize, max: usize },
     #[error(
-        "--daily-budget {budget} cannot give each of the {campaigns} campaigns the 1.00 a campaign needs at least"
+        "--daily-budget {budget} cannot give {} the 1.00 a campaign needs at least",
+        each_campaign(*campaigns)
     )]
     BudgetTooSmall { budget: String, campaigns: usize },
     #[error("the campaigns built from gaps.toml break the account rules: {0}")]
@@ -174,12 +177,7 @@ pub fn alongside_workspace(
     check_limits(&approved, &performance, opts)?;
     check_cap(&input, &performance)?;
     know_the_account(&mut performance, &account_detail(files), &approved, &input)?;
-    let campaigns = build(
-        &approved,
-        &input,
-        &performance.exact_seeds,
-        opts.daily_budget,
-    )?;
+    let campaigns = build(&approved, &input, &performance, opts.daily_budget)?;
     performance.own_campaigns = campaigns.iter().map(|c| c.name.clone()).collect();
     let mut ws = Workspace::new(input);
     ws.account.campaigns = campaigns;
@@ -280,7 +278,13 @@ fn know_the_account(
         .map(|(_, p)| p.id.clone())
         .collect();
     let none = BTreeSet::new();
-    performance.live_keywords = live_keywords(detail, &input.catalog, &ids, &none);
+    let written = approved
+        .iter()
+        .flat_map(|a| &a.products)
+        .flat_map(|(_, p)| &p.keywords);
+    performance.seed_words = seed_words(written);
+    let words = product_words(&input.catalog, &ids, &performance.seed_words);
+    performance.live_keywords = live_keywords(detail, &words, &none);
     let live = Live {
         baseline: Account::default(),
         performance: performance.clone(),
@@ -304,7 +308,8 @@ struct Check<'a> {
     live: &'a Live,
 }
 
-/// The seeds of every approved product by catalog id, once each by `normalize`. A seed the
+/// The seeds of every approved product by catalog id, `normalize`d, once each with accents
+/// folded (`carmenere` and `carménère` are one search), the first spelling kept. A seed the
 /// keyword rules refuse, or that serves as phrase in a live campaign, is refused here: no agent
 /// could fix it.
 fn seeds(
@@ -319,7 +324,7 @@ fn seeds(
                 .keywords
                 .iter()
                 .map(|k| normalize(k))
-                .filter(|k| !k.is_empty() && seen.insert(k.clone()))
+                .filter(|k| !k.is_empty() && seen.insert(fold_accents(k)))
                 .collect();
             if kept.len() > SEEDS_PER_PRODUCT {
                 return Err(AlongsideError::TooManySeeds {
@@ -371,12 +376,13 @@ fn exact_twins(
     Ok(out)
 }
 
-/// Clicks of every search term of the reports by `normalize`d text, summed over campaigns.
+/// Clicks of every search term of the reports by text with accents folded (`fold_accents`: one
+/// search for Google), summed over campaigns.
 fn term_clicks(detail: &AccountDetail) -> BTreeMap<String, u64> {
     let mut out = BTreeMap::new();
     let groups = detail.campaigns().iter().flat_map(|c| &c.ad_groups);
     for t in groups.flat_map(|g| &g.search_terms) {
-        *out.entry(normalize(&t.text)).or_insert(0) += t.metrics.clicks;
+        *out.entry(fold_accents(&t.text)).or_insert(0) += t.metrics.clicks;
     }
     out
 }
@@ -385,7 +391,10 @@ fn term_clicks(detail: &AccountDetail) -> BTreeMap<String, u64> {
 fn by_clicks(seeds: &[String], clicks: &BTreeMap<String, u64>) -> Vec<String> {
     let mut with: Vec<(&String, u64)> = seeds
         .iter()
-        .filter_map(|s| clicks.get(s).filter(|c| **c > 0).map(|c| (s, *c)))
+        .filter_map(|s| {
+            let c = clicks.get(&fold_accents(s)).filter(|c| **c > 0)?;
+            Some((s, *c))
+        })
         .collect();
     with.sort_by_key(|w| std::cmp::Reverse(w.1));
     with.into_iter().map(|(s, _)| s.clone()).collect()
@@ -431,21 +440,36 @@ fn check_seed(check: &Check, campaign: &str, id: &str, seed: &str) -> Result<(),
     }
 }
 
+/// The words of the name and aliases of the products `ids`, folded, connectors left out, and
+/// `seed_words`: a live keyword with one of them may bid on the searches of the run.
+pub fn product_words(
+    catalog: &[CatalogItem],
+    ids: &[String],
+    seed_words: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let names = catalog
+        .iter()
+        .filter(|item| ids.contains(&item.id))
+        .flat_map(name_words);
+    names.chain(seed_words.iter().cloned()).collect()
+}
+
+/// The words of `gaps.toml` keywords as `product_words` reads them (`Performance.seed_words`).
+pub fn seed_words<'a>(seeds: impl IntoIterator<Item = &'a String>) -> BTreeSet<String> {
+    seeds.into_iter().flat_map(|s| text_words(s)).collect()
+}
+
 /// The phrase and exact keywords that serve in a campaign not in `own` (by `normalize`) and share
-/// a word with the name or an alias of one of the products `ids`, once each. A keyword need not
+/// one of `words` (`product_words`), once each by campaign, match type and text with accents
+/// folded (E52 compares them so), the first spelling kept, in report order. A keyword need not
 /// name a whole product: a live "malbec" bids on the same searches as a new "malbec". Broad is
 /// left out: a plan cannot write it.
 pub fn live_keywords(
     detail: &AccountDetail,
-    catalog: &[CatalogItem],
-    ids: &[String],
+    words: &BTreeSet<String>,
     own: &BTreeSet<String>,
 ) -> Vec<LiveKeyword> {
-    let words: BTreeSet<String> = catalog
-        .iter()
-        .filter(|item| ids.contains(&item.id))
-        .flat_map(name_words)
-        .collect();
+    let mut seen = BTreeSet::new();
     let mut out: Vec<LiveKeyword> = Vec::new();
     for (campaign, k) in serving_keywords(detail) {
         let ours = text_words(&k.text).iter().any(|w| words.contains(w));
@@ -457,13 +481,14 @@ pub fn live_keywords(
             Some(ReportedMatch::Phrase) => MatchType::Phrase,
             _ => continue,
         };
-        let live = LiveKeyword {
-            campaign: campaign.to_string(),
-            text: normalize(&k.text),
-            match_type,
-        };
-        if !out.contains(&live) {
-            out.push(live);
+        let exact = match_type == MatchType::Exact;
+        let key = (campaign.to_string(), exact, fold_accents(&k.text));
+        if seen.insert(key) {
+            out.push(LiveKeyword {
+                campaign: campaign.to_string(),
+                text: normalize(&k.text),
+                match_type,
+            });
         }
     }
     out
@@ -550,7 +575,9 @@ fn add_negatives<'a>(
 
 /// `mads optimize` of an `--alongside` run: the live keywords again from the new reports, the
 /// baseline kept, and the same searches in the new period. The run's own campaigns are
-/// `Performance.own_campaigns` plus the names of `account`, the base run's account.
+/// `Performance.own_campaigns` plus the names of `account`, the base run's account. The words of
+/// the seeds are inherited (`Performance.seed_words`), the seeds are not: the words of `old`'s
+/// seeds are added for a first run saved before `seed_words` existed.
 pub fn refresh(
     old: &Performance,
     account: &Account,
@@ -569,7 +596,12 @@ pub fn refresh(
         .collect();
     let ids = run_products(old, account);
     let detail = account_detail(files);
-    performance.live_keywords = live_keywords(&detail, catalog, &ids, &own);
+    performance.seed_words = old.seed_words.clone();
+    performance
+        .seed_words
+        .extend(seed_words(old.seeds.values().flatten()));
+    let words = product_words(catalog, &ids, &performance.seed_words);
+    performance.live_keywords = live_keywords(&detail, &words, &own);
     performance.demand_before = old.demand_before.clone();
     if let Some(before) = &old.demand_before {
         let ids: Vec<String> = before.products.iter().map(|p| p.id.clone()).collect();
@@ -645,14 +677,14 @@ fn check_limits(
 fn build(
     approved: &[Approved],
     input: &Input,
-    twins: &BTreeMap<String, Vec<String>>,
+    performance: &Performance,
     daily: Cents,
 ) -> Result<Vec<Campaign>, AlongsideError> {
     let shares = split_budget(approved, daily)?;
     let campaigns: Vec<Campaign> = approved
         .iter()
         .zip(shares)
-        .map(|(a, budget)| campaign(a, input, budget, twins))
+        .map(|(a, budget)| campaign(a, input, budget, performance))
         .collect();
     let candidate = Account {
         brand_kit: None,
@@ -698,6 +730,20 @@ fn check_cap(input: &Input, performance: &Performance) -> Result<(), AlongsideEr
     })
 }
 
+/// `n` and the noun, in the singular when `n` is 1.
+fn counted(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// The campaigns a budget is split over, as the object of "cannot give".
+fn each_campaign(n: usize) -> String {
+    if n == 1 {
+        "the 1 campaign".to_string()
+    } else {
+        format!("each of the {n} campaigns")
+    }
+}
+
 /// The least a campaign takes (`E06`) to each one first, then the rest by products, the remainder
 /// to the first: the shares sum to `daily` exactly.
 fn split_budget(approved: &[Approved], daily: Cents) -> Result<Vec<Cents>, AlongsideError> {
@@ -729,7 +775,7 @@ fn campaign(
     a: &Approved,
     input: &Input,
     daily_budget: Cents,
-    twins: &BTreeMap<String, Vec<String>>,
+    performance: &Performance,
 ) -> Campaign {
     Campaign {
         name: a.name.clone(),
@@ -741,13 +787,13 @@ fn campaign(
         // A new campaign has no conversions to bid on yet: clicks first, no cap.
         bid_strategy: BidStrategy::MaximizeClicks { max_cpc: None },
         rationale: format!(
-            "From gaps.toml: {} approved products that people search for and no live keyword reaches.",
-            a.products.len()
+            "From gaps.toml: {} that people search for and no live keyword reaches.",
+            counted(a.products.len(), "approved product", "approved products")
         ),
         planned_ad_groups: a
             .products
             .iter()
-            .map(|(i, p)| group(i, p, twins.get(&p.id)))
+            .map(|(i, p)| group(i, performance, &p.id))
             .collect(),
         ad_groups: Vec::new(),
         asset_groups: Vec::new(),
@@ -759,17 +805,16 @@ fn campaign(
 /// The group of one product. The theme lists the real searches `mads gaps` found for it: every
 /// upsert of the group keeps them as phrase keywords (`Performance.seeds`), and the ones with
 /// the most clicks as exact keywords too (`Performance.exact_seeds`).
-fn group(item: &CatalogItem, p: &SuggestedProduct, twins: Option<&Vec<String>>) -> PlannedAdGroup {
-    let mut theme = if p.keywords.is_empty() {
-        format!("{}: people search for it by name", item.name)
-    } else {
-        format!(
+fn group(item: &CatalogItem, performance: &Performance, id: &str) -> PlannedAdGroup {
+    let mut theme = match performance.seeds.get(id).filter(|s| !s.is_empty()) {
+        None => format!("{}: people search for it by name", item.name),
+        Some(seeds) => format!(
             "{}: real searches no live keyword reaches, which mads keeps as phrase keywords of this group: {}",
             item.name,
-            p.keywords.join(", ")
-        )
+            seeds.join(", ")
+        ),
     };
-    if let Some(twins) = twins.filter(|t| !t.is_empty()) {
+    if let Some(twins) = performance.exact_seeds.get(id).filter(|t| !t.is_empty()) {
         theme.push_str(&format!(
             "; the ones with the most clicks are also exact keywords: {}",
             twins.join(", ")

@@ -1038,3 +1038,328 @@ async fn a_live_keyword_that_shares_a_word_with_a_product_is_checked_e52() {
         .unwrap_or_default();
     assert!(codes.contains(&"E52"), "{}", out.content);
 }
+
+// ---- E52 ignores accents: Google serves "carménère" and "carmenere" as one search ----
+
+/// The live Vinhos campaign serves `[vinho carménère]`, `"melhor carmenere"` and
+/// `"safra carménère"`, with accents and without.
+const CHILE_KEYWORDS: &str = "Ativado,[vinho carménère],Correspondência exata,Vinellu - Vinhos,Chile,Qualificado,80,\"2,00\",4,\"0,00\"\nAtivado,\"\"\"melhor carmenere\"\"\",Correspondência de frase,Vinellu - Vinhos,Chile,Qualificado,60,\"2,00\",3,\"0,00\"\nAtivado,\"\"\"safra carménère\"\"\",Correspondência de frase,Vinellu - Vinhos,Chile,Qualificado,60,\"2,00\",3,\"0,00\"\n";
+
+/// The catalog with Vale Andino Carménère, a fictional Chilean wine.
+fn chile_input() -> Input {
+    let mut input = testutil::input();
+    input.catalog.push(CatalogItem {
+        image: None,
+        id: "vale-andino".into(),
+        name: "Vale Andino Carménère".into(),
+        url: "https://vinellu.com/w/vale-andino".into(),
+        category: "chile".into(),
+        aliases: vec!["vale andino".into()],
+        third_party: true,
+        notes: String::new(),
+    });
+    input
+}
+
+/// GAPS plus a Chile block approving Vale Andino with `seeds` (a TOML array body).
+fn chile_gaps(seeds: &str) -> String {
+    format!(
+        "{GAPS}\n[[campaign]]\nname = \"Gaps: chile\"\ncategory = \"chile\"\n\n[[campaign.product]]\nid = \"vale-andino\"\nname = \"Vale Andino Carménère\"\nurl = \"https://vinellu.com/w/vale-andino\"\napproved = true\npriority = \"normal\"\nkeywords = [{seeds}]\n"
+    )
+}
+
+fn chile_files(live: &str, terms: &str) -> Vec<ReportInput> {
+    let keywords = format!("{KEYWORDS}{live}");
+    vec![
+        ("palavras.csv".to_string(), read_table(keywords.as_bytes())),
+        ("termos.csv".to_string(), read_table(terms.as_bytes())),
+        (
+            "campanhas.csv".to_string(),
+            read_table(CAMPAIGNS.as_bytes()),
+        ),
+    ]
+}
+
+fn chile_ws(seeds: &str) -> Result<Workspace, AlongsideError> {
+    alongside_workspace(
+        chile_input(),
+        &chile_files(CHILE_KEYWORDS, TERMS),
+        &gaps(&chile_gaps(seeds)),
+        &opts(4001),
+    )
+}
+
+#[test]
+fn a_phrase_seed_the_live_account_serves_with_other_accents_is_refused_e52() {
+    for (seed, live) in [
+        ("melhor carménère", "Vinellu - Vinhos"),
+        ("safra carmenere", "Vinellu - Vinhos"),
+    ] {
+        let e = chile_ws(&format!("\"vale andino\", \"{seed}\""))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.starts_with(&format!("E52: phrase seed '{seed}' of 'vale-andino'"))
+                && e.contains(&format!("live campaign '{live}'")),
+            "{e}"
+        );
+    }
+    assert!(
+        chile_ws("\"vale andino\", \"vinho carmenere\"").is_ok(),
+        "the live one is exact: a phrase seed is another keyword"
+    );
+}
+
+#[test]
+fn an_exact_twin_the_live_account_serves_with_accents_is_skipped() {
+    let terms = format!(
+        "{TERMS}vinho carmenere,Correspondência ampla,Nenhum,Vinellu - Marca,Marca,9,100,\"1,00\",\"0,00\"\nvale andino,Correspondência ampla,Nenhum,Vinellu - Marca,Marca,4,100,\"1,00\",\"0,00\"\n"
+    );
+    let ws = alongside_workspace(
+        chile_input(),
+        &chile_files(CHILE_KEYWORDS, &terms),
+        &gaps(&chile_gaps("\"vinho carmenere\", \"vale andino\"")),
+        &opts(4001),
+    )
+    .unwrap();
+    let p = performance_of(&ws);
+    assert_eq!(p.exact_seeds["vale-andino"], ["vale andino"]);
+    assert_eq!(p.seeds["vale-andino"], ["vinho carmenere", "vale andino"]);
+}
+
+/// The Vale Andino group of the Chile campaign, written by an agent with the given keywords.
+fn vale_andino_args(extra: Value) -> Value {
+    json!({
+        "name": "Vale Andino Carménère", "default_cpc": 1.5, "cpc_rationale": "estimativa conservadora",
+        "keywords": {"variants": ["vale andino"], "modifiers": ["review"], "exact_heads": true, "extra": extra},
+        "negatives": [],
+        "rsa": {"headlines": ["vale andino", "vale andino review", "vale andino safra", "Vale a pena provar", "Compare antes de abrir"],
+                "descriptions": ["Descricao do grupo para teste"], "path1": "vinhos", "path2": ""}
+    })
+}
+
+#[tokio::test]
+async fn upsert_ad_group_refuses_a_live_keyword_with_other_accents_e52() {
+    let ws = with_kit(chile_ws("\"vale andino\"").unwrap()).await;
+    let t = tools_for(
+        &ws,
+        MissionKind::Campaign {
+            slug: "gaps-chile".into(),
+        },
+    )
+    .await;
+    let before = ws.lock().await.account.clone();
+    for (text, m) in [
+        ("Vinho Carmenere", "exact"),
+        ("melhor carménère", "phrase"),
+        ("safra carmenere", "phrase"),
+    ] {
+        let out = t
+            .call(
+                "upsert_ad_group",
+                vale_andino_args(json!([{"text": text, "match": m}])),
+            )
+            .await;
+        let errors = out.content["errors"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let codes: Vec<&str> = errors.iter().filter_map(|e| e["code"].as_str()).collect();
+        assert_eq!(codes, ["E52"], "{text} {m}: {}", out.content);
+        let msg = errors[0]["message"].as_str().unwrap();
+        assert!(
+            msg.contains(&format!("'{}'", normalize(text))) && msg.contains("'Vinellu - Vinhos'"),
+            "the message keeps the agent's spelling: {msg}"
+        );
+        assert_eq!(
+            ws.lock().await.account,
+            before,
+            "a refused call changes nothing"
+        );
+    }
+    let out = t
+        .call(
+            "upsert_ad_group",
+            vale_andino_args(json!([{"text": "vinho carmenere", "match": "phrase"}])),
+        )
+        .await;
+    assert!(
+        !out.is_error,
+        "the other match type is allowed: {}",
+        out.content
+    );
+}
+
+/// A live keyword that shares no word with the product's name or aliases but one with a seed of
+/// `gaps.toml` bids on the searches the seed opens, so it is kept for E52.
+#[test]
+fn a_live_keyword_that_shares_a_word_only_with_a_seed_is_kept() {
+    let live = "Ativado,\"\"\"tinto argentino\"\"\",Correspondência de frase,Vinellu - Vinhos,Outros,Qualificado,40,\"2,00\",3,\"0,00\"\nAtivado,\"\"\"vinho barato\"\"\",Correspondência de frase,Vinellu - Vinhos,Outros,Qualificado,40,\"2,00\",3,\"0,00\"\n";
+    let ws = alongside_workspace(
+        chile_input(),
+        &chile_files(live, TERMS),
+        &gaps(&chile_gaps("\"vale andino\", \"carmenere tinto chileno\"")),
+        &opts(4001),
+    )
+    .unwrap();
+    let texts: Vec<&str> = performance_of(&ws)
+        .live_keywords
+        .iter()
+        .map(|k| k.text.as_str())
+        .collect();
+    assert!(
+        texts.contains(&"tinto argentino"),
+        "'tinto' is a word of a seed: {texts:?}"
+    );
+    assert!(
+        !texts.contains(&"vinho barato"),
+        "no word of a product or seed: {texts:?}"
+    );
+    let words = &performance_of(&ws).seed_words;
+    assert!(
+        words.contains("tinto") && words.contains("chileno"),
+        "kept for every optimize of the run: {words:?}"
+    );
+}
+
+/// The same live keyword twice, once with accents: kept once, the first spelling, in report order.
+#[test]
+fn the_live_keywords_are_kept_once_by_folded_text_in_report_order() {
+    let live = format!(
+        "{CHILE_KEYWORDS}Ativado,[vinho carmenere],Correspondência exata,Vinellu - Vinhos,Outros,Qualificado,10,\"1,00\",1,\"0,00\"\n"
+    );
+    let ws = alongside_workspace(
+        chile_input(),
+        &chile_files(&live, TERMS),
+        &gaps(&chile_gaps("\"vale andino\"")),
+        &opts(4001),
+    )
+    .unwrap();
+    let got: Vec<(&str, MatchType)> = performance_of(&ws)
+        .live_keywords
+        .iter()
+        .map(|k| (k.text.as_str(), k.match_type))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("cartuxa tinto", MatchType::Exact),
+            ("malbec argentino", MatchType::Phrase),
+            ("vinho carménère", MatchType::Exact),
+            ("melhor carmenere", MatchType::Phrase),
+            ("safra carménère", MatchType::Phrase),
+        ]
+    );
+}
+
+/// Malbec approves two products and Portugal one: "1 approved product", not "1 approved
+/// products". The errors that count campaigns and products say one in the singular too.
+#[test]
+fn counts_of_one_are_in_the_singular() {
+    let ws = build_ws(GAPS).unwrap();
+    let rationale: Vec<&str> = ws
+        .account
+        .campaigns
+        .iter()
+        .map(|c| c.rationale.as_str())
+        .collect();
+    assert!(
+        rationale[0].contains(": 2 approved products that"),
+        "{rationale:?}"
+    );
+    assert!(
+        rationale[1].contains(": 1 approved product that"),
+        "{rationale:?}"
+    );
+    let portugal = GAPS
+        .split("[[campaign]]")
+        .find(|block| block.contains("Gaps: portugal"))
+        .map(|block| format!("[[campaign]]{block}"))
+        .unwrap();
+    let e = alongside_workspace(testutil::input(), &files(true), &gaps(&portugal), &opts(99))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("cannot give the 1 campaign the 1.00 a campaign needs at least"),
+        "{e}"
+    );
+    let mut o = opts(3000);
+    o.max_ad_groups = 0;
+    let e = alongside_workspace(testutil::input(), &files(true), &gaps(&portugal), &o)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("approves 1 product and the run is limited to 0 ad groups"),
+        "{e}"
+    );
+    o.max_ad_groups = 1;
+    let e = alongside_workspace(testutil::input(), &files(true), &gaps(GAPS), &o)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("approves 3 products and the run is limited to 1 ad group:"),
+        "{e}"
+    );
+}
+
+// ---- seeds that differ only by accents are one keyword: Google serves them as one search ----
+
+#[test]
+fn seeds_that_differ_only_by_accents_are_kept_once_with_the_first_spelling() {
+    let terms = format!(
+        "{TERMS}carménère,Correspondência ampla,Nenhum,Vinellu - Marca,Marca,9,100,\"1,00\",\"0,00\"\n"
+    );
+    let ws = alongside_workspace(
+        chile_input(),
+        &chile_files(CHILE_KEYWORDS, &terms),
+        &gaps(&chile_gaps("\"vale andino\", \"carmenere\", \"Carménère\"")),
+        &opts(4001),
+    )
+    .unwrap();
+    let p = performance_of(&ws);
+    assert_eq!(p.seeds["vale-andino"], ["vale andino", "carmenere"]);
+    assert_eq!(
+        p.exact_seeds["vale-andino"],
+        ["carmenere"],
+        "the clicks of 'carménère' are the clicks of the seed 'carmenere'"
+    );
+    let chile = ws.account.campaigns.iter().find(|c| c.slug == "gaps-chile");
+    let theme = &chile.unwrap().planned_ad_groups[0].theme;
+    assert!(
+        theme.ends_with("of this group: vale andino, carmenere; the ones with the most clicks are also exact keywords: carmenere"),
+        "the theme lists the seeds mads keeps: {theme}"
+    );
+}
+
+#[tokio::test]
+async fn a_seed_the_agent_wrote_with_other_accents_is_not_added_again() {
+    let ws = with_kit(chile_ws("\"vale andino\", \"carmenere\"").unwrap()).await;
+    let t = tools_for(
+        &ws,
+        MissionKind::Campaign {
+            slug: "gaps-chile".into(),
+        },
+    )
+    .await;
+    let out = t
+        .call(
+            "upsert_ad_group",
+            vale_andino_args(json!([{"text": "Carménère", "match": "phrase"}])),
+        )
+        .await;
+    assert!(!out.is_error, "{}", out.content);
+    let guard = ws.lock().await;
+    let campaign = guard
+        .account
+        .campaigns
+        .iter()
+        .find(|c| c.slug == "gaps-chile")
+        .unwrap();
+    let phrases: Vec<&str> = campaign.ad_groups[0]
+        .keywords
+        .iter()
+        .filter(|k| k.match_type == MatchType::Phrase && fold_accents(&k.text) == "carmenere")
+        .map(|k| k.text.as_str())
+        .collect();
+    assert_eq!(phrases, ["carménère"], "the agent's spelling, once");
+}

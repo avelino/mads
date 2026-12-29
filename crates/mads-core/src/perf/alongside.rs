@@ -12,7 +12,7 @@ use crate::google::MatchType;
 pub struct LiveKeyword {
     /// The campaign as the reports spell it.
     pub campaign: String,
-    /// As `normalize` writes it.
+    /// As `normalize` writes it, accents kept: E52 compares it with `fold_accents`.
     pub text: String,
     pub match_type: MatchType,
 }

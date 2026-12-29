@@ -10,7 +10,8 @@ use super::{
     table::{ReportKind, Window},
 };
 use crate::google::{
-    Account, AdGroup, BidStrategy, Campaign, Cents, Issue, Keyword, MatchType, normalize,
+    Account, AdGroup, BidStrategy, Campaign, Cents, Issue, Keyword, MatchType, fold_accents,
+    normalize,
 };
 
 /// Below this many days or clicks a campaign's numbers are noise: agents fix structure only.
@@ -137,7 +138,7 @@ impl Live {
         g.keywords
             .iter()
             .enumerate()
-            .filter(|(_, k)| !had.contains(&(normalize(&k.text), match_word(k.match_type))))
+            .filter(|(_, k)| !had.contains(&(fold_accents(&k.text), match_word(k.match_type))))
             .filter_map(|(k, kw)| {
                 let live = self.live_keyword(campaign, kw)?;
                 let msg = format!(
@@ -151,15 +152,19 @@ impl Live {
             .collect()
     }
 
-    /// The live keyword that `k` would repeat, in a campaign that is not `campaign`.
+    /// The live keyword that `k` would repeat, in a campaign that is not `campaign`. Accents do
+    /// not count: Google serves "carménère" and "carmenere" as one search.
     pub fn live_keyword(&self, campaign: &str, k: &Keyword) -> Option<&super::LiveKeyword> {
-        let (text, own) = (normalize(&k.text), normalize(campaign));
+        let (text, own) = (fold_accents(&k.text), normalize(campaign));
         self.performance.live_keywords.iter().find(|l| {
-            l.match_type == k.match_type && l.text == text && normalize(&l.campaign) != own
+            l.match_type == k.match_type
+                && fold_accents(&l.text) == text
+                && normalize(&l.campaign) != own
         })
     }
 
-    /// Text and match type of every keyword the base run gave `campaign`.
+    /// Text (accents folded, as E52 compares) and match type of every keyword the base run gave
+    /// `campaign`.
     fn baseline_keywords(
         &self,
         campaign: &str,
@@ -171,7 +176,7 @@ impl Live {
             .filter(|c| normalize(&c.name) == key)
             .flat_map(|c| &c.ad_groups)
             .flat_map(|g| &g.keywords)
-            .map(|k| (normalize(&k.text), match_word(k.match_type)))
+            .map(|k| (fold_accents(&k.text), match_word(k.match_type)))
             .collect()
     }
 
@@ -392,6 +397,12 @@ pub struct Performance {
     /// keeps each one as an exact keyword. Not inherited.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub exact_seeds: std::collections::BTreeMap<String, Vec<String>>,
+    /// `--alongside`: the words of the approved products' `gaps.toml` keywords (folded,
+    /// connectors left out), set by the first run and inherited by every optimize. They keep
+    /// picking the live keywords E52 checks (`alongside::product_words`) after the seeds, which
+    /// are not inherited, are gone. Empty in files written before it existed.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub seed_words: std::collections::BTreeSet<String>,
     /// `--alongside`: the keywords that serve in live campaigns outside the run and name a product
     /// of the run. A new keyword with the same text and match type is E52. Every optimize of the
     /// run reads them again from its own reports.

@@ -1953,3 +1953,54 @@ fn e52_refuses_a_new_keyword_that_serves_in_a_live_campaign() {
         }
     }
 }
+
+/// Google serves "carménère" and "carmenere" as the same search: E52 folds accents both ways, in
+/// exact and phrase, and the message keeps the plan's spelling.
+#[test]
+fn e52_ignores_accents_in_both_directions() {
+    let live = Live {
+        baseline: Account::default(),
+        performance: Performance {
+            alongside: true,
+            live_keywords: vec![
+                LiveKeyword {
+                    campaign: "Vinellu - Vinhos".into(),
+                    text: "vinho carménère".into(),
+                    match_type: MatchType::Exact,
+                },
+                LiveKeyword {
+                    campaign: "Vinellu - Vinhos".into(),
+                    text: "melhor carmenere".into(),
+                    match_type: MatchType::Phrase,
+                },
+            ],
+            ..Performance::default()
+        },
+    };
+    // (keyword, match type, E52 expected)
+    let cases = [
+        ("vinho carmenere", MatchType::Exact, true),
+        ("Vinho Carme\u{301}ne\u{300}re", MatchType::Exact, true),
+        ("melhor carménère", MatchType::Phrase, true),
+        ("MELHOR CARMÉNÈRE", MatchType::Phrase, true),
+        ("vinho carmenere", MatchType::Phrase, false),
+        ("melhor carménère", MatchType::Exact, false),
+        ("vinho malbec", MatchType::Exact, false),
+    ];
+    for (text, m, expected) in cases {
+        let plan = [campaign("Gaps: chile", &[("Chile", vec![kw(text, m)])])];
+        let issues = live.live_keyword_issues(&plan);
+        let codes: Vec<&str> = issues.iter().map(|i| i.code.as_str()).collect();
+        if expected {
+            assert_eq!(codes, ["E52"], "{text} {m:?}");
+            assert!(
+                issues[0].message.contains(&format!("'{text}'"))
+                    && issues[0].message.contains("'Vinellu - Vinhos'"),
+                "{}",
+                issues[0].message
+            );
+        } else {
+            assert!(codes.is_empty(), "{text} {m:?}: {issues:?}");
+        }
+    }
+}

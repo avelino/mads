@@ -1337,6 +1337,61 @@ mod tests {
         assert_eq!(now.window.as_ref().unwrap().days, 3);
     }
 
+    /// The seeds' words pick live keywords in every optimize of the run, not only the first: a
+    /// live "tinto argentino" shares only "tinto" with the seed "carmenere tinto chileno". The
+    /// base sets only `seeds`, as a first run did before `seed_words` existed.
+    #[test]
+    fn the_seed_words_pick_the_live_keywords_in_every_optimize() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = alongside_base(tmp.path());
+        let path = base.join("workspace.json");
+        let mut old = Workspace::load(&path).unwrap();
+        old.live
+            .as_mut()
+            .unwrap()
+            .performance
+            .seeds
+            .insert("vale-andino".into(), vec!["carmenere tinto chileno".into()]);
+        old.save(&path).unwrap();
+        let keywords = format!(
+            "{ALONGSIDE_KEYWORDS}Ativado,\"\"\"tinto argentino\"\"\",Correspondência de frase,Antiga,Vinhos,Qualificado,40,\"2,00\",3,\"0,00\"\n"
+        );
+        let perf = reports(
+            tmp.path(),
+            &[("c.csv", OUTSIDE_REPORT), ("k.csv", &keywords)],
+        );
+        let second = prepare(&base, &perf, &tmp.path().join("b"), &Overrides::default()).unwrap();
+        let third = prepare(
+            &second.run_dir,
+            &perf,
+            &tmp.path().join("c"),
+            &Overrides::default(),
+        )
+        .unwrap();
+        let k = crate::google::Keyword {
+            text: "Tinto Argentino".into(),
+            match_type: crate::google::MatchType::Phrase,
+        };
+        for (run, p) in [("first", &second), ("second", &third)] {
+            assert!(
+                p.performance.seeds.is_empty(),
+                "{run}: seeds are not inherited"
+            );
+            let live = Live {
+                baseline: Account::default(),
+                performance: p.performance.clone(),
+            };
+            let found = live
+                .live_keyword("Vinellu - Marca", &k)
+                .map(|l| &l.campaign);
+            assert_eq!(
+                found.map(String::as_str),
+                Some("Antiga"),
+                "{run} optimize: E52"
+            );
+        }
+    }
+
     /// An alongside base run with two campaigns, "Vinellu - Marca" (Alamos) and "Vinellu - Extra"
     /// (Cartuxa), and reports where Extra serves "cartuxa tinto" with 6 clicks.
     fn two_campaign_alongside(tmp: &Path) -> (PathBuf, PathBuf) {

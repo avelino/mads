@@ -226,6 +226,22 @@ mod tests {
         ] {
             assert!(m.system.contains(rule), "alongside section misses: {rule}");
         }
+        for rule in [
+            "take it from the searches",
+            "Restricted categories",
+            "`avoid`",
+        ] {
+            assert!(
+                CAMPAIGN_ALONGSIDE.contains(rule),
+                "alongside section misses: {rule}"
+            );
+        }
+        for word in ["price", "where to buy", "review", "vintage"] {
+            assert!(
+                !CAMPAIGN_ALONGSIDE.contains(word),
+                "the searches give the modifiers, not the prompt: {word}"
+            );
+        }
         assert!(
             !plain
                 .system

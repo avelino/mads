@@ -154,10 +154,10 @@ fn compared_row(
 ) {
     let (was, is) = match days {
         Some((b, n)) => (
-            before.all.clicks as f64 / f64::from(b),
-            now.all.clicks as f64 / f64::from(n),
+            amount(before.all.clicks as f64 / f64::from(b), comma),
+            amount(now.all.clicks as f64 / f64::from(n), comma),
         ),
-        None => (before.all.clicks as f64, now.all.clicks as f64),
+        None => (before.all.clicks.to_string(), now.all.clicks.to_string()),
     };
     let reading = match days {
         None => "cannot compare: the reports do not state their period".to_string(),
@@ -165,10 +165,8 @@ fn compared_row(
     };
     let _ = writeln!(
         md,
-        "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {reading} |",
+        "| {} | {was} | {is} | {} | {} | {} | {} | {} | {} | {reading} |",
         cell(&before.name),
-        amount(was, comma),
-        amount(is, comma),
         now.run.clicks,
         now.all.clicks.saturating_sub(now.run.clicks),
         amount(before.all.cost, comma),
@@ -242,8 +240,10 @@ fn live_negatives(md: &mut String, p: &Performance) {
          No file has them: this run never writes a row for a live campaign. Once the new campaigns have run a few days and serve these searches, add each one by hand as an exact negative of its live campaign, so one search is not served by two campaigns:\n\n",
     );
     for n in &p.live_negatives {
-        let list: Vec<String> = n.keywords.iter().map(|k| format!("[{k}]")).collect();
-        let _ = writeln!(md, "- {}: {}", bold(&n.campaign), list.join(", "));
+        let _ = writeln!(md, "- {}", bold(&n.campaign));
+        for k in &n.keywords {
+            let _ = writeln!(md, "  - [{}]", cell(k));
+        }
     }
     md.push('\n');
 }
@@ -349,7 +349,7 @@ mod tests {
             "## Negatives suggested for the live campaigns",
             "No file has them",
             "a few days",
-            "- **Vinellu - Marca**: [alamos malbec], [alamos malbec preço]",
+            "- **Vinellu - Marca**\n  - [alamos malbec]\n  - [alamos malbec preço]\n",
         ] {
             assert!(md.contains(needle), "{needle}\n{md}");
         }
@@ -450,7 +450,7 @@ mod tests {
             let rows: Vec<&str> = md.lines().filter(|l| l.starts_with("| Cartuxa")).collect();
             assert_eq!(rows.len(), 1, "{md}");
             assert!(
-                rows[0].contains("| 28,00 | 14,00 |")
+                rows[0].contains("| 28 | 14 |")
                     && rows[0].contains("cannot compare: the reports do not state their period"),
                 "{before:?} {now:?}: {md}"
             );
@@ -521,7 +521,7 @@ mod tests {
         let md = render(&live);
         assert!(md.contains("| Alamos \\| Malbec | 47 |"), "{md}");
         assert!(
-            md.contains("- **Marca \\*Top\\* \\| A**: [alamos malbec]"),
+            md.contains("- **Marca \\*Top\\* \\| A**\n  - [alamos malbec]\n"),
             "{md}"
         );
     }
@@ -563,5 +563,39 @@ mod tests {
         for (bc, bd, nc, nd, expected) in cases {
             assert_eq!(trend(bc, bd, nc, nd), expected, "{bc}/{bd} to {nc}/{nd}");
         }
+    }
+
+    /// Unknown periods give total clicks, whole like the other click columns; known periods give
+    /// clicks a day with two decimals.
+    #[test]
+    fn total_clicks_are_whole_and_clicks_a_day_have_decimals() {
+        let mut live = later_run();
+        live.performance.demand_now.as_mut().unwrap().window = None;
+        let md = render(&live);
+        assert!(md.contains("| Alamos Malbec | 56 | 42 | 20 | 22 |"), "{md}");
+        assert!(!md.contains("56,00"), "{md}");
+        let md = render(&later_run());
+        assert!(
+            md.contains("| Alamos Malbec | 2,00 | 3,00 | 20 | 22 |"),
+            "{md}"
+        );
+    }
+
+    /// One negative a line under its campaign, each escaped like the campaign names.
+    #[test]
+    fn live_negatives_are_one_a_line_under_their_campaign() {
+        let mut live = first_run();
+        live.performance.live_negatives.push(LiveNegative {
+            campaign: "Vinellu - Vinhos".into(),
+            keywords: vec!["cartuxa | tinto".into()],
+        });
+        let md = render(&live);
+        assert!(
+            md.contains(
+                "- **Vinellu - Marca**\n  - [alamos malbec]\n  - [alamos malbec preço]\n- **Vinellu - Vinhos**\n  - [cartuxa \\| tinto]\n"
+            ),
+            "{md}"
+        );
+        assert!(!md.contains("], ["), "{md}");
     }
 }

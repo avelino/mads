@@ -2680,7 +2680,7 @@ fn alongside_builds_only_the_approved_products_in_a_new_paused_campaign() {
         "## Before enabling the new campaigns",
         "AI Max",
         "## Negatives suggested for the live campaigns",
-        "- **Marca**: [alamos malbec preço]",
+        "- **Marca**\n  - [alamos malbec preço]\n",
     ] {
         assert!(report.contains(said), "{said}: {report}");
     }

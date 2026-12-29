@@ -9,6 +9,21 @@ pub fn normalize(s: &str) -> String {
         .join(" ")
 }
 
+/// `normalize` without accents: `Carménère` is `carmenere`. Google serves both spellings as one
+/// search, so a keyword that repeats a live one (E52) is compared this way. Typographic
+/// apostrophes become `'`, so `d’alamo` is `d'alamo`; other punctuation stays.
+/// Not `input::slug::fold`: it strips punctuation, so E52 would refuse more than accent twins.
+pub fn fold_accents(s: &str) -> String {
+    normalize(s)
+        .nfd()
+        .filter(|c| !unicode_normalization::char::is_combining_mark(*c))
+        .map(|c| match c {
+            '\u{2019}' | '\u{2018}' | '\u{2bc}' | '\u{b4}' | '`' => '\'',
+            c => c,
+        })
+        .collect()
+}
+
 /// Length as Google counts it for Latin text: Unicode scalar values after NFC.
 pub fn char_len(s: &str) -> usize {
     s.nfc().count()
@@ -34,6 +49,19 @@ mod tests {
     #[test]
     fn normalize_unifies_nfc_and_nfd() {
         assert_eq!(normalize("Seleção"), normalize("Selec\u{327}a\u{303}o"));
+    }
+
+    #[test]
+    fn fold_accents_drops_diacritics_and_keeps_the_rest() {
+        assert_eq!(fold_accents("  Vinho CARMÉNÈRE "), "vinho carmenere");
+        assert_eq!(fold_accents("Carme\u{301}ne\u{300}re"), "carmenere");
+        assert_eq!(fold_accents("Rótulo de Ação"), "rotulo de acao");
+        assert_eq!(fold_accents("d.v. catena"), "d.v. catena");
+        for apostrophe in ['\u{2019}', '\u{2018}', '\u{2bc}', '\u{b4}', '`'] {
+            let text = format!("Bodega D{apostrophe}Alamo");
+            assert_eq!(fold_accents(&text), "bodega d'alamo", "{text}");
+        }
+        assert_eq!(fold_accents("d'alamo"), "d'alamo");
     }
 
     #[test]

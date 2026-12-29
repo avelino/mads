@@ -84,7 +84,7 @@ It adds these lines only when they apply.
 
 In the first run of `mads generate --alongside`, `Searches of the new products before this run` is the baseline: for each approved product, every search `mads gaps`' matcher ties to it, in every campaign of the account (a search that names several products gives each an equal share), with clicks, impressions, CTR, cost and conversions, and the reports' period. It is stored in `workspace.json` (`live.performance.demand_before`) and inherited by every later `mads optimize` of the run.
 
-In such a later run, `Searches of the new products, before and now` reads the same searches in the new reports (`demand_now`) and gives per product the clicks before and now (a day when both periods are known, else in total), the clicks now in the run's campaigns and in the live ones (a campaign of the run outside an `--only-campaign` scope counts as the run's), cost and conversions before and now, and a reading. When either report period is unknown the reading is `cannot compare: the reports do not state their period`. Otherwise it is `no click yet in the new campaigns` when they got none, `added demand` when the clicks a day of those searches across the account grew by 10% or more, `fewer searches` when they fell by 10% or more, else `moved demand`. Exactly 10% counts, compared in whole numbers (clicks times the other period's days), and from zero clicks any click is growth. A line says clicks also move with season, bids and ad position, so a reading is a hint, not proof. When the later run has no search terms report, the section says there is nothing to compare with the baseline. Product and campaign names are escaped for Markdown tables and bold text.
+In such a later run, `Searches of the new products, before and now` reads the same searches in the new reports (`demand_now`) and gives per product the clicks before and now (a day with two decimals when both periods are known, else the whole total), the clicks now in the run's campaigns and in the live ones (a campaign of the run outside an `--only-campaign` scope counts as the run's), cost and conversions before and now, and a reading. When either report period is unknown the reading is `cannot compare: the reports do not state their period`. Otherwise it is `no click yet in the new campaigns` when they got none, `added demand` when the clicks a day of those searches across the account grew by 10% or more, `fewer searches` when they fell by 10% or more, else `moved demand`. Exactly 10% counts, compared in whole numbers (clicks times the other period's days), and from zero clicks any click is growth. A line says clicks also move with season, bids and ad position, so a reading is a hint, not proof. When the later run has no search terms report, the section says there is nothing to compare with the baseline. Product and campaign names are escaped for Markdown tables and bold text.
 
 In every run of the mode, a missing keywords report adds the line `No keywords report: E52 could not check the keywords of the live campaigns...`.
 
@@ -94,7 +94,15 @@ A fixed checklist in the first run of `mads generate --alongside`: the same conv
 
 ## Negatives suggested for the live campaigns
 
-The first run of `mads generate --alongside` lists the `live_negative` of `gaps.toml`, keeping only the keywords that are a seed of an approved product of the same block, merged by campaign, as `- **<campaign>**: [kw], [kw]`. No file has them: the advertiser adds them by hand as exact negatives once the new campaigns have run a few days.
+The first run of `mads generate --alongside` lists the `live_negative` of `gaps.toml`, keeping only the keywords that are a seed of an approved product of the same block, merged by campaign: each campaign in bold, then one `[kw]` a line under it. Campaign names and keywords are escaped for Markdown.
+
+```markdown
+- **Vinellu - Marca**
+  - [alamos malbec]
+  - [alamos malbec preço]
+```
+
+No file has them: the advertiser adds them by hand as exact negatives once the new campaigns have run a few days.
 
 ## Drift since the last run
 

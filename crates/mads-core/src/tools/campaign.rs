@@ -13,7 +13,7 @@ use crate::{
         AdGroup, Assets, BrandKit, Campaign, CampaignKind, Cents, Intent, Issue, Keyword,
         KeywordSpec, MAX_DESCRIPTIONS, MAX_HEADLINES, MIN_SPECIFIC_DESCRIPTIONS,
         MIN_SPECIFIC_HEADLINES, MatchType, Pin, Rsa, Rules, Sitelink, Snippet, SnippetHeader,
-        expand_keywords, merge_rsa, normalize, variant_themes, with_required,
+        expand_keywords, fold_accents, merge_rsa, normalize, variant_themes, with_required,
     },
     workspace::Workspace,
 };
@@ -156,14 +156,15 @@ fn seeds_of(ws: &Workspace, entity_ids: &[String]) -> Vec<Keyword> {
 }
 
 /// Each seed the group does not have yet with its match type, after the ones the agent wrote.
-/// Returns how many it added.
+/// Accents do not count (`fold_accents`): the agent's `carménère` is the seed `carmenere`, one
+/// search for Google, so its spelling stays alone. Returns how many it added.
 fn with_seeds(keywords: &mut Vec<Keyword>, seeds: &[Keyword]) -> usize {
     let before = keywords.len();
     for seed in seeds {
-        let key = normalize(&seed.text);
+        let key = fold_accents(&seed.text);
         let has = keywords
             .iter()
-            .any(|k| k.match_type == seed.match_type && normalize(&k.text) == key);
+            .any(|k| k.match_type == seed.match_type && fold_accents(&k.text) == key);
         if !has {
             keywords.push(seed.clone());
         }

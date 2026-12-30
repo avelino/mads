@@ -82,6 +82,7 @@ pub async fn finalize(
         errors.extend(l.new_campaign_issues(&account.campaigns));
         errors.extend(l.scope_issues(&account.campaigns));
         errors.extend(l.alongside_issues(&account.campaigns));
+        errors.extend(l.live_keyword_issues(&account.campaigns));
         if opts.layout == ExportLayout::DriveFolders && l.performance.scope.has_groups() {
             errors.push(Issue::error(
                 "E47",

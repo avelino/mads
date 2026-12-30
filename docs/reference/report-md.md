@@ -23,19 +23,22 @@ Every report has one status line under the title. The status comes from the exit
 | 3 | Status line | Always. |
 | 4 | Summary | Always. |
 | 5 | Business file | `mads optimize --business` runs only. It is written right before Performance data. |
-| 6 | Performance data | `mads optimize` runs only. |
+| 6 | Performance data | `mads optimize` and `mads generate --alongside` runs only. |
 | 7 | Drift since the last run | `mads optimize` runs with drift to report. It is written right after Performance data. |
-| 8 | Budget and bids | Always. |
-| 9 | Strategy | The run follows a strategy. |
-| 10 | Changes | `mads optimize` runs only. |
-| 11 | Ad pins | The account has a Search ad group whose ad the files write. |
-| 12 | Validation | Always. |
-| 13 | URL check | Always. |
-| 14 | Restricted categories | `business.toml` lists a restricted category. |
-| 15 | Images | The account has a campaign that is not Search. |
-| 16 | Usage | Always. |
-| 17 | How to import | Always. |
-| 18 | After launch | Always. |
+| 8 | Searches of the new products | Runs of `mads generate --alongside` with a search terms report (`before this run`), and later `mads optimize` runs of one (`before and now`). A first run without that report says it has no baseline. |
+| 9 | Before enabling the new campaigns | The first run of `mads generate --alongside`. |
+| 10 | Negatives suggested for the live campaigns | The first run of `mads generate --alongside`, when `gaps.toml` suggests a negative for an approved product. |
+| 11 | Budget and bids | Always. |
+| 12 | Strategy | The run follows a strategy. |
+| 13 | Changes | `mads optimize` runs only. |
+| 14 | Ad pins | The account has a Search ad group whose ad the files write. |
+| 15 | Validation | Always. |
+| 16 | URL check | Always. |
+| 17 | Restricted categories | `business.toml` lists a restricted category. |
+| 18 | Images | The account has a campaign that is not Search. |
+| 19 | Usage | Always. |
+| 20 | How to import | Always. |
+| 21 | After launch | Always. |
 
 ## Import notice
 
@@ -76,6 +79,30 @@ It adds these lines only when they apply.
 | `Too little data to judge results (under 14 days or 100 clicks, and under 30 conversions)...` | A campaign with thin data. Only its structure changed. |
 | `Check the conversion action of ...` | A campaign pays for clicks whose result Google Ads does not see. |
 | `What the numbers say:` | The findings, one bullet each. Ad findings read `<campaign> / <group>: replace the assets rated Low: <texts>`. |
+
+## Searches of the new products
+
+In the first run of `mads generate --alongside`, `Searches of the new products before this run` is the baseline: for each approved product, every search `mads gaps`' matcher ties to it, in every campaign of the account (a search that names several products gives each an equal share), with clicks, impressions, CTR, cost and conversions, and the reports' period. It is stored in `workspace.json` (`live.performance.demand_before`) and inherited by every later `mads optimize` of the run.
+
+In such a later run, `Searches of the new products, before and now` reads the same searches in the new reports (`demand_now`) and gives per product the clicks before and now (a day with two decimals when both periods are known, else the whole total), the clicks now in the run's campaigns and in the live ones (a campaign of the run outside an `--only-campaign` scope counts as the run's), cost and conversions before and now, and a reading. When either report period is unknown the reading is `cannot compare: the reports do not state their period`. Otherwise it is `no click yet in the new campaigns` when they got none, `added demand` when the clicks a day of those searches across the account grew by 10% or more, `fewer searches` when they fell by 10% or more, else `moved demand`. Exactly 10% counts, compared in whole numbers (clicks times the other period's days), and from zero clicks any click is growth. A line says clicks also move with season, bids and ad position, so a reading is a hint, not proof. When the later run has no search terms report, the section says there is nothing to compare with the baseline. Product and campaign names are escaped for Markdown tables and bold text.
+
+In every run of the mode, a missing keywords report adds the line `No keywords report: E52 could not check the keywords of the live campaigns...`.
+
+## Before enabling the new campaigns
+
+A fixed checklist in the first run of `mads generate --alongside`: the same conversion goals as the live campaigns; the same locations, languages and networks (Search partners and the Display Network on or off the same way); AI Max for Search off; judge only after 14 days or 2 to 3 conversion cycles, whichever is longer.
+
+## Negatives suggested for the live campaigns
+
+The first run of `mads generate --alongside` lists the `live_negative` of `gaps.toml`, keeping only the keywords that are a seed of an approved product of the same block, merged by campaign: each campaign in bold, then one `[kw]` a line under it. Campaign names and keywords are escaped for Markdown.
+
+```markdown
+- **Vinellu - Marca**
+  - [alamos malbec]
+  - [alamos malbec preço]
+```
+
+No file has them: the advertiser adds them by hand as exact negatives once the new campaigns have run a few days.
 
 ## Drift since the last run
 

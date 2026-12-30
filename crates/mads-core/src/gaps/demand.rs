@@ -180,7 +180,7 @@ fn serves(status: Option<LiveStatus>) -> bool {
     !matches!(status, Some(LiveStatus::Paused | LiveStatus::Removed))
 }
 
-fn serving_keywords(
+pub(super) fn serving_keywords(
     detail: &AccountDetail,
 ) -> impl Iterator<Item = (&CampaignPerf, &AdGroupPerf, &KeywordPerf)> {
     let live = serves;

@@ -2,7 +2,7 @@ use std::{path::Path, sync::Arc};
 
 use anyhow::Context;
 use mads_core::{
-    alongside::{AlongsideOptions, alongside_workspace},
+    alongside::{AlongsideOptions, alongside_workspace, unchecked_warning},
     events::EventSink,
     gaps::read_toml,
     google::{Cents, ExportLayout},
@@ -183,6 +183,13 @@ fn alongside_workspace_for(args: &GenerateArgs, reports: &Path) -> anyhow::Resul
 /// the brand kit mission, then one mission per campaign.
 async fn run_alongside(args: GenerateArgs, reports: &Path, format: Format) -> anyhow::Result<i32> {
     let mut ws = alongside_workspace_for(&args, reports)?;
+    if let Some(w) = ws
+        .live
+        .as_ref()
+        .and_then(|l| unchecked_warning(&l.performance))
+    {
+        eprintln!("{w}");
+    }
     let drivers = drivers_for(&args.run, &ws.input, &[]).await?;
     let run_dir = prepare_run_dir(&args)?;
     snapshot_logo(&run_dir, &mut ws.input)?;

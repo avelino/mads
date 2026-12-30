@@ -134,6 +134,19 @@ fn in_sequence(words: &[String], tokens: &[String]) -> bool {
     words.iter().all(|w| rest.any(|t| t == w))
 }
 
+/// Every word of a product's name and aliases, folded, connectors left out.
+pub fn name_words(item: &CatalogItem) -> BTreeSet<String> {
+    std::iter::once(&item.name)
+        .chain(&item.aliases)
+        .flat_map(|t| words_of(t))
+        .collect()
+}
+
+/// The words of a text as `name_words` reads them, for comparing a keyword with a product.
+pub fn text_words(text: &str) -> Vec<String> {
+    words_of(text)
+}
+
 /// The words a text must hold to name it: folded, without connectors, once each, in order.
 fn words_of(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();

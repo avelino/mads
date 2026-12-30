@@ -324,7 +324,7 @@ Creates or replaces one planned ad group.
 
 Replacing an ad group replaces its whole RSA. In `mads optimize` use `keep_*` to hold the winners and write only the replacements. A call that fails changes nothing.
 
-In the first run of `mads generate --alongside`, mads then adds each `keywords` entry of the product in `gaps.toml` (listed in the group's theme) as a phrase keyword the group does not have yet, compared by `normalize`. They count toward the 50 keywords of the group: the `E13` message then ends with how many of them mads added from `gaps.toml`, so the agent writes fewer. A group negative that blocks one is `E09`.
+In the first run of `mads generate --alongside`, mads then adds each `keywords` entry of the product in `gaps.toml` (listed in the group's theme) as a phrase keyword the group does not have yet, compared by `normalize` with accents ignored (`fold_accents`: Google serves `carménère` and `carmenere` as one search, so a `carménère` the agent wrote stands for the seed `carmenere` and keeps its spelling; `gaps.toml` keywords that differ only by accents are one seed, the first spelling kept), and the up to 5 of them with the most clicks in the search terms report (`EXACT_TWINS`, also in the theme, skipping one the live account serves as exact) as exact keywords. They count toward the 50 keywords of the group: the `E13` message then ends with how many of them mads added from `gaps.toml` (`<n> of them are the seeds of gaps.toml that mads adds to this group (as phrase, and as exact for the searches with the most clicks), so write fewer keywords`), so the agent writes fewer. A group negative that blocks one is `E09`. In that mode and its later `mads optimize` runs, a new keyword that serves with the same text (accents ignored) and match type in a live campaign outside the run is `E52`.
 
 mads expands the keywords, merges the RSA with the brand kit, validates the ad group and replaces any ad group with the same name. Result.
 
@@ -332,7 +332,7 @@ mads expands the keywords, merges the RSA with the brand kit, validates the ad g
 {"ad_group": "marca-vinellu", "keywords": 8, "negatives": 0, "merged_headlines": 15, "merged_descriptions": 4}
 ```
 
-Codes: `E01`, `E02`, `E03`, `E04`, `E05`, `E07`, `E08`, `E09`, `E11`, `E12`, `E13`, `E14`, `E22`, `E23`, `E26`, `E34`, `E35`, `E36`, `E37`, `E38`, `E39`, `E46`, `E50`. Warnings `W01`, `W02`, `W03`, `W04`, `W09`, `W15`. In `mads optimize` also `LIVE_DETAIL`, `E28` and `W10`. Only issues on this ad group are reported.
+Codes: `E01`, `E02`, `E03`, `E04`, `E05`, `E07`, `E08`, `E09`, `E11`, `E12`, `E13`, `E14`, `E22`, `E23`, `E26`, `E34`, `E35`, `E36`, `E37`, `E38`, `E39`, `E46`, `E50`. Warnings `W01`, `W02`, `W03`, `W04`, `W09`, `W15`. In `mads optimize` also `LIVE_DETAIL`, `E28` and `W10`. In `mads generate --alongside` and its later optimize runs also `E52`. Only issues on this ad group are reported.
 
 ### set_campaign_negatives
 

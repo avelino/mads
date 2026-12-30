@@ -377,6 +377,21 @@ fn a_name_the_account_has_gets_a_number() {
     assert_eq!(g.campaigns[0].name, "Gaps: Stations 2");
 }
 
+/// "Rosé" and "Rose" differ by `normalize` and make the same slug, the id of the
+/// campaign mission: `generate --alongside` would refuse the pair.
+#[test]
+fn block_names_are_unique_by_slug_too() {
+    let mut i = input();
+    i.catalog[0].category = "Rosé".into();
+    i.catalog[1].category = "Rose".into();
+    let g = find_gaps(&i, &account(), &book()).unwrap();
+    let names: Vec<&str> = g.campaigns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["Gaps: Rosé", "Gaps: Rose 2"]);
+    let slugs: std::collections::BTreeSet<String> =
+        names.iter().map(|n| crate::input::slugify(n)).collect();
+    assert_eq!(slugs.len(), 2, "{names:?}");
+}
+
 #[test]
 fn an_empty_category_is_the_catalog_campaign() {
     let mut i = input();

@@ -13,7 +13,7 @@ use crate::{
         AdGroup, Assets, BrandKit, Campaign, CampaignKind, Cents, Intent, Issue, Keyword,
         KeywordSpec, MAX_DESCRIPTIONS, MAX_HEADLINES, MIN_SPECIFIC_DESCRIPTIONS,
         MIN_SPECIFIC_HEADLINES, MatchType, Pin, Rsa, Rules, Sitelink, Snippet, SnippetHeader,
-        expand_keywords, merge_rsa, normalize, variant_themes, with_required,
+        expand_keywords, fold_accents, merge_rsa, normalize, variant_themes, with_required,
     },
     workspace::Workspace,
 };
@@ -131,33 +131,42 @@ fn with_kept(
     out
 }
 
-/// The seeds of a group of `mads generate --alongside`: what people searched for its product.
-fn seeds_of(ws: &Workspace, entity_ids: &[String]) -> Vec<String> {
+/// The keywords a group of `mads generate --alongside` always has: what people searched for its
+/// product as phrase (`Performance.seeds`), then the ones with most clicks as exact
+/// (`Performance.exact_seeds`).
+fn seeds_of(ws: &Workspace, entity_ids: &[String]) -> Vec<Keyword> {
     let Some(live) = &ws.live else {
         return Vec::new();
     };
-    entity_ids
-        .iter()
-        .filter_map(|id| live.performance.seeds.get(id))
-        .flatten()
-        .cloned()
-        .collect()
+    let p = &live.performance;
+    let of = |map: &'_ std::collections::BTreeMap<String, Vec<String>>, match_type: MatchType| {
+        entity_ids
+            .iter()
+            .filter_map(|id| map.get(id))
+            .flatten()
+            .map(|text| Keyword {
+                text: text.clone(),
+                match_type,
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut out = of(&p.seeds, MatchType::Phrase);
+    out.extend(of(&p.exact_seeds, MatchType::Exact));
+    out
 }
 
-/// Each seed as a phrase keyword the group does not have yet, after the ones the agent wrote.
-/// Returns how many it added.
-fn with_seeds(keywords: &mut Vec<Keyword>, seeds: &[String]) -> usize {
+/// Each seed the group does not have yet with its match type, after the ones the agent wrote.
+/// Accents do not count (`fold_accents`): the agent's `carménère` is the seed `carmenere`, one
+/// search for Google, so its spelling stays alone. Returns how many it added.
+fn with_seeds(keywords: &mut Vec<Keyword>, seeds: &[Keyword]) -> usize {
     let before = keywords.len();
     for seed in seeds {
-        let key = normalize(seed);
+        let key = fold_accents(&seed.text);
         let has = keywords
             .iter()
-            .any(|k| k.match_type == MatchType::Phrase && normalize(&k.text) == key);
+            .any(|k| k.match_type == seed.match_type && fold_accents(&k.text) == key);
         if !has {
-            keywords.push(Keyword {
-                text: seed.clone(),
-                match_type: MatchType::Phrase,
-            });
+            keywords.push(seed.clone());
         }
     }
     keywords.len() - before
@@ -173,7 +182,7 @@ fn note_seeds(issues: &mut [Issue], at: &str, added: usize) {
         .filter(|i| i.code == "E13" && i.path == at)
     {
         i.message = format!(
-            "{}: {added} of them are the seeds of gaps.toml that mads adds to this group, so write fewer keywords",
+            "{}: {added} of them are the seeds of gaps.toml that mads adds to this group (as phrase, and as exact for the searches with the most clicks), so write fewer keywords",
             i.message
         );
     }
@@ -558,10 +567,7 @@ async fn upsert_ad_group(t: &MissionTools, slug: &str, a: UpsertAdGroupArgs) -> 
         .unwrap_or(0);
 
     let rules = Rules::new(&ws.input, t.settings.max_ad_groups);
-    let prefix = format!("campaign.ad_groups[{gi}]");
-    let found = rules.campaign(&candidate, ws.account.brand_kit.as_ref(), false, "campaign");
-    issues.extend(found.into_iter().filter(|i| i.path.starts_with(&prefix)));
-    note_seeds(&mut issues, &format!("{prefix}.keywords"), added);
+    issues.extend(group_issues(ws, &rules, &candidate, gi, added));
     let (errors, warnings) = split(issues);
     if !errors.is_empty() {
         return ToolOutput::fail_issues(
@@ -587,6 +593,28 @@ async fn upsert_ad_group(t: &MissionTools, slug: &str, a: UpsertAdGroupArgs) -> 
         return e;
     }
     ToolOutput::ok(result, &warnings, summary)
+}
+
+/// The rules' issues on ad group `gi` of `candidate`, `E52` in an `--alongside` run, and the
+/// `E13` note on how many keywords the seeds of `gaps.toml` took (`added`).
+fn group_issues(
+    ws: &Workspace,
+    rules: &Rules,
+    candidate: &Campaign,
+    gi: usize,
+    added: usize,
+) -> Vec<Issue> {
+    let prefix = format!("campaign.ad_groups[{gi}]");
+    let found = rules.campaign(candidate, ws.account.brand_kit.as_ref(), false, "campaign");
+    let mut issues: Vec<Issue> = found
+        .into_iter()
+        .filter(|i| i.path.starts_with(&prefix))
+        .collect();
+    if let (Some(live), Some(g)) = (&ws.live, candidate.ad_groups.get(gi)) {
+        issues.extend(live.group_keyword_issues(&candidate.name, g, &prefix));
+    }
+    note_seeds(&mut issues, &format!("{prefix}.keywords"), added);
+    issues
 }
 
 /// E47: a campaign that is in the run only for some groups (`--only-group`) is not written at the

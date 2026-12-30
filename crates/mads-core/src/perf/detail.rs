@@ -42,6 +42,26 @@ impl AccountDetail {
         &self.campaigns
     }
 
+    /// The same detail with only the campaigns whose `normalize`d name is in `keep`.
+    pub fn only(&self, keep: &BTreeSet<String>) -> AccountDetail {
+        let campaigns: Vec<CampaignPerf> = self
+            .campaigns
+            .iter()
+            .filter(|c| keep.contains(&normalize(&c.name)))
+            .cloned()
+            .collect();
+        let index = campaigns
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (normalize(&c.name), i))
+            .collect();
+        AccountDetail {
+            campaigns,
+            index,
+            ..self.clone()
+        }
+    }
+
     /// The campaign of that name, compared with `normalize`.
     pub fn campaign(&self, name: &str) -> Option<&CampaignPerf> {
         self.index

@@ -6,7 +6,7 @@ use super::{
     GapPath, LiveNegative, Priority, ProductGap, SEEDS_PER_PRODUCT, SuggestedCampaign,
     SuggestedProduct, TermDemand,
 };
-use crate::google::normalize;
+use crate::{google::normalize, input::slugify};
 
 /// One campaign per category, the most open cost first, named apart from every live campaign.
 /// Every product starts unapproved: the person picks which ones to build.
@@ -22,7 +22,10 @@ pub(super) fn campaigns(products: &[ProductGap], live: &[&str]) -> Vec<Suggested
         ps.sort_by(|a, b| b.open.cost.total_cmp(&a.open.cost));
     }
     by_category.sort_by(|(_, a), (_, b)| cost(b).total_cmp(&cost(a)));
-    let mut taken: BTreeSet<String> = live.iter().map(|n| normalize(n)).collect();
+    let mut taken = Taken {
+        names: live.iter().map(|n| normalize(n)).collect(),
+        slugs: BTreeSet::new(),
+    };
     by_category
         .into_iter()
         .map(|(category, ps)| SuggestedCampaign {
@@ -38,16 +41,37 @@ fn cost(products: &[&ProductGap]) -> f64 {
     products.iter().map(|p| p.open.cost).sum()
 }
 
-/// `Gaps: <category>`, with a number when the account or another block already has that name:
-/// a name the account has would make the Editor import edit the live campaign.
-fn unique_name(category: &str, taken: &mut BTreeSet<String>) -> String {
+/// Names already given: by `normalize` (the account's and the blocks'), and by `slugify` (the
+/// blocks'), since the slug is the id of a campaign mission.
+struct Taken {
+    names: BTreeSet<String>,
+    slugs: BTreeSet<String>,
+}
+
+impl Taken {
+    /// Takes the name when neither its `normalize` nor its slug is taken yet.
+    fn take(&mut self, name: &str) -> bool {
+        let (key, slug) = (normalize(name), slugify(name));
+        if self.names.contains(&key) || self.slugs.contains(&slug) {
+            return false;
+        }
+        self.names.insert(key);
+        self.slugs.insert(slug);
+        true
+    }
+}
+
+/// `Gaps: <category>`, with a number when the account or another block already has that name,
+/// or another block its slug: a name the account has would make the Editor import edit the live
+/// campaign, and two blocks with one slug would be refused by `generate --alongside`.
+fn unique_name(category: &str, taken: &mut Taken) -> String {
     let base = match category.trim() {
         "" => "Gaps: catalog".to_string(),
         c => format!("Gaps: {c}"),
     };
     let mut name = base.clone();
     let mut n = 2;
-    while !taken.insert(normalize(&name)) {
+    while !taken.take(&name) {
         name = format!("{base} {n}");
         n += 1;
     }

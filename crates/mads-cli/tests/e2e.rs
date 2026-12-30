@@ -2497,6 +2497,10 @@ url = "https://vinellu.example/w/luigi"
 approved = true
 priority = "normal"
 keywords = []
+
+[[campaign.live_negative]]
+campaign = "Marca"
+keywords = ["alamos malbec preço"]
 "#;
 
 fn alongside_project(campaign_name: &str) -> Project {
@@ -2543,12 +2547,77 @@ fn alongside_script(p: &Project) -> PathBuf {
             "plan": [resp(vec![("set_brand_kit", brand_kit()), ("finish", json!({}))])],
             "campaign:gaps-malbec": [resp(vec![
                 ("upsert_ad_group", ad_group("Alamos Malbec", &["alamos malbec", "alamos"])),
-                ("upsert_ad_group", ad_group("Luigi Bosca", &["luigi bosca"])),
+                // "luigi bosca" serves as phrase in the live "Vinhos": E52.
+                ("upsert_ad_group", ad_group("Luigi Bosca", &["luigi bosca malbec"])),
                 ("set_assets", assets(&site)),
                 ("finish", json!({})),
             ])],
         }),
     )
+}
+
+#[test]
+fn alongside_warns_when_e52_cannot_check_the_live_keywords() {
+    let p = alongside_project("Gaps: malbec");
+    fs::remove_file(p.dir.path().join("reports/palavras.csv")).unwrap();
+    let script = alongside_script(&p);
+    alongside_cmd(&p, &script)
+        .code(0)
+        .stderr(predicates::str::contains(
+            "warning: no keywords report: E52 could not check the keywords of the live campaigns",
+        ));
+    let report = fs::read_to_string(p.run_dir().join("report.md")).unwrap();
+    assert!(
+        report.contains("No keywords report: E52 could not check"),
+        "{report}"
+    );
+    let next = p
+        .mads()
+        .args(["optimize"])
+        .arg(p.run_dir())
+        .args([
+            "--reports",
+            "reports",
+            "--out",
+            "out2",
+            "--provider",
+            "replay",
+            "--script",
+        ])
+        .arg(&script)
+        .args(["--mission-retries", "0", "--skip-url-check"])
+        .assert();
+    let stderr = String::from_utf8(next.get_output().stderr.clone()).unwrap();
+    assert!(
+        stderr.contains("warning: no keywords report: E52 could not check"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn alongside_refuses_a_keyword_the_live_account_serves_e52() {
+    let p = alongside_project("Gaps: malbec");
+    let site = p.site.clone();
+    let script = p.script(
+        "e52.json",
+        json!({
+            "plan": [resp(vec![("set_brand_kit", brand_kit()), ("finish", json!({}))])],
+            "campaign:gaps-malbec": [resp(vec![
+                ("upsert_ad_group", ad_group("Alamos Malbec", &["alamos malbec", "alamos"])),
+                ("upsert_ad_group", ad_group("Luigi Bosca", &["luigi bosca"])),
+                ("set_assets", assets(&site)),
+                ("finish", json!({})),
+            ])],
+        }),
+    );
+    alongside_cmd(&p, &script).code(1);
+    let transcript =
+        fs::read_to_string(p.run_dir().join("transcripts/campaign-gaps-malbec.jsonl")).unwrap();
+    assert!(
+        transcript.contains("E52")
+            && transcript.contains("already serves in the live campaign 'Vinhos'"),
+        "{transcript}"
+    );
 }
 
 #[test]
@@ -2592,6 +2661,13 @@ fn alongside_builds_only_the_approved_products_in_a_new_paused_campaign() {
         .expect("the seed of gaps.toml is a keyword though the agent did not write it");
     assert_eq!(cell(seed, "Criterion Type"), "Phrase");
     assert_eq!(cell(seed, "Ad Group"), "Alamos Malbec");
+    let twin = rows
+        .iter()
+        .find(|r| {
+            cell(r, "Keyword") == "alamos malbec preço" && cell(r, "Criterion Type") == "Exact"
+        })
+        .expect("the seed with the most clicks is an exact keyword too");
+    assert_eq!(cell(twin, "Ad Group"), "Alamos Malbec");
     // Maximize clicks has no verified bulk template (W18): the Editor file is the only one.
     assert!(!run.join("google-ads/bulk").exists());
     let report = fs::read_to_string(run.join("report.md")).unwrap();
@@ -2599,6 +2675,12 @@ fn alongside_builds_only_the_approved_products_in_a_new_paused_campaign() {
         "adds them next to the live account",
         "Import them with Google Ads Editor: `google-ads/bulk/` has no file for them",
         "Campaigns arrive paused",
+        "## Searches of the new products before this run",
+        "| Alamos Malbec | 40 | 900 |",
+        "## Before enabling the new campaigns",
+        "AI Max",
+        "## Negatives suggested for the live campaigns",
+        "- **Marca**\n  - [alamos malbec preço]\n",
     ] {
         assert!(report.contains(said), "{said}: {report}");
     }
@@ -2613,6 +2695,13 @@ fn alongside_builds_only_the_approved_products_in_a_new_paused_campaign() {
     )
     .expect("an alongside run is a base for optimize");
     assert!(next.performance.alongside && !next.performance.plan_fixed);
+    let now = next
+        .performance
+        .demand_now
+        .as_ref()
+        .expect("the baseline is measured again");
+    assert_eq!(now.product("alamos-malbec").unwrap().all.clicks, 40);
+    assert!(next.performance.demand_before.is_some());
 }
 
 #[test]

@@ -14,6 +14,7 @@ const PLAN_TARGETS: &str = include_str!("../prompts/plan/targets.md");
 const PLAN_FINISH: &str = include_str!("../prompts/plan/finish.md");
 const PLAN_ALONGSIDE: &str = include_str!("../prompts/plan/alongside.md");
 const CAMPAIGN_PROMPT: &str = include_str!("../prompts/campaign.md");
+const CAMPAIGN_ALONGSIDE: &str = include_str!("../prompts/campaign-alongside.md");
 const IMAGE_CAMPAIGN_PROMPT: &str = include_str!("../prompts/image-campaign.md");
 
 pub fn campaign_id(slug: &str) -> String {
@@ -104,13 +105,26 @@ pub fn alongside_plan_mission(input: &Input) -> MissionSpec {
 }
 
 pub fn campaign_mission(input: &Input, campaign: &Campaign) -> MissionSpec {
+    campaign_mission_with(input, campaign, false)
+}
+
+/// `alongside` is a run of `mads generate --alongside` or a later `mads optimize` of one: a Search
+/// campaign gets the section of `campaign-alongside.md` after the playbook.
+pub fn campaign_mission_with(input: &Input, campaign: &Campaign, alongside: bool) -> MissionSpec {
+    let system = if campaign.kind.has_images() {
+        IMAGE_CAMPAIGN_PROMPT.into()
+    } else if alongside {
+        format!(
+            "{}\n\n{}\n",
+            CAMPAIGN_PROMPT.trim_end(),
+            CAMPAIGN_ALONGSIDE.trim_end()
+        )
+    } else {
+        CAMPAIGN_PROMPT.into()
+    };
     MissionSpec {
         id: campaign_id(&campaign.slug),
-        system: if campaign.kind.has_images() {
-            IMAGE_CAMPAIGN_PROMPT.into()
-        } else {
-            CAMPAIGN_PROMPT.into()
-        },
+        system,
         user: format!(
             "Build the campaign '{}' of {}. Write every ad text in {}. Call get_brief first.",
             campaign.name, input.business.name, input.business.language
@@ -185,6 +199,62 @@ mod tests {
         ] {
             assert!(!m.system.contains(absent), "{absent}");
         }
+    }
+
+    #[test]
+    fn an_alongside_campaign_gets_its_own_section_and_no_other_campaign_does() {
+        let plain = campaign_mission(&testutil::input(), &campaign());
+        let m = campaign_mission_with(&testutil::input(), &campaign(), true);
+        assert_eq!(m.id, plain.id);
+        assert_eq!(m.user, plain.user);
+        assert!(
+            m.system.starts_with(plain.system.trim_end()),
+            "the playbook stays whole"
+        );
+        for rule in [
+            "## A new campaign next to a live account",
+            "never touches",
+            "already guaranteed",
+            "phrase",
+            "exact",
+            "variations around them",
+            "name the product",
+            "modifier",
+            "business.toml",
+            "E52",
+            "other match type",
+        ] {
+            assert!(m.system.contains(rule), "alongside section misses: {rule}");
+        }
+        for rule in [
+            "take it from the searches",
+            "Restricted categories",
+            "`avoid`",
+        ] {
+            assert!(
+                CAMPAIGN_ALONGSIDE.contains(rule),
+                "alongside section misses: {rule}"
+            );
+        }
+        for word in ["price", "where to buy", "review", "vintage"] {
+            assert!(
+                !CAMPAIGN_ALONGSIDE.contains(word),
+                "the searches give the modifiers, not the prompt: {word}"
+            );
+        }
+        assert!(
+            !plain
+                .system
+                .contains("A new campaign next to a live account")
+        );
+        assert!(!plain.system.contains("E52"));
+        let mut images = campaign();
+        images.kind = crate::google::CampaignKind::PerformanceMax;
+        assert_eq!(
+            campaign_mission_with(&testutil::input(), &images, true).system,
+            campaign_mission(&testutil::input(), &images).system,
+            "the mode builds Search campaigns only"
+        );
     }
 
     #[test]

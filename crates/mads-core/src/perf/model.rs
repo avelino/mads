@@ -9,7 +9,10 @@ use super::{
     networks::NetworkPerf,
     table::{ReportKind, Window},
 };
-use crate::google::{Account, BidStrategy, Campaign, Cents, Issue, MatchType, normalize};
+use crate::google::{
+    Account, AdGroup, BidStrategy, Campaign, Cents, Issue, Keyword, MatchType, fold_accents,
+    normalize,
+};
 
 /// Below this many days or clicks a campaign's numbers are noise: agents fix structure only.
 pub const THIN_DAYS: u32 = 14;
@@ -109,6 +112,71 @@ impl Live {
                 );
                 Issue::error("E51", format!("campaigns[{i}].name"), msg)
             })
+            .collect()
+    }
+
+    /// E52: in an `--alongside` run, a new keyword with the text and match type of a keyword
+    /// that serves in a live campaign outside the run. A keyword the base run already had is not
+    /// new. Empty without the mode.
+    pub fn live_keyword_issues(&self, campaigns: &[Campaign]) -> Vec<Issue> {
+        let mut out = Vec::new();
+        for (i, c) in campaigns.iter().enumerate() {
+            for (j, g) in c.ad_groups.iter().enumerate() {
+                let path = format!("campaigns[{i}].ad_groups[{j}]");
+                out.extend(self.group_keyword_issues(&c.name, g, &path));
+            }
+        }
+        out
+    }
+
+    /// E52 for the keywords of one ad group of `campaign`, at `<path>.keywords[k]`.
+    pub fn group_keyword_issues(&self, campaign: &str, g: &AdGroup, path: &str) -> Vec<Issue> {
+        if !self.performance.alongside {
+            return Vec::new();
+        }
+        let had = self.baseline_keywords(campaign);
+        g.keywords
+            .iter()
+            .enumerate()
+            .filter(|(_, k)| !had.contains(&(fold_accents(&k.text), match_word(k.match_type))))
+            .filter_map(|(k, kw)| {
+                let live = self.live_keyword(campaign, kw)?;
+                let msg = format!(
+                    "{} keyword '{}' already serves in the live campaign '{}', and this run only adds campaigns next to it (--alongside): drop it or change its words; the other match type is allowed",
+                    match_word(kw.match_type),
+                    kw.text,
+                    live.campaign
+                );
+                Some(Issue::error("E52", format!("{path}.keywords[{k}]"), msg))
+            })
+            .collect()
+    }
+
+    /// The live keyword that `k` would repeat, in a campaign that is not `campaign`. Accents do
+    /// not count: Google serves "carménère" and "carmenere" as one search.
+    pub fn live_keyword(&self, campaign: &str, k: &Keyword) -> Option<&super::LiveKeyword> {
+        let (text, own) = (fold_accents(&k.text), normalize(campaign));
+        self.performance.live_keywords.iter().find(|l| {
+            l.match_type == k.match_type
+                && fold_accents(&l.text) == text
+                && normalize(&l.campaign) != own
+        })
+    }
+
+    /// Text (accents folded, as E52 compares) and match type of every keyword the base run gave
+    /// `campaign`.
+    fn baseline_keywords(
+        &self,
+        campaign: &str,
+    ) -> std::collections::BTreeSet<(String, &'static str)> {
+        let key = normalize(campaign);
+        self.baseline
+            .campaigns
+            .iter()
+            .filter(|c| normalize(&c.name) == key)
+            .flat_map(|c| &c.ad_groups)
+            .flat_map(|g| &g.keywords)
+            .map(|k| (fold_accents(&k.text), match_word(k.match_type)))
             .collect()
     }
 
@@ -324,6 +392,38 @@ pub struct Performance {
     /// product. Every upsert of its ad group keeps each one as a phrase keyword. Not inherited.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub seeds: std::collections::BTreeMap<String, Vec<String>>,
+    /// The first `--alongside` run: by catalog id, the seeds with the most clicks in the search
+    /// terms report (`alongside::EXACT_TWINS` at most). Every upsert of the product's ad group
+    /// keeps each one as an exact keyword. Not inherited.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub exact_seeds: std::collections::BTreeMap<String, Vec<String>>,
+    /// `--alongside`: the words of the approved products' `gaps.toml` keywords (folded,
+    /// connectors left out), set by the first run and inherited by every optimize. They keep
+    /// picking the live keywords E52 checks (`alongside::product_words`) after the seeds, which
+    /// are not inherited, are gone. Empty in files written before it existed.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub seed_words: std::collections::BTreeSet<String>,
+    /// `--alongside`: the keywords that serve in live campaigns outside the run and name a product
+    /// of the run. A new keyword with the same text and match type is E52. Every optimize of the
+    /// run reads them again from its own reports.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub live_keywords: Vec<super::LiveKeyword>,
+    /// `--alongside`: the names of the run's own campaigns, set by the first run and inherited by
+    /// every optimize. A scoped optimize saves only its scope in its account, so the account alone
+    /// would let a later run see the others as live. Empty in files written before it existed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own_campaigns: Vec<String>,
+    /// `--alongside`: the searches of the run's products in every campaign of the account before
+    /// the run existed. Inherited by every optimize of the run. Report only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub demand_before: Option<super::Demand>,
+    /// `mads optimize` of an `--alongside` run: the same searches in its reports. Report only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub demand_now: Option<super::Demand>,
+    /// The first `--alongside` run: the `live_negative` of `gaps.toml` for the approved products.
+    /// Never exported: a report section. Not inherited.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub live_negatives: Vec<crate::gaps::LiveNegative>,
     /// What changed in Google Ads since the base run exported its account.
     #[serde(default, skip_serializing_if = "Drift::is_empty")]
     pub drift: Drift,
@@ -349,6 +449,14 @@ pub struct Performance {
     /// Top level keys of that file that differ from the base run's input, one line each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub business_changes: Vec<String>,
+}
+
+/// A match type as a word of a message.
+fn match_word(m: MatchType) -> &'static str {
+    match m {
+        MatchType::Phrase => "phrase",
+        MatchType::Exact => "exact",
+    }
 }
 
 /// A campaign of the reports that the run does not manage. The plan does not touch it.

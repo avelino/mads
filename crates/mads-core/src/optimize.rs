@@ -179,6 +179,16 @@ pub fn prepare(
     // A run made with `generate --alongside` keeps its promise in every later run: E51.
     performance.alongside = old.live.as_ref().is_some_and(|l| l.performance.alongside);
     refuse_outside_rows_alongside(&performance, overrides)?;
+    if let Some(l) = &old.live {
+        // The base account before the scope: a campaign out of the scope is still the run's own.
+        crate::alongside::refresh(
+            &l.performance,
+            &old.account,
+            &input.catalog,
+            &files,
+            &mut performance,
+        );
+    }
     performance.outside_budget = plan_outside_budgets(
         &overrides.outside_budget,
         &performance,
@@ -1266,6 +1276,239 @@ mod tests {
         }
         let p = prepare(&base, &perf, &tmp.path().join("ok"), &Overrides::default()).unwrap();
         assert!(p.performance.alongside, "the mode is inherited");
+    }
+
+    const ALONGSIDE_KEYWORDS: &str = "Relatório de palavras-chave da rede de pesquisa\n3 de outubro de 2026 - 5 de outubro de 2026\nStatus da palavra-chave,Palavra-chave,Tipo de corresp.,Campanha,Grupo de anúncios,Status,Impr.,Custo,Cliques,Conversões\nAtivado,[alamos malbec],Correspondência exata,Vinellu - Marca,Alamos Malbec,Qualificado,100,\"4,00\",8,\"1,00\"\nAtivado,\"\"\"alamos tinto\"\"\",Correspondência de frase,Antiga,Vinhos,Qualificado,80,\"3,00\",5,\"0,00\"\n";
+
+    const ALONGSIDE_TERMS: &str = "Relatório de termos de pesquisa\n3 de outubro de 2026 - 5 de outubro de 2026\nTermo de pesquisa,Tipo de corresp.,Adicionada/excluída,Campanha,Grupo de anúncios,Cliques,Impr.,Custo,Conversões\nalamos malbec,Correspondência exata,Nenhum,Vinellu - Marca,Alamos Malbec,8,100,\"4,00\",\"1,00\"\nalamos tinto,Correspondência de frase,Nenhum,Antiga,Vinhos,5,80,\"3,00\",\"0,00\"\n";
+
+    #[test]
+    fn an_alongside_optimize_reads_the_live_keywords_again_and_measures_the_baseline() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = alongside_base(tmp.path());
+        let path = base.join("workspace.json");
+        let mut old = Workspace::load(&path).unwrap();
+        old.account.campaigns[0].planned_ad_groups = vec![crate::google::PlannedAdGroup {
+            name: "Alamos Malbec".into(),
+            theme: "t".into(),
+            entity_ids: vec!["alamos-malbec".into()],
+            final_url: "https://vinellu.com/w/alamos".into(),
+        }];
+        let before = crate::perf::Demand {
+            window: None,
+            mixed_windows: false,
+            products: vec![crate::perf::ProductDemand {
+                id: "alamos-malbec".into(),
+                name: "Alamos Malbec".into(),
+                ..Default::default()
+            }],
+        };
+        let p = &mut old.live.as_mut().unwrap().performance;
+        p.demand_before = Some(before.clone());
+        p.live_keywords = vec![crate::perf::LiveKeyword {
+            campaign: "Gone".into(),
+            text: "alamos".into(),
+            match_type: crate::google::MatchType::Exact,
+        }];
+        old.save(&path).unwrap();
+        let perf = reports(
+            tmp.path(),
+            &[
+                ("c.csv", OUTSIDE_REPORT),
+                ("k.csv", ALONGSIDE_KEYWORDS),
+                ("t.csv", ALONGSIDE_TERMS),
+            ],
+        );
+        let p = prepare(&base, &perf, &tmp.path().join("b"), &Overrides::default()).unwrap();
+        let perf = &p.performance;
+        assert_eq!(
+            perf.live_keywords,
+            [crate::perf::LiveKeyword {
+                campaign: "Antiga".into(),
+                text: "alamos tinto".into(),
+                match_type: crate::google::MatchType::Phrase,
+            }],
+            "read again from the new reports, the run's own campaign left out"
+        );
+        assert_eq!(perf.demand_before.as_ref(), Some(&before), "inherited");
+        let now = perf.demand_now.as_ref().unwrap();
+        let alamos = now.product("alamos-malbec").unwrap();
+        assert_eq!((alamos.all.clicks, alamos.run.clicks), (13, 8));
+        assert_eq!(now.window.as_ref().unwrap().days, 3);
+    }
+
+    /// The seeds' words pick live keywords in every optimize of the run, not only the first: a
+    /// live "tinto argentino" shares only "tinto" with the seed "carmenere tinto chileno". The
+    /// base sets only `seeds`, as a first run did before `seed_words` existed.
+    #[test]
+    fn the_seed_words_pick_the_live_keywords_in_every_optimize() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = alongside_base(tmp.path());
+        let path = base.join("workspace.json");
+        let mut old = Workspace::load(&path).unwrap();
+        old.live
+            .as_mut()
+            .unwrap()
+            .performance
+            .seeds
+            .insert("vale-andino".into(), vec!["carmenere tinto chileno".into()]);
+        old.save(&path).unwrap();
+        let keywords = format!(
+            "{ALONGSIDE_KEYWORDS}Ativado,\"\"\"tinto argentino\"\"\",Correspondência de frase,Antiga,Vinhos,Qualificado,40,\"2,00\",3,\"0,00\"\n"
+        );
+        let perf = reports(
+            tmp.path(),
+            &[("c.csv", OUTSIDE_REPORT), ("k.csv", &keywords)],
+        );
+        let second = prepare(&base, &perf, &tmp.path().join("b"), &Overrides::default()).unwrap();
+        let third = prepare(
+            &second.run_dir,
+            &perf,
+            &tmp.path().join("c"),
+            &Overrides::default(),
+        )
+        .unwrap();
+        let k = crate::google::Keyword {
+            text: "Tinto Argentino".into(),
+            match_type: crate::google::MatchType::Phrase,
+        };
+        for (run, p) in [("first", &second), ("second", &third)] {
+            assert!(
+                p.performance.seeds.is_empty(),
+                "{run}: seeds are not inherited"
+            );
+            let live = Live {
+                baseline: Account::default(),
+                performance: p.performance.clone(),
+            };
+            let found = live
+                .live_keyword("Vinellu - Marca", &k)
+                .map(|l| &l.campaign);
+            assert_eq!(
+                found.map(String::as_str),
+                Some("Antiga"),
+                "{run} optimize: E52"
+            );
+        }
+    }
+
+    /// An alongside base run with two campaigns, "Vinellu - Marca" (Alamos) and "Vinellu - Extra"
+    /// (Cartuxa), and reports where Extra serves "cartuxa tinto" with 6 clicks.
+    fn two_campaign_alongside(tmp: &Path) -> (PathBuf, PathBuf) {
+        let base = alongside_base(tmp);
+        let path = base.join("workspace.json");
+        let mut old = Workspace::load(&path).unwrap();
+        let group = |name: &str, id: &str| crate::google::PlannedAdGroup {
+            name: name.into(),
+            theme: "t".into(),
+            entity_ids: vec![id.into()],
+            final_url: "https://vinellu.com/w/x".into(),
+        };
+        old.account.campaigns[0].planned_ad_groups = vec![group("Alamos Malbec", "alamos-malbec")];
+        let mut extra = old.account.campaigns[0].clone();
+        (extra.name, extra.slug) = ("Vinellu - Extra".into(), "vinellu-extra".into());
+        extra.planned_ad_groups = vec![group("Cartuxa", "cartuxa")];
+        old.account.campaigns.push(extra);
+        let product = |id: &str, name: &str| crate::perf::ProductDemand {
+            id: id.into(),
+            name: name.into(),
+            ..Default::default()
+        };
+        old.live.as_mut().unwrap().performance.demand_before = Some(crate::perf::Demand {
+            window: None,
+            mixed_windows: false,
+            products: vec![
+                product("alamos-malbec", "Alamos Malbec"),
+                product("cartuxa", "Cartuxa"),
+            ],
+        });
+        old.save(&path).unwrap();
+        let keywords = format!(
+            "{ALONGSIDE_KEYWORDS}Ativado,\"\"\"cartuxa tinto\"\"\",Correspondência de frase,Vinellu - Extra,Cartuxa,Qualificado,80,\"3,00\",6,\"0,00\"\n"
+        );
+        let terms = format!(
+            "{ALONGSIDE_TERMS}cartuxa tinto,Correspondência de frase,Nenhum,Vinellu - Extra,Cartuxa,6,80,\"3,00\",\"0,00\"\n"
+        );
+        let perf = reports(
+            tmp,
+            &[
+                ("c.csv", OUTSIDE_REPORT),
+                ("k.csv", &keywords),
+                ("t.csv", &terms),
+            ],
+        );
+        (base, perf)
+    }
+
+    /// Extra is out of the scope but still the run's own, so its keywords are not live ones and
+    /// its clicks count as the new campaigns'.
+    fn assert_extra_is_own(p: &Prepared) {
+        let live: Vec<&str> = p
+            .performance
+            .live_keywords
+            .iter()
+            .map(|k| k.campaign.as_str())
+            .collect();
+        assert!(!live.contains(&"Vinellu - Extra"), "{live:?}");
+        let now = p.performance.demand_now.as_ref().unwrap();
+        assert_eq!(now.product("cartuxa").unwrap().run.clicks, 6);
+    }
+
+    fn only_marca() -> Overrides {
+        Overrides {
+            only_campaigns: vec!["Vinellu - Marca".into()],
+            ..Overrides::default()
+        }
+    }
+
+    #[test]
+    fn a_scoped_alongside_optimize_keeps_the_runs_campaigns_its_own() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (base, perf) = two_campaign_alongside(tmp.path());
+        let p = prepare(&base, &perf, &tmp.path().join("b"), &only_marca()).unwrap();
+        assert_extra_is_own(&p);
+    }
+
+    /// The first run built only Marca; an optimize added Extra to the saved account. The next
+    /// optimize still counts Extra as the run's own.
+    #[test]
+    fn a_campaign_an_optimize_added_stays_the_runs_own() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (base, perf) = two_campaign_alongside(tmp.path());
+        let path = base.join("workspace.json");
+        let mut old = Workspace::load(&path).unwrap();
+        old.live.as_mut().unwrap().performance.own_campaigns = vec!["Vinellu - Marca".into()];
+        old.save(&path).unwrap();
+        let p = prepare(&base, &perf, &tmp.path().join("b"), &Overrides::default()).unwrap();
+        assert_extra_is_own(&p);
+        assert_eq!(
+            p.performance.own_campaigns,
+            ["Vinellu - Marca", "Vinellu - Extra"]
+        );
+    }
+
+    /// The scoped run saves only its scope in its account: the next run, which inherits the
+    /// scope, still knows Extra is the run's own.
+    #[test]
+    fn two_scoped_alongside_optimizes_in_a_row_keep_the_runs_campaigns_their_own() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (base, perf) = two_campaign_alongside(tmp.path());
+        let second = prepare(&base, &perf, &tmp.path().join("b"), &only_marca()).unwrap();
+        let saved = Workspace::load(&second.run_dir.join("workspace.json")).unwrap();
+        assert_eq!(saved.account.campaigns.len(), 1, "only the scope is saved");
+        let third = prepare(
+            &second.run_dir,
+            &perf,
+            &tmp.path().join("c"),
+            &Overrides::default(),
+        )
+        .unwrap();
+        assert_extra_is_own(&third);
+        assert_eq!(
+            third.performance.own_campaigns,
+            ["Vinellu - Marca", "Vinellu - Extra"],
+            "inherited from the first optimize, which read the whole base"
+        );
     }
 
     fn capped(cents: u64) -> crate::input::Guardrails {
